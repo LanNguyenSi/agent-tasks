@@ -79,7 +79,7 @@ const nameInput = (row: number) =>
   screen.getByRole("textbox", { name: `State name for row ${row}` }) as HTMLInputElement;
 const select = (label: string) => screen.getByRole("combobox", { name: label }) as HTMLSelectElement;
 const rename = (row: number, value: string) => fireEvent.change(nameInput(row), { target: { value } });
-const remove = (name: string) => userEvent.click(screen.getByTitle(`Remove state ${name}`));
+const remove = (name: string) => userEvent.click(screen.getByRole("button", { name: `Remove state ${name}` }));
 const terminalBox = (name: string) =>
   screen.getByRole("checkbox", { name: `Mark state ${name} as terminal` }) as HTMLInputElement;
 
@@ -93,7 +93,7 @@ describe("workflow page: who sees the state controls", () => {
     await ready();
     expect(screen.queryByText(/cannot be added, renamed or removed/i)).toBeNull();
     expect(nameInput(2).value).toBe("in_progress");
-    expect(screen.getAllByTitle(/^Remove state/)).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Remove state/ })).toHaveLength(4);
     expect(terminalBox("done").checked).toBe(true);
   });
 
@@ -103,7 +103,7 @@ describe("workflow page: who sees the state controls", () => {
     expect(screen.queryByRole("button", { name: /add state/i })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.queryAllByTitle(/^Remove state/)).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: /^Remove state/ })).toHaveLength(0);
     expect(screen.queryByText(/cannot be added, renamed or removed/i)).toBeNull();
   });
 });
@@ -187,10 +187,10 @@ describe("workflow page: remove a state", () => {
   it("the initial state's remove button is disabled, so nothing changes", async () => {
     setup();
     await ready();
-    expect(screen.getByTitle("Remove state open")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove state open" })).toBeDisabled();
     await remove("open");
     expect(screen.queryByText(/Cannot remove state "open"/)).toBeNull();
-    expect(screen.getAllByTitle(/^Remove state/)).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Remove state/ })).toHaveLength(4);
   });
 
   it("refuses the only terminal state", async () => {
@@ -198,14 +198,14 @@ describe("workflow page: remove a state", () => {
     await ready();
     await remove("done");
     expect(screen.getByText(/Cannot remove state "done": it is the only terminal state/)).toBeInTheDocument();
-    expect(screen.getAllByTitle(/^Remove state/)).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Remove state/ })).toHaveLength(4);
   });
 
   it("with a second terminal state the last-terminal refusal no longer applies (the transitions check does)", async () => {
     setup();
     await ready();
     await userEvent.click(terminalBox("review"));
-    await userEvent.click(screen.getByTitle("Remove state done"));
+    await userEvent.click(screen.getByRole("button", { name: "Remove state done" }));
     expect(screen.queryByText(/only terminal state/)).toBeNull();
     expect(screen.getByText(/Cannot remove state "done": 1 transition\(s\) still reference it/)).toBeInTheDocument();
   });
@@ -217,16 +217,16 @@ describe("workflow page: remove a state", () => {
     expect(
       screen.getByText(/Cannot remove state "review": 2 transition\(s\) still reference it\. Remove those transitions first\./),
     ).toBeInTheDocument();
-    expect(screen.getAllByTitle(/^Remove state/)).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Remove state/ })).toHaveLength(4);
   });
 
   it("removes an unconnected state and the draft is clean again", async () => {
     setup();
     await ready();
     await userEvent.click(screen.getByRole("button", { name: /add state/i }));
-    expect(screen.getAllByTitle(/^Remove state/)).toHaveLength(5);
+    expect(screen.getAllByRole("button", { name: /^Remove state/ })).toHaveLength(5);
     await remove("new_state_1");
-    expect(screen.getAllByTitle(/^Remove state/)).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Remove state/ })).toHaveLength(4);
     expect(screen.getByText("Custom workflow")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Save changes/ })).toBeDisabled();
   });

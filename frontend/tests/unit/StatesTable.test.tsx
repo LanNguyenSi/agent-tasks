@@ -153,8 +153,8 @@ describe("StatesTable — edit mode", () => {
 
   it("clicking the ✕ remove button calls onRemoveState with the row index", async () => {
     renderTable({ canEdit: true, handlers });
-    // Buttons use title="Remove state <name>"; match by prefix regex.
-    const removeButtons = screen.getAllByTitle(/^Remove state/);
+    // The buttons are named "Remove state <name>"; match by prefix regex.
+    const removeButtons = screen.getAllByRole("button", { name: /^Remove state/ });
     expect(removeButtons).toHaveLength(3);
     await userEvent.click(removeButtons[1]);
     expect(handlers.onRemoveState).toHaveBeenCalledTimes(1);
@@ -249,7 +249,7 @@ describe("StatesTable: the initial state is fixed", () => {
 
   it("the open row's remove button and terminal checkbox are disabled and explained", () => {
     renderTable({ canEdit: true });
-    const remove = screen.getByTitle("Remove state open");
+    const remove = screen.getByRole("button", { name: "Remove state open" });
     expect(remove).toBeDisabled();
     expect(reason(remove)).toMatch(/open is the initial state: every task starts there, so it cannot be removed/);
     const terminal = screen.getByRole("checkbox", { name: "Mark state open as terminal" });
@@ -257,10 +257,28 @@ describe("StatesTable: the initial state is fixed", () => {
     expect(reason(terminal)).toMatch(/open is the initial state: a task created in a terminal state could never be claimed/);
   });
 
+  it("says visibly why the initial row's controls are disabled", () => {
+    renderTable({ canEdit: true });
+    expect(
+      screen.getByText("(fixed: every task starts in open; the initial state cannot be removed or marked terminal)"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove state open" })).toHaveAttribute(
+      "title",
+      "Remove state open: every task starts there, so it cannot be removed",
+    );
+    expect(screen.getByRole("checkbox", { name: "Mark state open as terminal" })).toHaveAttribute(
+      "title",
+      "Mark state open as terminal: not possible on the initial state, a task created in a terminal state could never be claimed",
+    );
+    // Enabled controls keep their own titles.
+    expect(screen.getByRole("button", { name: "Remove state done" })).toHaveAttribute("title", "Remove state done");
+    expect(screen.getByRole("checkbox", { name: "Mark state done as terminal" })).not.toHaveAttribute("title");
+  });
+
   it("clicking the disabled controls calls no handler", async () => {
     const handlers = makeHandlers();
     renderTable({ canEdit: true, handlers });
-    await userEvent.click(screen.getByTitle("Remove state open"));
+    await userEvent.click(screen.getByRole("button", { name: "Remove state open" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Mark state open as terminal" }));
     expect(handlers.onRemoveState).not.toHaveBeenCalled();
     expect(handlers.onUpdateStateField).not.toHaveBeenCalled();
@@ -269,8 +287,8 @@ describe("StatesTable: the initial state is fixed", () => {
   it("the other rows' controls are enabled and carry no description", () => {
     renderTable({ canEdit: true });
     for (const name of ["in_progress", "done"]) {
-      expect(screen.getByTitle(`Remove state ${name}`)).toBeEnabled();
-      expect(screen.getByTitle(`Remove state ${name}`)).not.toHaveAttribute("aria-describedby");
+      expect(screen.getByRole("button", { name: `Remove state ${name}` })).toBeEnabled();
+      expect(screen.getByRole("button", { name: `Remove state ${name}` })).not.toHaveAttribute("aria-describedby");
       expect(screen.getByRole("checkbox", { name: `Mark state ${name} as terminal` })).toBeEnabled();
     }
   });
@@ -279,8 +297,8 @@ describe("StatesTable: the initial state is fixed", () => {
     const def = makeDef();
     def.initialState = "in_progress";
     renderTable({ canEdit: true, def });
-    expect(screen.getByTitle("Remove state in_progress")).toBeDisabled();
-    expect(screen.getByTitle("Remove state open")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Remove state in_progress" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove state open" })).toBeEnabled();
   });
 
   it("a stored terminal initial state can still be unmarked (to repair it)", async () => {
@@ -296,7 +314,19 @@ describe("StatesTable: the initial state is fixed", () => {
 
   it("saving disables the other rows' controls too", () => {
     renderTable({ canEdit: true, saving: true });
-    expect(screen.getByTitle("Remove state done")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove state done" })).toBeDisabled();
+  });
+
+  it("rows disabled only by saving keep their plain titles", () => {
+    renderTable({ canEdit: true, saving: true });
+    for (const name of ["in_progress", "done"]) {
+      const remove = screen.getByRole("button", { name: `Remove state ${name}` });
+      expect(remove).toBeDisabled();
+      expect(remove).toHaveAttribute("title", `Remove state ${name}`);
+      const terminal = screen.getByRole("checkbox", { name: `Mark state ${name} as terminal` });
+      expect(terminal).toBeDisabled();
+      expect(terminal).not.toHaveAttribute("title");
+    }
   });
 });
 
@@ -389,7 +419,7 @@ describe("StatesTable: name validation (mirrors the backend)", () => {
     renderTable({ canEdit: true });
     fireEvent.change(nameInput(2), { target: { value: "QA" } });
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    await userEvent.click(screen.getByTitle("Remove state done"));
+    await userEvent.click(screen.getByRole("button", { name: "Remove state done" }));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(nameInput(2).value).toBe("in_progress");
   });
@@ -439,14 +469,14 @@ describe("StatesTable: focus after add and remove", () => {
 
   it("removing a state moves focus to the name input of the row that took its place", async () => {
     render(<Harness />);
-    await userEvent.click(screen.getByTitle("Remove state in_progress"));
+    await userEvent.click(screen.getByRole("button", { name: "Remove state in_progress" }));
     expect(screen.getByRole("textbox", { name: "State name for row 2" })).toHaveFocus();
     expect((screen.getByRole("textbox", { name: "State name for row 2" }) as HTMLInputElement).value).toBe("done");
   });
 
   it("removing the last row moves focus to the previous row's name input", async () => {
     render(<Harness />);
-    await userEvent.click(screen.getByTitle("Remove state done"));
+    await userEvent.click(screen.getByRole("button", { name: "Remove state done" }));
     expect(screen.getByRole("textbox", { name: "State name for row 2" })).toHaveFocus();
   });
 
@@ -460,13 +490,13 @@ describe("StatesTable: focus after add and remove", () => {
       transitions: [],
     };
     render(<Harness initial={def} />);
-    await userEvent.click(screen.getByTitle("Remove state done"));
+    await userEvent.click(screen.getByRole("button", { name: "Remove state done" }));
     expect(screen.getByRole("button", { name: /add state/i })).toHaveFocus();
   });
 
   it("a refused removal leaves focus on the remove button", async () => {
     render(<Harness refuse />);
-    const remove = screen.getByTitle("Remove state in_progress");
+    const remove = screen.getByRole("button", { name: "Remove state in_progress" });
     await userEvent.click(remove);
     expect(remove).toHaveFocus();
   });

@@ -198,6 +198,11 @@ export function StatesTable({
               checked={row.terminal}
               onChange={(e) => onUpdateStateField(row._index, "terminal", e.target.checked)}
               disabled={saving || fixed}
+              title={
+                fixed
+                  ? `Mark state ${row.name} as terminal: not possible on the initial state, a task created in a terminal state could never be claimed`
+                  : undefined
+              }
               aria-label={`Mark state ${row.name} as terminal`}
               aria-describedby={fixed ? reasonId : undefined}
             />
@@ -282,7 +287,11 @@ export function StatesTable({
               className="wf-danger-btn"
               onClick={() => handleRemove(row._index)}
               disabled={saving || fixed}
-              title={`Remove state ${row.name}`}
+              title={
+                fixed
+                  ? `Remove state ${row.name}: every task starts there, so it cannot be removed`
+                  : `Remove state ${row.name}`
+              }
               aria-label={`Remove state ${row.name}`}
               aria-describedby={fixed ? reasonId : undefined}
             >
@@ -321,7 +330,7 @@ export function StatesTable({
       <div className="wf-initial-row">
         <span>Initial state:</span>
         <code className="wf-code-ref">{def.initialState}</code>
-        {canEdit && <span>(fixed: every task starts in {WORKFLOW_INITIAL_STATE})</span>}
+        {canEdit && <span>(fixed: every task starts in {WORKFLOW_INITIAL_STATE}; the initial state cannot be removed or marked terminal)</span>}
       </div>
 
       {loading ? (
