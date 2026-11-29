@@ -330,7 +330,7 @@ export function StatesTable({
       <div className="wf-initial-row">
         <span>Initial state:</span>
         <code className="wf-code-ref">{def.initialState}</code>
-        {canEdit && <span>(fixed: every task starts in {WORKFLOW_INITIAL_STATE}, so it cannot be removed or marked terminal)</span>}
+        {canEdit && <span>(fixed: every task starts in {WORKFLOW_INITIAL_STATE}; the initial state cannot be removed or marked terminal)</span>}
       </div>
 
       {loading ? (

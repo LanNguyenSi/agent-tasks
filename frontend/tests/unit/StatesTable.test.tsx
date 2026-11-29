@@ -153,7 +153,7 @@ describe("StatesTable — edit mode", () => {
 
   it("clicking the ✕ remove button calls onRemoveState with the row index", async () => {
     renderTable({ canEdit: true, handlers });
-    // Buttons use title="Remove state <name>"; match by prefix regex.
+    // The buttons are named "Remove state <name>"; match by prefix regex.
     const removeButtons = screen.getAllByRole("button", { name: /^Remove state/ });
     expect(removeButtons).toHaveLength(3);
     await userEvent.click(removeButtons[1]);
@@ -260,7 +260,7 @@ describe("StatesTable: the initial state is fixed", () => {
   it("says visibly why the initial row's controls are disabled", () => {
     renderTable({ canEdit: true });
     expect(
-      screen.getByText("(fixed: every task starts in open, so it cannot be removed or marked terminal)"),
+      screen.getByText("(fixed: every task starts in open; the initial state cannot be removed or marked terminal)"),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove state open" })).toHaveAttribute(
       "title",
@@ -315,6 +315,18 @@ describe("StatesTable: the initial state is fixed", () => {
   it("saving disables the other rows' controls too", () => {
     renderTable({ canEdit: true, saving: true });
     expect(screen.getByRole("button", { name: "Remove state done" })).toBeDisabled();
+  });
+
+  it("rows disabled only by saving keep their plain titles", () => {
+    renderTable({ canEdit: true, saving: true });
+    for (const name of ["in_progress", "done"]) {
+      const remove = screen.getByRole("button", { name: `Remove state ${name}` });
+      expect(remove).toBeDisabled();
+      expect(remove).toHaveAttribute("title", `Remove state ${name}`);
+      const terminal = screen.getByRole("checkbox", { name: `Mark state ${name} as terminal` });
+      expect(terminal).toBeDisabled();
+      expect(terminal).not.toHaveAttribute("title");
+    }
   });
 });
 
