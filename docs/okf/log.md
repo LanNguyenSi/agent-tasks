@@ -667,6 +667,10 @@ verified); re-checked against the current file and corrected. The other
 docs carry only prose claims about `tasks.ts`/`tools.ts` with no line
 citations and needed no content change, only a timestamp bump.
 
+## 2026-11-30
+
+- 2026-11-30T10:43:38Z, re-stamp after the primary button hover token and githubRepo access check; claims re-verified in review
+
 ## 2026-09-23
 
 Restamped `mcp-server.md` after `project_tasks`'s response gained `count`
