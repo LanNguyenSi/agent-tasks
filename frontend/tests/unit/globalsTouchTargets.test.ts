@@ -126,6 +126,42 @@ describe("globals.css mobile touch targets (<= 760px)", () => {
     expect(body).toMatch(MIN_HEIGHT_40);
   });
 
+  it("gives the three breadcrumb link selectors a 24px target, not 40px, in the 760px block", () => {
+    const selectors = [
+      ".page-header-breadcrumb a",
+      ".td-breadcrumb a",
+      ".proj-hub-breadcrumb a",
+    ];
+    for (const selector of selectors) {
+      const bodies = [...touchRules.entries()]
+        .filter(([prelude]) => prelude.split(",").some((part) => part.trim() === selector))
+        .map(([, body]) => body);
+      expect(bodies, `${selector} missing from the 760px block`).toHaveLength(1);
+      expect(bodies[0]).toMatch(/min-height:\s*24px/);
+      expect(bodies[0]).toMatch(/display:\s*inline-flex/);
+      expect(bodies[0]).toMatch(/align-items:\s*center/);
+      expect(bodies[0]).not.toMatch(MIN_HEIGHT_40);
+      // The base rules carry no min-height: the target size exists only on mobile.
+      for (const body of baseRulesFor(selector)) {
+        expect(body).not.toMatch(/min-height/);
+      }
+    }
+  });
+
+  it("keeps the visually hidden naming text out of a copy-paste selection", () => {
+    // A selection over the id chip or the agent tag must copy only the
+    // visible text ("t1", "Agent"), not the sr-only "Task id " / " author".
+    const bodies = childBlocks(css)
+      .filter((block) => {
+        const parts = block.prelude.split(",").map((part) => part.replace(/\s+/g, " ").trim());
+        return parts.includes(".table-row-id .sr-only") && parts.includes(".td-agent-tag .sr-only");
+      })
+      .map((block) => block.body);
+    expect(bodies, "one shared rule for both chips").toHaveLength(1);
+    expect(bodies[0]).toMatch(/(?:^|[;\s])user-select:\s*none/);
+    expect(bodies[0]).toMatch(/-webkit-user-select:\s*none/);
+  });
+
   it("gives the icon-only row-actions trigger a 40px min-width too", () => {
     expect(touchRules.get(".tasks-row-actions-btn")).toMatch(/min-width:\s*40px/);
   });

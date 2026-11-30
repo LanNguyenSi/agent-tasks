@@ -217,6 +217,7 @@ const TaskCard = memo(function TaskCard({
             {hasAssignee && (
               <span
                 className="db-card-avatar"
+                role="img"
                 title={getAssigneeName(task)}
                 aria-label={`Assigned to ${getAssigneeName(task)}`}
               >

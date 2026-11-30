@@ -39,8 +39,10 @@ export const TASK_PAGE_COLUMNS: ColumnDef<EnrichedTask>[] = [
     // trailing "…" is presentational only (CSS ::after on .table-row-id,
     // globals.css) so it never lands in a copy-paste selection; each span
     // carries its own `title` so both the clamped title and the full id
-    // stay hoverable, and the chip's aria-label gives screen readers the
-    // same short-id text sighted users see (without the decorative "…").
+    // stay hoverable. A visually hidden "Task id " prefix (.sr-only, which
+    // is also user-select: none in globals.css, so it never lands in a copy)
+    // names the chip for screen readers, who get the same short id sighted
+    // users see (without the decorative "…").
     // The title wraps to at most two lines (.tasks-row-title line clamp,
     // globals.css) instead of truncating on one.
     render: (t) => (
@@ -48,7 +50,8 @@ export const TASK_PAGE_COLUMNS: ColumnDef<EnrichedTask>[] = [
         <span className="tasks-row-title" title={t.title}>
           {t.title}
         </span>
-        <span className="table-row-id" title={t.id} aria-label={`Task id ${t.id.slice(0, 8)}`}>
+        <span className="table-row-id" title={t.id}>
+          <span className="sr-only">Task id </span>
           {t.id.slice(0, 8)}
         </span>
       </span>
