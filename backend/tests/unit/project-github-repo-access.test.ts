@@ -76,6 +76,7 @@ vi.mock("../../src/services/gates/index.js", () => ({
 }));
 
 import { projectRouter } from "../../src/routes/projects.js";
+import { logger } from "../../src/lib/logger.js";
 
 const USER_A: Actor = { type: "human", userId: "user-a" };
 const USER_B: Actor = { type: "human", userId: "user-b" };
@@ -227,6 +228,18 @@ describe("POST /projects githubRepo access check", () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toMatchObject({ error: "github_unavailable" });
     expect(mocks.projectCreate).not.toHaveBeenCalled();
+  });
+
+  it("logs nothing, and never the token, when the request to GitHub fails", async () => {
+    fetchMock.mockRejectedValue(new Error(`socket hang up while sending Bearer ${TOKEN_A}`));
+    const spies = [
+      ...(["log", "info", "warn", "error", "debug", "trace"] as const).map(m => vi.spyOn(console, m).mockImplementation(() => undefined)),
+      ...(["trace", "debug", "info", "warn", "error", "fatal"] as const).map(m => vi.spyOn(logger, m).mockImplementation(() => undefined)),
+    ];
+    const res = await post(createBody({ githubRepo: "acme/widgets" }));
+    expect(res.status).toBe(502);
+    expect(await res.clone().text()).not.toContain(TOKEN_A);
+    expect(spies.flatMap(spy => spy.mock.calls)).toEqual([]);
   });
 
   it("makes no request and no user lookup when githubRepo is absent", async () => {
@@ -382,7 +395,8 @@ describe("PATCH /projects/:id githubRepo access check", () => {
   });
 
   it("keeps the existing 403 for a non-admin and makes no request", async () => {
-    mocks.hasProjectRole.mockResolvedValue(false);
+    // A project contributor holds every role except ADMIN: only the role asked for decides.
+    mocks.hasProjectRole.mockImplementation(async (_actor: unknown, _projectId: string, role: string) => role !== "ADMIN");
     mocks.projectFindUnique.mockResolvedValue(stored("acme/old"));
     const res = await patch({ githubRepo: "acme/widgets" });
     expect(res.status).toBe(403);
@@ -390,6 +404,7 @@ describe("PATCH /projects/:id githubRepo access check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.userFindUnique).not.toHaveBeenCalled();
     expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.hasProjectRole).toHaveBeenCalledWith(USER_A, PROJECT_ID, "ADMIN");
   });
 
   it("answers 404 for an unknown project and makes no request", async () => {

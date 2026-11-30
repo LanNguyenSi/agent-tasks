@@ -22,12 +22,22 @@ vi.mock("../../src/config/index.js", async (orig) => {
 import { checkActorRepoAccess, checkRepoReadable } from "../../src/services/github-repo-access.js";
 import { GITHUB_GET_TIMEOUT_MS } from "../../src/services/github-checks.js";
 import { encryptGithubToken } from "../../src/services/github-token-crypto.js";
+import { logger } from "../../src/lib/logger.js";
 
 const TOKEN = "gho_realisticLookingToken0123456789";
 const fetchMock = vi.fn();
 
 function answer(status: number, headers: Record<string, string> = {}) {
   fetchMock.mockResolvedValue(new Response(null, { status, headers }));
+}
+
+/** Every console method and every pino logger method; `calls()` lists what was logged. */
+function spyOnEveryLogSink() {
+  const spies = [
+    ...(["log", "info", "warn", "error", "debug", "trace"] as const).map(m => vi.spyOn(console, m).mockImplementation(() => undefined)),
+    ...(["trace", "debug", "info", "warn", "error", "fatal"] as const).map(m => vi.spyOn(logger, m).mockImplementation(() => undefined)),
+  ];
+  return { calls: () => spies.flatMap(spy => spy.mock.calls) };
 }
 
 beforeEach(() => {
@@ -104,11 +114,12 @@ describe("checkRepoReadable", () => {
 
   it("answers unavailable on a network error and keeps the token out of the result", async () => {
     fetchMock.mockRejectedValue(new Error(`socket hang up while sending Bearer ${TOKEN}`));
-    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const logged = spyOnEveryLogSink();
     const result = await checkRepoReadable("acme/widgets", TOKEN);
     expect(result).toBe("unavailable");
     expect(result).not.toContain(TOKEN);
-    expect(log).not.toHaveBeenCalled();
+    // Nothing is logged at all, and in particular nothing that carries the token.
+    expect(logged.calls()).toEqual([]);
   });
 
   it.each([
