@@ -51,6 +51,10 @@ html[data-theme="light"] {
   /* Accent (one) */
   --primary: #5e6ad2;
   --primary-hover: #6974dc;
+  /* Fill under white text on a hovered primary button: darker than --primary
+     (5.34:1 with white) where --primary-hover drops to about 4.3:1. Both themes
+     inherit it; link hover keeps --primary-hover. A unit test pins the ratios. */
+  --primary-fill-hover: #5560cc;
   --primary-text: #9aa3ec;
   --primary-muted: rgba(94, 106, 210, 0.14);
   --primary-border: rgba(94, 106, 210, 0.38);
@@ -257,9 +261,9 @@ button:active:not(:disabled) {
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--primary-hover);
+  background: var(--primary-fill-hover);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--primary) 22%, transparent);
-  border-color: color-mix(in srgb, var(--primary-hover) 45%, transparent);
+  border-color: color-mix(in srgb, var(--primary-fill-hover) 45%, transparent);
 }
 
 .btn-secondary {
@@ -597,7 +601,7 @@ input[type="checkbox"] {
 }
 
 .landing-cta-primary:hover {
-  background: var(--primary-hover);
+  background: var(--primary-fill-hover);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--primary) 22%, transparent);
   text-decoration: none;
 }

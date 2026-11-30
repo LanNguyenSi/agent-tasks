@@ -72,7 +72,7 @@ describe(".btn-primary .key-hint", () => {
   });
 
   for (const [theme, block] of Object.entries(THEMES)) {
-    for (const token of ["primary", "primary-hover"] as const) {
+    for (const token of ["primary", "primary-hover", "primary-fill-hover"] as const) {
       it(`clears 4.5:1 for white text on the chip over --${token} in ${theme}`, () => {
         const percent = Number(
           /background:\s*color-mix\(in srgb,\s*#000\s+(\d+)%/.exec(chipBody)?.[1],
