@@ -87,8 +87,10 @@ export const TASK_LIST_COLS: ColumnDef<Task>[] = [
     // trailing "…" is presentational only (CSS ::after on .table-row-id,
     // globals.css) so it never lands in a copy-paste selection; each span
     // carries its own `title` so both the clamped title and the full id
-    // stay hoverable, and the chip's aria-label gives screen readers the
-    // same short-id text sighted users see (without the decorative "…").
+    // stay hoverable. A visually hidden "Task id " prefix (.sr-only, which
+    // is also user-select: none in globals.css, so it never lands in a copy)
+    // names the chip for screen readers, who get the same short id sighted
+    // users see (without the decorative "…").
     render: (t) => (
       <span className="table-title-row">
         <span className="db-list-cell-title" title={t.title}>

@@ -4533,6 +4533,14 @@ html[data-theme="light"] {
   content: "\2026";
 }
 
+/* The visually hidden naming text ("Task id ") stays out of a copy-paste
+   selection too: only the short id itself is copied. */
+.table-row-id .sr-only,
+.td-agent-tag .sr-only {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* Done status chip: muted (grey) variant for list views.
    Only the tasks-list surface applies this; the dashboard keeps the
    standard green --status-done styling so done columns stay distinct. */

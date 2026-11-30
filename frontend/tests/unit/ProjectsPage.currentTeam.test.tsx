@@ -106,6 +106,23 @@ afterEach(() => {
 });
 
 describe("/projects page — current-team resolution (lib/currentTeam)", () => {
+  it("announces the cards loading skeleton as a named status while projects load", async () => {
+    window.localStorage.setItem("agent-tasks:teams:viewMode", "cards");
+    const pending = deferred<Project[]>();
+    mockGetProjects.mockReturnValue(pending.promise);
+
+    render(<ProjectsPage />);
+    const status = await screen.findByRole("status", { name: "Loading projects" });
+    expect(status).toHaveClass("projects-grid");
+
+    await act(async () => {
+      pending.resolve([PROJECT]);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("status", { name: "Loading projects" })).not.toBeInTheDocument(),
+    );
+  });
+
   it("a remembered team beats teams[0] when the URL carries no teamId", async () => {
     window.localStorage.setItem("agent-tasks:lastTeamId", "t2");
 
