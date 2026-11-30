@@ -19,8 +19,9 @@
  *
  * Responses are cached for 60 seconds. Two independent caches (one for
  * PR objects keyed by prNumber, one for classified check-run results
- * keyed by sha, both scoped to the token that read them) sit behind the Cache<T> abstraction from
- * `services/cache.ts`. Single-instance deploys get the legacy
+ * keyed by sha, both scoped to the token that read them) sit behind
+ * the Cache<T> abstraction from `services/cache.ts`. Single-instance
+ * deploys get the legacy
  * InMemoryCache (FIFO eviction, 1000-entry budget); multi-instance
  * deploys with REDIS_URL set share a RedisCache so the GitHub API hit
  * rate stays 1/N × request rate instead of fanning out linearly by pod
