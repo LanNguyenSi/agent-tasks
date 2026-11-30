@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { zValidate } from "../lib/z-validate.js";
 import { Prisma, type Project } from "@prisma/client";
@@ -34,6 +34,7 @@ import {
   CLAIM_EVALUATION_ACTIONS,
 } from "../services/confidence-telemetry.js";
 import { decryptGithubToken } from "../services/github-token-crypto.js";
+import { checkActorRepoAccess } from "../services/github-repo-access.js";
 import { mutateGroundingContext } from "../services/grounding-context-mutation.js";
 import { GroundingAccessError, unavailable } from "../services/grounding-context.js";
 import { deleteProjectWithSafeguards, removeStoredAttachments, type ProjectDeletionResult } from "../services/project-deletion.js";
@@ -171,6 +172,28 @@ async function assertTeamMembership(actor: Actor, teamId: string): Promise<boole
     where: { teamId_userId: { teamId, userId: actor.userId } },
   });
   return !!membership;
+}
+
+/**
+ * Linking a project to a repository needs the acting human's own GitHub
+ * connection to be able to read it. Returns the refusal to send, or null when
+ * the repository is readable. Every outcome other than readable refuses.
+ */
+async function githubRepoRefusal(c: Context<{ Variables: AppVariables }>, userId: string, repo: string): Promise<Response | null> {
+  const access = await checkActorRepoAccess(userId, repo);
+  switch (access) {
+    case "readable":
+      return null;
+    case "not_connected":
+    case "token_invalid":
+      return c.json({ error: "github_not_connected", message: "Connect your GitHub account in settings before linking a repository" }, 403);
+    case "unreadable":
+      return c.json({ error: "github_repo_unreadable", message: `Your GitHub account cannot read ${repo}` }, 422);
+    case "unavailable":
+    default:
+      // Anything not named above refuses as well.
+      return c.json({ error: "github_unavailable", message: `GitHub could not be reached to check access to ${repo}. Try again shortly.` }, 502);
+  }
 }
 
 // ── List projects ─────────────────────────────────────────────────────────────
@@ -336,6 +359,11 @@ projectRouter.post("/projects", zValidate("json", createProjectSchema), async (c
 
   if (!(await assertTeamMembership(actor, body.teamId))) {
     return forbidden(c, "Access denied to this team");
+  }
+
+  if (body.githubRepo !== undefined) {
+    const refusal = await githubRepoRefusal(c, actor.userId, body.githubRepo);
+    if (refusal) return refusal;
   }
 
   // Check slug uniqueness within team
@@ -609,6 +637,21 @@ projectRouter.patch("/projects/:id", zValidate("json", updateProjectSchema), asy
   const body = c.req.valid("json");
   const projectId = c.req.param("id");
   let freshProject: Project | undefined;
+
+  // Changing the linked repository needs the actor's own GitHub connection to
+  // read the new one. The role check comes first so a non-admin triggers no
+  // request, and the request runs here, outside the transaction that holds the
+  // project locks. The transaction below authorizes again. Existing links are
+  // not re-checked: only a changed value is.
+  if (body.githubRepo !== undefined) {
+    const stored = await prisma.project.findUnique({ where: { id: projectId } });
+    if (!stored) return notFound(c);
+    if (!await hasProjectRole(actor, stored.id, "ADMIN")) return forbidden(c, "Only team admins can update project settings");
+    if (body.githubRepo !== stored.githubRepo) {
+      const refusal = await githubRepoRefusal(c, actor.userId, body.githubRepo);
+      if (refusal) return refusal;
+    }
+  }
 
   const result = await mutateGroundingContext(prisma, {
     projectIds: [projectId],

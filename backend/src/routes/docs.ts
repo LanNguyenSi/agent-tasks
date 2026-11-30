@@ -854,7 +854,7 @@ export const openApiSpec = {
         tags: ["Projects"],
         summary: "Update project settings",
         description:
-          "Humans with project ADMIN only. Partial update: only the fields present are changed. The body is documented here only for riskModifiers. The other updatable fields are defined by updateProjectSchema in backend/src/routes/projects.ts and are not described here yet; the Project schema is the response shape, not the update body, and non-updatable fields such as slug or teamId are ignored.",
+          "Humans with project ADMIN only. Partial update: only the fields present are changed. The body is documented here only for riskModifiers. The other updatable fields are defined by updateProjectSchema in backend/src/routes/projects.ts and are not described here yet; the Project schema is the response shape, not the update body, and non-updatable fields such as slug or teamId are ignored. Changing githubRepo additionally requires the acting user's own GitHub connection to be able to read the new repository (checked only when the value changes; existing links are not re-checked).",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -890,6 +890,30 @@ export const openApiSpec = {
           },
           "400": {
             description: "Validation error (for riskModifiers: unknown key, negative, non-integer or above 100 value, or a sum above 100)",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+          "403": {
+            description: "Not a project admin, or (error github_not_connected) the acting user has no usable GitHub connection and githubRepo changes",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+          "422": {
+            description: "error github_repo_unreadable: the acting user's own GitHub connection cannot read the new githubRepo",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+          "502": {
+            description: "error github_unavailable: GitHub could not be reached to check access to the new githubRepo (timeout, server error or rate limit)",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },

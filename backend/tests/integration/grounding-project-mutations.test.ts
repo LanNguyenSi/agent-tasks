@@ -18,6 +18,11 @@ vi.mock("../../src/lib/prisma.js", () => ({
   }),
 }));
 
+// These actors have no GitHub connection; the repository access check has its own tests.
+vi.mock("../../src/services/github-repo-access.js", () => ({
+  checkActorRepoAccess: vi.fn().mockResolvedValue("readable"),
+}));
+
 import { projectRouter } from "../../src/routes/projects.js";
 import { GroundingAttemptsService } from "../../src/services/grounding-attempts.js";
 import { barrier, groundingPostgres } from "../helpers/grounding-postgres.js";
