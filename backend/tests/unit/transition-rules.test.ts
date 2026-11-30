@@ -250,6 +250,65 @@ describe("transition rules", () => {
     });
   });
 
+  describe("ciGreen cache is not shared across tokens", () => {
+    it("fails closed for a team whose token GitHub refuses while another team's success is warm", async () => {
+      await _clearCheckCache();
+      const originalFetch = globalThis.fetch;
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        const auth = (init?.headers as Record<string, string>).Authorization;
+        if (auth !== "Bearer tok-team-a") {
+          return new Response("not found", { status: 404 });
+        }
+        if (String(url).includes("/pulls/")) {
+          return new Response(
+            JSON.stringify({ head: { sha: "abc" }, state: "open", merged: false }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            total_count: 1,
+            check_runs: [{ status: "completed", conclusion: "success" }],
+          }),
+          { status: 200 },
+        );
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const ctx = {
+        branchName: "feat/x",
+        prUrl: "https://github.com/o/r/pull/3",
+        prNumber: 3,
+        projectGithubRepo: "o/r",
+      };
+      try {
+        const a = await evaluateTransitionRules(["ciGreen"], {
+          ...ctx,
+          githubToken: "tok-team-a",
+        });
+        expect(a.failed).toEqual([]);
+        const callsAfterA = fetchMock.mock.calls.length;
+
+        const b = await evaluateTransitionRules(["ciGreen"], {
+          ...ctx,
+          githubToken: "tok-team-b",
+        });
+        expect(b.failed).toEqual(["ciGreen"]);
+        expect(b.errors.ciGreen).toBe("GitHub API error (404)");
+        expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterA);
+
+        // Team A is still served from its own warm entry.
+        const a2 = await evaluateTransitionRules(["ciGreen"], {
+          ...ctx,
+          githubToken: "tok-team-a",
+        });
+        expect(a2.failed).toEqual([]);
+      } finally {
+        globalThis.fetch = originalFetch;
+        await _clearCheckCache();
+      }
+    });
+  });
+
   describe("RULE_MESSAGES", () => {
     it("has a message for every known rule", () => {
       for (const rule of Object.keys(RULE_EVALUATORS)) {
