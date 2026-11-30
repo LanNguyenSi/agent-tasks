@@ -19,8 +19,9 @@
  *
  * Responses are cached for 60 seconds. Two independent caches (one for
  * PR objects keyed by prNumber, one for classified check-run results
- * keyed by sha) sit behind the Cache<T> abstraction from
- * `services/cache.ts`. Single-instance deploys get the legacy
+ * keyed by sha, both scoped to the token that read them) sit behind
+ * the Cache<T> abstraction from `services/cache.ts`. Single-instance
+ * deploys get the legacy
  * InMemoryCache (FIFO eviction, 1000-entry budget); multi-instance
  * deploys with REDIS_URL set share a RedisCache so the GitHub API hit
  * rate stays 1/N × request rate instead of fanning out linearly by pod
@@ -30,6 +31,7 @@
  * never blocks a request, it just pays the GitHub API cost.
  */
 
+import { createHash } from "node:crypto";
 import { getCache, type Cache } from "./cache.js";
 
 export interface CheckRunStatus {
@@ -90,12 +92,19 @@ export interface PullResponse {
 //
 // Two independent caches, both 60s TTL:
 //
-// - `prCache`: keyed by (owner, repo, prNumber). Shared between
+// - `prCache`: keyed by (token scope, owner, repo, prNumber). Shared between
 //   fetchCheckRunStatus and fetchPullRequestStatus so a task with both
 //   `ciGreen` and `prMerged` gates only makes one PR fetch per 60s.
-// - `checkCache`: keyed by (owner, repo, sha). Sha-keyed so a force-push
-//   invalidates naturally; a PR-number key would return stale check runs
-//   after a force push.
+// - `checkCache`: keyed by (token scope, owner, repo, sha). Sha-keyed so a
+//   force-push invalidates naturally; a PR-number key would return stale
+//   check runs after a force push.
+//
+// Both keys start with a scope derived from the GitHub token that read the
+// state (hex SHA-256 of the token; the token itself never reaches a key or
+// the shared Redis). A hit therefore proves only that this same token read
+// that state within the TTL: a project can point `githubRepo` at any
+// owner/repo, so an unscoped key would let one team's warm entry answer the
+// gate for a repo the caller's own token cannot read.
 //
 // Backend is chosen by `getCache` — in-memory (default) or Redis (when
 // REDIS_URL is configured). See services/cache.ts.
@@ -128,12 +137,17 @@ function prCache(): Promise<Cache<PullResponse>> {
   return _prCachePromise;
 }
 
-function checkCacheKey(owner: string, repo: string, sha: string): string {
-  return `${owner}/${repo}@${sha}`;
+/** Cache scope for a credential: hex SHA-256 of the token, never the token. */
+function tokenScope(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
 }
 
-function prCacheKey(owner: string, repo: string, prNumber: number): string {
-  return `${owner}/${repo}#${prNumber}`;
+function checkCacheKey(token: string, owner: string, repo: string, sha: string): string {
+  return `${tokenScope(token)}:${owner}/${repo}@${sha}`;
+}
+
+function prCacheKey(token: string, owner: string, repo: string, prNumber: number): string {
+  return `${tokenScope(token)}:${owner}/${repo}#${prNumber}`;
 }
 
 /**
@@ -309,7 +323,7 @@ export async function fetchPullRequest(
   prNumber: number,
   token: string,
 ): Promise<PullResponse> {
-  const key = prCacheKey(owner, repo, prNumber);
+  const key = prCacheKey(token, owner, repo, prNumber);
   const cache = await prCache();
   const cached = await cache.get(key);
   if (cached) return cached;
@@ -350,7 +364,7 @@ export async function fetchCheckRunStatus(
 ): Promise<CheckRunStatus> {
   const pull = await fetchPullRequest(owner, repo, prNumber, token);
   const sha = pull.head.sha;
-  const key = checkCacheKey(owner, repo, sha);
+  const key = checkCacheKey(token, owner, repo, sha);
 
   const cache = await checkCache();
   const cached = await cache.get(key);

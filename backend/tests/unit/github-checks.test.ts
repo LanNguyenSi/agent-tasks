@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   _checkCache,
@@ -576,5 +577,153 @@ describe("githubGet timeout", () => {
     expect(checks.state).toBe("success");
     // The completed PR fetch was served from the cache on the second call.
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ── Cache scope: entries are only served to the token that read them ───────
+
+describe("cache scoped to the reading token", () => {
+  const TOKEN_A = "ghs_secretTokenA";
+  const TOKEN_B = "ghs_secretTokenB";
+  const digest = (t: string) => createHash("sha256").update(t).digest("hex");
+
+  let originalFetch: typeof fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  /** Tokens (from the Authorization header) allowed to read the repo. */
+  let allowed: Set<string>;
+  let authSeen: string[];
+
+  beforeEach(async () => {
+    await _clearCheckCache();
+    originalFetch = globalThis.fetch;
+    allowed = new Set([TOKEN_A]);
+    authSeen = [];
+    fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string>).Authorization!;
+      authSeen.push(auth);
+      const token = auth.replace(/^Bearer /, "");
+      if (!allowed.has(token)) {
+        return new Response("not found", { status: 404 });
+      }
+      if (String(url).includes("/pulls/")) {
+        return new Response(
+          JSON.stringify({ head: { sha: "sha1" }, state: "closed", merged: true }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          total_count: 1,
+          check_runs: [{ status: "completed", conclusion: "success" }],
+        }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+    await _clearCheckCache();
+  });
+
+  it("keys carry a digest of the token and neither keys nor values contain the token", async () => {
+    const prSet = vi.spyOn(await _prCache(), "set");
+    const checkSet = vi.spyOn(await _checkCache(), "set");
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+
+    expect(prSet).toHaveBeenCalledTimes(1);
+    expect(checkSet).toHaveBeenCalledTimes(1);
+    const prKey = prSet.mock.calls[0]![0] as string;
+    const checkKey = checkSet.mock.calls[0]![0] as string;
+    expect(prKey).toBe(`${digest(TOKEN_A)}:o/r#1`);
+    expect(checkKey).toBe(`${digest(TOKEN_A)}:o/r@sha1`);
+    for (const call of [...prSet.mock.calls, ...checkSet.mock.calls]) {
+      expect(call[0]).not.toContain(TOKEN_A);
+      expect(JSON.stringify(call[1])).not.toContain(TOKEN_A);
+    }
+    // Different tokens never share a scope.
+    expect(digest(TOKEN_A)).not.toBe(digest(TOKEN_B));
+  });
+
+  it("a second token does not read the first token's warm check-run status", async () => {
+    const first = await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+    expect(first.state).toBe("success");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // B is refused by GitHub: the warm success of A must not answer for B.
+    await expect(fetchCheckRunStatus("o", "r", 1, TOKEN_B)).rejects.toMatchObject({
+      name: "GithubChecksError",
+      status: 404,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(authSeen[2]).toBe(`Bearer ${TOKEN_B}`);
+
+    // A is unaffected: still a hit, no new fetch.
+    const again = await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+    expect(again.state).toBe("success");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("a second token that may read the repo gets its own fetch and its own entry", async () => {
+    allowed.add(TOKEN_B);
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_B);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(authSeen.slice(2)).toEqual([`Bearer ${TOKEN_B}`, `Bearer ${TOKEN_B}`]);
+    // Both are now warm: neither refetches.
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_B);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(await (await _prCache()).size()).toBe(2);
+    expect(await (await _checkCache()).size()).toBe(2);
+  });
+
+  it("the check-run cache is scoped on its own: a token that reads the PR but not the checks is not served a hit", async () => {
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // B can read the PR (own PR-cache miss, answered 200) but GitHub
+    // refuses its check-runs request; only a scoped check key makes B miss.
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string>).Authorization!;
+      authSeen.push(auth);
+      if (String(url).includes("/pulls/")) {
+        return new Response(
+          JSON.stringify({ head: { sha: "sha1" }, state: "open", merged: false }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    await expect(fetchCheckRunStatus("o", "r", 1, TOKEN_B)).rejects.toMatchObject({
+      name: "GithubChecksError",
+      status: 404,
+    });
+    expect(authSeen.slice(2)).toEqual([`Bearer ${TOKEN_B}`, `Bearer ${TOKEN_B}`]);
+  });
+
+  it("fetchPullRequestStatus is scoped the same way", async () => {
+    const first = await fetchPullRequestStatus("o", "r", 1, TOKEN_A);
+    expect(first.state).toBe("merged");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await expect(fetchPullRequestStatus("o", "r", 1, TOKEN_B)).rejects.toBeInstanceOf(
+      GithubChecksError,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(authSeen[1]).toBe(`Bearer ${TOKEN_B}`);
+
+    const again = await fetchPullRequestStatus("o", "r", 1, TOKEN_A);
+    expect(again.state).toBe("merged");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("the same token still gets one fetch per PR across both entry points", async () => {
+    await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
+    await fetchPullRequestStatus("o", "r", 1, TOKEN_A);
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes("/pulls/"))).toHaveLength(1);
   });
 });
