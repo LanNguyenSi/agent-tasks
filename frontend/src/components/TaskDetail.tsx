@@ -1287,6 +1287,7 @@ export default function TaskDetail({
                 return (
                   <div key={event.id} className="td-activity-item">
                     <span
+                      role="img"
                       aria-label={eventLabel}
                       className={[
                         "td-activity-dot",

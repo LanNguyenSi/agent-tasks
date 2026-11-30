@@ -54,7 +54,7 @@ export function CopyableCode({
         <span className="copyable-code-label">{label}</span>
       )}
       <div className="copyable-code-row">
-        <code className="copyable-code-value" aria-label={label}>
+        <code className="copyable-code-value">
           {masked ? MASK_PLACEHOLDER : value}
         </code>
         <Button

@@ -980,7 +980,12 @@ export default function ProjectsPage() {
 
           {projectsLoading ? (
             viewMode === "cards" ? (
-              <div className="projects-grid" aria-busy="true" aria-label="Loading projects">
+              <div
+                className="projects-grid"
+                role="status"
+                aria-busy="true"
+                aria-label="Loading projects"
+              >
                 {Array.from({ length: 6 }, (_, i) => (
                   <ProjectCardSkeleton key={i} />
                 ))}

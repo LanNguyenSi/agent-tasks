@@ -60,8 +60,11 @@ describe("dashboard/TaskListView title cell — short-id chip", () => {
     expect(screen.getByTitle(t.id)).toBeInTheDocument();
   });
 
-  it("gives the chip an aria-label carrying the short id (not the decorative ellipsis)", () => {
+  it("names the chip with visually hidden text carrying the short id (not the decorative ellipsis)", () => {
     renderTitleCell(t);
-    expect(screen.getByLabelText(`Task id ${t.id.slice(0, 8)}`)).toBeInTheDocument();
+    const chip = screen.getByTitle(t.id);
+    expect(chip).toHaveTextContent(`Task id ${t.id.slice(0, 8)}`);
+    expect(chip).not.toHaveAttribute("aria-label");
+    expect(screen.getByText("Task id")).toHaveClass("sr-only");
   });
 });

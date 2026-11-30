@@ -58,8 +58,8 @@ export default function CommentList({
                 {authorName}
               </span>
               {isAgent && (
-                <span className="td-agent-tag" aria-label="Agent author">
-                  Agent
+                <span className="td-agent-tag">
+                  Agent<span className="sr-only"> author</span>
                 </span>
               )}
               <span

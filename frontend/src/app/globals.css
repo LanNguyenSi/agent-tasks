@@ -2838,11 +2838,12 @@ input[type="checkbox"] {
   user-select: none;
 }
 
-/* Key hints inside primary buttons lighten to match the button text. */
+/* Key hints inside primary buttons darken the chip and keep the text white:
+   a lighter chip with translucent text dropped below 4.5:1 on --primary. */
 .btn-primary .key-hint {
-  background: color-mix(in srgb, #fff 12%, transparent);
-  border-color: color-mix(in srgb, #fff 18%, transparent);
-  color: color-mix(in srgb, #fff 85%, transparent);
+  background: color-mix(in srgb, #000 20%, transparent);
+  border-color: color-mix(in srgb, #000 30%, transparent);
+  color: #fff;
 }
 
 /* ── Badge ────────────────────────────────────────────────────── */
@@ -3085,6 +3086,16 @@ input[type="checkbox"] {
   /* New task button (and the other sm header actions) on /tasks */
   .page-header-actions .btn--sm {
     min-height: 40px;
+  }
+
+  /* Breadcrumb links: 24px tall (WCAG 2.5.8), not 40px, so they do not
+     grow the sticky toolbar. */
+  .page-header-breadcrumb a,
+  .td-breadcrumb a,
+  .proj-hub-breadcrumb a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
   }
 
   .tasks-scope-tabs {

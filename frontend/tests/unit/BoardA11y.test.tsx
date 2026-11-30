@@ -138,6 +138,18 @@ describe("BoardView -- card semantics", () => {
     expect(screen.getByRole("button", { name: "Owned task" })).toHaveAccessibleDescription(/Assigned to Lan Nguyen/);
   });
 
+  it("gives the (aria-hidden) assignee avatar an image role and name, never a role-less label", () => {
+    renderBoard([
+      task({
+        id: "o-1",
+        title: "Owned task",
+        status: "in_progress",
+        claimedByUser: { id: "u-1", login: "lan", name: "Lan Nguyen" },
+      } as Partial<Task> & { id: string; title: string; status: string }),
+    ]);
+    expect(screen.getByRole("img", { name: "Assigned to Lan Nguyen", hidden: true })).toBeInTheDocument();
+  });
+
   it("hides the visible chip rows from assistive tech, since the description repeats them", () => {
     renderBoard([
       task({ id: "o-1", title: "Ship the board", status: "open", labels: ["backend"], dueAt: futureAt }),

@@ -48,7 +48,8 @@ export const TASK_PAGE_COLUMNS: ColumnDef<EnrichedTask>[] = [
         <span className="tasks-row-title" title={t.title}>
           {t.title}
         </span>
-        <span className="table-row-id" title={t.id} aria-label={`Task id ${t.id.slice(0, 8)}`}>
+        <span className="table-row-id" title={t.id}>
+          <span className="sr-only">Task id </span>
           {t.id.slice(0, 8)}
         </span>
       </span>
