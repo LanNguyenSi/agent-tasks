@@ -844,7 +844,7 @@ describe("cache scope key is derived from SESSION_SECRET", () => {
     expect(set.mock.calls[0]![0]).toBe(`${scopeOf(TOKEN_A, SESSION_A)}:o/r#2`);
   });
 
-  it("derives the key once per process, so one token keeps one scope across calls", async () => {
+  it("keeps one scope for one token across calls", async () => {
     const set = vi.spyOn(await _prCache(), "set");
     await fetchPullRequestStatus("o", "r", 1, TOKEN_A);
     await fetchPullRequestStatus("o", "r", 2, TOKEN_A);

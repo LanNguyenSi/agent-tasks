@@ -100,16 +100,17 @@ export interface PullResponse {
 //   check runs after a force push.
 //
 // Both keys start with a scope derived from the GitHub token that read the
-// state: hex HMAC-SHA256 of the token under a per-deployment key (HKDF-SHA256
-// of SESSION_SECRET with its own purpose string), so a cache key carries no
-// fingerprint of a credential that is stable across deployments or reusable
-// offline. The token itself never reaches a key or the shared Redis. A hit
+// state: hex HMAC-SHA256 of the token under a key derived from SESSION_SECRET
+// (HKDF-SHA256 with its own purpose string; stable across restarts and across
+// instances that share the secret), so a cache key carries no fingerprint of
+// a credential that is the same in every installation or reusable offline. The token itself never reaches a key or the shared Redis. A hit
 // therefore proves only that this same token read that state within the TTL:
 // a project can point `githubRepo` at any owner/repo, so an unscoped key
 // would let one team's warm entry answer the gate for a repo the caller's own
-// token cannot read. Deriving a new key (a deploy, or a SESSION_SECRET
-// rotation) makes every scope change once, so every entry misses once and the
-// 60s TTL clears the old keys; nothing else needs invalidating.
+// token cannot read. A SESSION_SECRET rotation (or the
+// first deploy of this keyed scope) changes every scope once, so every entry
+// misses once and the 60s TTL clears the old keys; nothing else needs
+// invalidating.
 //
 // Backend is chosen by `getCache` — in-memory (default) or Redis (when
 // REDIS_URL is configured). See services/cache.ts.
