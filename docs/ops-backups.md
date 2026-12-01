@@ -256,10 +256,12 @@ moment it was added.
 
 To confirm it:
 
-- agent-relay's log shows the rollback reaching its `docker compose up`
-  step and failing there (current releases finish the rollback with a
-  health check of the rolled-back stack and report it as unhealthy when
-  that fails; older releases end at the up step),
+- agent-relay's log shows the rollback ending at its failed
+  `docker compose up` step. That holds on every release: the rollback's
+  health check of the rolled-back stack only runs once `compose up`
+  succeeded, so here no health-check step follows the failed one and no
+  `ROLLBACK UNHEALTHY` line appears. A `ROLLBACK UNHEALTHY` line means
+  `compose up` succeeded and the site is down for a different reason,
 - `docker compose -f docker-compose.prod.yml ps -a` shows `migrate` exited
   1 and `backend` in `Created` state,
 - `docker compose -f docker-compose.prod.yml logs migrate` shows Prisma's
@@ -287,17 +289,40 @@ Then recover, choosing the schema the data should end on:
    docker compose -f docker-compose.prod.yml up -d
    ```
 
-3. When the live database cannot be handed to the old schema's push at
-   all, restore that dump (or the newest earlier one) with the backend
-   stopped, as in [Restoring](#restoring): the database returns to a state
-   the old code was built for, at the cost of everything written since the
-   dump. No path back to the old schema keeps data written into the new
-   objects; when that data must survive, fix the health check and take
-   path 1.
+   The bad commit is still on the upstream deploy branch. Before relay
+   deploys again, revert it there (or fix it, as in path 1); until then,
+   trigger no relay deploy, or the next deploy pulls the commit again and
+   the rollback's failing push returns.
 
-Prevention: keep a deploy's schema change backwards compatible with the
-previous commit (additive, nullable), so that rolling the code back never
-leaves the old schema's push wanting to drop anything.
+3. When the live database cannot be handed to the old schema's push at
+   all (the tell is that path 2's flagged push itself fails, or that the
+   forward deploy also changed existing data the old code cannot read),
+   restore the newest dump taken **before** the failed deploy, with the
+   backend stopped, as in [Restoring](#restoring). That dump predates the
+   schema change, so it matches the old schema and the `migrate` push the
+   restore re-runs is a no-op. A dump taken after the schema change does
+   not work here, path 2's fresh dump included: it holds the new objects
+   and their rows, so that push wants to drop them and fails again.
+   Restore the uploads archive from the same point in time with it, as
+   [Restoring](#restoring) requires, at the cost of everything written
+   since that dump. No path back to the old schema keeps data written
+   into the new objects; when that data must survive, fix the health
+   check and take path 1. As in path 2, the bad commit is still on the
+   upstream deploy branch: revert it there (or fix it, as in path 1)
+   before relay deploys again, and trigger no relay deploy until then.
+
+Prevention: the rollback's push drops every object the previous commit's
+schema does not list, whatever its nullability; the drop fails only when
+the object holds data. So "additive, nullable" is not what keeps a code
+rollback safe: no object a deploy adds is listed by the previous commit's
+schema, so its rollback's push wants to drop all of it, and only an empty
+one goes quietly. To keep a code rollback safe, ship a schema addition in
+its own deploy, before the code that writes to it: the previous commit's
+schema then already lists the new object, nothing has written into it, and
+the rollback's push finds nothing to drop. Also avoid non-null columns
+with a default on populated tables: the default lands in every existing
+row as the column is added, so the object holds data from the first
+deploy even when no query ever wrote to it.
 
 To apply a destructive change on purpose, on the host:
 
