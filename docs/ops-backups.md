@@ -220,11 +220,113 @@ What a failed `migrate` does to a running stack (`backend` depends on
   resolved.
 - agent-relay then rolls back automatically (`rollbackIfEnabled` in
   `src/deploy/engine.ts`: `git reset --hard` to the commit before the deploy,
-  the critical preflights, `docker compose build`, `docker compose up -d`; it
-  runs no health check afterwards). The rolled-back stack runs the old
-  schema's push, which succeeds against the untouched data. If the rollback is
-  blocked (for example by a preflight), the site stays down until someone
-  fixes that.
+  the critical preflights, `docker compose build`, `docker compose up -d`,
+  and, on current agent-relay releases, a health check of the rolled-back
+  stack at the end). The rolled-back stack runs the old schema's push, which
+  succeeds against the untouched data. If the rollback is blocked (for
+  example by a preflight), the site stays down until someone fixes that.
+  This rollback assumes the database still matches the old schema; when the
+  deploy had already applied its schema change, the rollback's own `migrate`
+  fails and the site stays down
+  ([When the rollback's migrate fails](#when-the-rollbacks-migrate-fails)).
+
+### When the rollback's migrate fails
+
+The case above assumes the database still holds the old schema: the forward
+`migrate` failed, so the deploy changed nothing there. A deploy can also
+apply its schema change and fail only afterwards, when the change is
+additive (a new table, a new column): `migrate` succeeds, `backend` starts,
+and the deploy then fails the health gate (`.relay.yml`: `health:
+/api/health`, `rollback: true`), so agent-relay rolls back.
+
+The rollback resets the checkout to the old commit, rebuilds its images and
+runs `docker compose up -d`, which starts with the old schema's `prisma db
+push` (`Dockerfile.migrate`). The database now holds the new table or
+column, which the old schema does not list, so the push wants to drop it;
+dropping a populated column or table is data loss, and without
+`--accept-data-loss` the push exits non-zero (`Dockerfile.migrate`). Then
+`migrate` exits 1, `backend` waits on it (`depends_on: migrate: condition:
+service_completed_successfully` in `docker-compose.prod.yml`) and stays
+`Created`, `frontend` never starts either (it waits on `backend` in the
+same file), `up -d` exits 1 and the rollback ends with the site down. How
+full the new objects are decides the drop: a new nullable column nothing
+has written yet drops without a warning, while a non-null column added with
+a default to a populated table was written into on every existing row the
+moment it was added.
+
+To confirm it:
+
+- agent-relay's log shows the rollback ending at its failed
+  `docker compose up` step. That holds on every release: the rollback's
+  health check of the rolled-back stack only runs once `compose up`
+  succeeded, so here no health-check step follows the failed one and no
+  `ROLLBACK UNHEALTHY` line appears. A `ROLLBACK UNHEALTHY` line means
+  `compose up` succeeded and the site is down for a different reason,
+- `docker compose -f docker-compose.prod.yml ps -a` shows `migrate` exited
+  1 and `backend` in `Created` state,
+- `docker compose -f docker-compose.prod.yml logs migrate` shows Prisma's
+  data-loss warning for the drop of the new objects.
+
+Then recover, choosing the schema the data should end on:
+
+1. Roll forward: the new schema is already in place, so fix what failed the
+   health check upstream and let relay deploy again (the rollback reset the
+   deploy checkout to the old commit, so the fix must land on the deploy
+   branch), and the regular `migrate` push finds nothing to change. Nothing
+   is lost, and it is the only path that keeps rows already written into
+   the new objects.
+2. Go back to the old schema on purpose, accepting that the new objects and
+   their rows are dropped. First take a fresh dump as step 4 of the
+   procedure below does ([Backing up, step 1](#1-database-dump)), then run
+   that procedure's one-off from step 5: the rollback rebuilt the old
+   image, whose schema no longer lists the new objects, so the flagged
+   push drops them; the backend needs no stop step, it never started. Then
+   bring the stack up:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml run --rm --no-deps migrate sh -c \
+     'npx prisma db push --schema=/app/backend/prisma/schema.prisma --skip-generate --accept-data-loss'
+   docker compose -f docker-compose.prod.yml up -d
+   ```
+
+   The bad commit is still on the upstream deploy branch. Before relay
+   deploys again, revert it there (or fix it, as in path 1); until then,
+   trigger no relay deploy, or the next deploy pulls the commit again and
+   the rollback's failing push returns.
+
+3. When the live database cannot be handed to the old schema's push at
+   all (the tell is that path 2's flagged push itself fails, or that the
+   forward deploy also changed existing data the old code cannot read),
+   restore the newest dump taken **before** the failed deploy, with the
+   backend stopped, as in [Restoring](#restoring). That dump predates the
+   schema change; when no other deploy changed the schema since that dump,
+   it matches the old schema and the `migrate` push the restore re-runs is
+   a no-op (otherwise that push applies the schema changes made in between). A dump taken after the schema change does
+   not work here, path 2's fresh dump included: it holds the new objects
+   and their rows, so that push wants to drop them and fails again.
+   Restore the uploads archive from the same point in time with it, as
+   [Restoring](#restoring) requires, at the cost of everything written
+   since that dump. No path back to the old schema keeps data written
+   into the new objects; when that data must survive, fix the health
+   check and take path 1. As in path 2, the bad commit is still on the
+   upstream deploy branch: revert it there (or fix it, as in path 1)
+   before relay deploys again, and trigger no relay deploy until then.
+   Restoring step 4 starts only `backend`, and the rollback left `frontend`
+   in `Created`: after it, bring the rest of the stack up with
+   `docker compose -f docker-compose.prod.yml up -d`, as in path 2.
+
+Prevention: the rollback's push drops every object the previous commit's
+schema does not list, whatever its nullability; the drop fails only when
+the object holds data. So "additive, nullable" is not what keeps a code
+rollback safe: no object a deploy adds is listed by the previous commit's
+schema, so its rollback's push wants to drop all of it, and only an empty
+one goes quietly. To keep a code rollback safe, ship a schema addition in
+its own deploy, before the code that writes to it: the previous commit's
+schema then already lists the new object, nothing has written into it, and
+the rollback's push finds nothing to drop. Also avoid non-null columns
+with a default on populated tables: the default lands in every existing
+row as the column is added, so the object holds data from the first
+deploy even when no query ever wrote to it.
 
 To apply a destructive change on purpose, on the host:
 
