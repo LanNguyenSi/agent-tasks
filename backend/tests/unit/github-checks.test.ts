@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   _checkCache,
@@ -13,6 +13,41 @@ import {
   GithubChecksError,
   type PullResponse,
 } from "../../src/services/github-checks.js";
+
+/**
+ * Every cache scope is an HMAC under a key derived from `config.SESSION_SECRET`
+ * (`scopeKey` in the service, which imports the config lazily). The config
+ * module is mocked here with a mutable holder: no case needs an ambient
+ * SESSION_SECRET, the expected scope can be computed from a known test secret,
+ * and one case rotates the secret mid-test. `SCOPE_HKDF_INFO` below is the
+ * service's HKDF purpose string, so the derivation itself is pinned.
+ */
+const SCOPE_HKDF_INFO = "agent-tasks github-cache-scope hmac-sha256 v1";
+const SESSION_A = "scope-secret-A-for-tests-0123456789abcdef";
+const SESSION_B = "scope-secret-B-for-tests-0123456789abcdef";
+
+/**
+ * The mocked `config`: `SESSION_SECRET` is the only key material the cache
+ * scope may use, so `GITHUB_TOKEN_ENCRYPTION_KEY` (the other secret-shaped
+ * config value, used by `github-token-crypto.ts`) is present with a different
+ * value: a scope derived from it instead of `SESSION_SECRET` is then visible.
+ */
+const keySource = vi.hoisted(() => ({
+  SESSION_SECRET: "placeholder-set-by-a-beforeEach",
+  GITHUB_TOKEN_ENCRYPTION_KEY: "dedicated-token-key-for-tests-0123456789",
+}));
+vi.mock("../../src/config/index.js", () => ({ config: keySource }));
+
+/** The scope the service must compute for `token` under `secret`. */
+const scopeOf = (token: string, secret: string): string => {
+  const key = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), SCOPE_HKDF_INFO, 32));
+  return createHmac("sha256", key).update(token).digest("hex");
+};
+
+/** Every case starts from one known secret; the rotation case changes it. */
+beforeEach(() => {
+  keySource.SESSION_SECRET = SESSION_A;
+});
 
 /**
  * TTL cases drive `Date.now` via `vi.useFakeTimers` / `setSystemTime`.
@@ -628,7 +663,7 @@ describe("cache scoped to the reading token", () => {
     await _clearCheckCache();
   });
 
-  it("keys carry a digest of the token and neither keys nor values contain the token", async () => {
+  it("keys carry an HMAC of the token under the deployment key, and neither keys nor values contain the token", async () => {
     const prSet = vi.spyOn(await _prCache(), "set");
     const checkSet = vi.spyOn(await _checkCache(), "set");
     await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
@@ -637,14 +672,22 @@ describe("cache scoped to the reading token", () => {
     expect(checkSet).toHaveBeenCalledTimes(1);
     const prKey = prSet.mock.calls[0]![0] as string;
     const checkKey = checkSet.mock.calls[0]![0] as string;
-    expect(prKey).toBe(`${digest(TOKEN_A)}:o/r#1`);
-    expect(checkKey).toBe(`${digest(TOKEN_A)}:o/r@sha1`);
+    // Key shape: `<scope>:owner/repo#pr` and `<scope>:owner/repo@sha`, with the
+    // scope the HMAC of the token under the key derived from SESSION_SECRET.
+    expect(prKey).toBe(`${scopeOf(TOKEN_A, SESSION_A)}:o/r#1`);
+    expect(checkKey).toBe(`${scopeOf(TOKEN_A, SESSION_A)}:o/r@sha1`);
+    // Not a bare digest of the token: that is a stable fingerprint of the
+    // credential, the same on every deployment and checkable offline.
+    expect(prKey.startsWith(`${digest(TOKEN_A)}:`)).toBe(false);
+    expect(checkKey.startsWith(`${digest(TOKEN_A)}:`)).toBe(false);
     for (const call of [...prSet.mock.calls, ...checkSet.mock.calls]) {
       expect(call[0]).not.toContain(TOKEN_A);
       expect(JSON.stringify(call[1])).not.toContain(TOKEN_A);
+      expect(call[0]).not.toContain(SESSION_A);
     }
     // Different tokens never share a scope.
     expect(digest(TOKEN_A)).not.toBe(digest(TOKEN_B));
+    expect(scopeOf(TOKEN_A, SESSION_A)).not.toBe(scopeOf(TOKEN_B, SESSION_A));
   });
 
   it("a second token does not read the first token's warm check-run status", async () => {
@@ -725,5 +768,97 @@ describe("cache scoped to the reading token", () => {
     await fetchCheckRunStatus("o", "r", 1, TOKEN_A);
     await fetchPullRequestStatus("o", "r", 1, TOKEN_A);
     expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes("/pulls/"))).toHaveLength(1);
+  });
+});
+
+// ── The scope key: HKDF of SESSION_SECRET, used as an HMAC key ─────────────
+
+describe("cache scope key is derived from SESSION_SECRET", () => {
+  const TOKEN_A = "ghs_secretTokenA";
+  const TOKEN_B = "ghs_secretTokenB";
+
+  let originalFetch: typeof fetch;
+
+  /** Reads the scope prefix off the key written for `o/r#1`. */
+  async function scopeWrittenFor(token: string): Promise<string> {
+    await _clearCheckCache();
+    const set = vi.spyOn(await _prCache(), "set");
+    await fetchPullRequestStatus("o", "r", 1, token);
+    expect(set).toHaveBeenCalledTimes(1);
+    const key = set.mock.calls[0]![0] as string;
+    expect(key.endsWith(":o/r#1")).toBe(true);
+    return key.slice(0, -":o/r#1".length);
+  }
+
+  beforeEach(async () => {
+    await _clearCheckCache();
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ head: { sha: "sha1" }, state: "open", merged: false }), {
+        status: 200,
+      }),
+    ) as unknown as typeof fetch;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+    await _clearCheckCache();
+  });
+
+  it("is the HMAC-SHA256 of the token under HKDF(SESSION_SECRET), not a hash of the secret or the token alone", async () => {
+    expect(await scopeWrittenFor(TOKEN_A)).toBe(scopeOf(TOKEN_A, SESSION_A));
+  });
+
+  it("differs across tokens", async () => {
+    expect(await scopeWrittenFor(TOKEN_A)).not.toBe(await scopeWrittenFor(TOKEN_B));
+  });
+
+  it("changes when SESSION_SECRET rotates, for the same token", async () => {
+    const before = await scopeWrittenFor(TOKEN_A);
+    keySource.SESSION_SECRET = SESSION_B;
+    expect(await scopeWrittenFor(TOKEN_A)).toBe(scopeOf(TOKEN_A, SESSION_B));
+    expect(await scopeWrittenFor(TOKEN_A)).not.toBe(before);
+  });
+
+  it("refuses the key and throws before any fetch when SESSION_SECRET is empty", async () => {
+    keySource.SESSION_SECRET = "";
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    await expect(fetchPullRequestStatus("o", "r", 1, TOKEN_A)).rejects.toThrow(
+      /SESSION_SECRET must be set/,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("recovers on the next call once SESSION_SECRET is set again", async () => {
+    keySource.SESSION_SECRET = "";
+    await expect(fetchPullRequestStatus("o", "r", 1, TOKEN_A)).rejects.toThrow(
+      /SESSION_SECRET must be set/,
+    );
+    // No cache or key reset in between: the failed derivation must not stay
+    // memoised, so the next call derives from the secret that is set now.
+    keySource.SESSION_SECRET = SESSION_A;
+    const set = vi.spyOn(await _prCache(), "set");
+    await fetchPullRequestStatus("o", "r", 2, TOKEN_A);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls[0]![0]).toBe(`${scopeOf(TOKEN_A, SESSION_A)}:o/r#2`);
+  });
+
+  it("derives the key once per process, so one token keeps one scope across calls", async () => {
+    const set = vi.spyOn(await _prCache(), "set");
+    await fetchPullRequestStatus("o", "r", 1, TOKEN_A);
+    await fetchPullRequestStatus("o", "r", 2, TOKEN_A);
+    expect(set).toHaveBeenCalledTimes(2);
+    const scopes = set.mock.calls.map((c) => String(c[0]).split(":")[0]);
+    expect(scopes[0]).toBe(scopes[1]);
+  });
+
+  it("keys the scope on SESSION_SECRET alone, not on GITHUB_TOKEN_ENCRYPTION_KEY", async () => {
+    // The mocked config also carries GITHUB_TOKEN_ENCRYPTION_KEY (a different
+    // value), so a scope taken from that value instead of SESSION_SECRET (the
+    // key source github-token-crypto.ts uses) is a visible difference.
+    const scope = await scopeWrittenFor(TOKEN_A);
+    expect(scope).toBe(scopeOf(TOKEN_A, SESSION_A));
+    expect(scope).not.toBe(scopeOf(TOKEN_A, keySource.GITHUB_TOKEN_ENCRYPTION_KEY));
   });
 });

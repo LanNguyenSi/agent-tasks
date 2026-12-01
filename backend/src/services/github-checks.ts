@@ -31,7 +31,7 @@
  * never blocks a request, it just pays the GitHub API cost.
  */
 
-import { createHash } from "node:crypto";
+import { createHmac, hkdfSync } from "node:crypto";
 import { getCache, type Cache } from "./cache.js";
 
 export interface CheckRunStatus {
@@ -100,11 +100,16 @@ export interface PullResponse {
 //   check runs after a force push.
 //
 // Both keys start with a scope derived from the GitHub token that read the
-// state (hex SHA-256 of the token; the token itself never reaches a key or
-// the shared Redis). A hit therefore proves only that this same token read
-// that state within the TTL: a project can point `githubRepo` at any
-// owner/repo, so an unscoped key would let one team's warm entry answer the
-// gate for a repo the caller's own token cannot read.
+// state: hex HMAC-SHA256 of the token under a per-deployment key (HKDF-SHA256
+// of SESSION_SECRET with its own purpose string), so a cache key carries no
+// fingerprint of a credential that is stable across deployments or reusable
+// offline. The token itself never reaches a key or the shared Redis. A hit
+// therefore proves only that this same token read that state within the TTL:
+// a project can point `githubRepo` at any owner/repo, so an unscoped key
+// would let one team's warm entry answer the gate for a repo the caller's own
+// token cannot read. Deriving a new key (a deploy, or a SESSION_SECRET
+// rotation) makes every scope change once, so every entry misses once and the
+// 60s TTL clears the old keys; nothing else needs invalidating.
 //
 // Backend is chosen by `getCache` — in-memory (default) or Redis (when
 // REDIS_URL is configured). See services/cache.ts.
@@ -137,22 +142,81 @@ function prCache(): Promise<Cache<PullResponse>> {
   return _prCachePromise;
 }
 
-/** Cache scope for a credential: hex SHA-256 of the token, never the token. */
-function tokenScope(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+/** The secret the cache scope key is derived from (see `deriveScopeKey`). */
+export type GithubCacheScopeKeySource = {
+  SESSION_SECRET?: string;
+};
+
+const SCOPE_HKDF_INFO = "agent-tasks github-cache-scope hmac-sha256 v1";
+const SCOPE_KEY_BYTES = 32;
+
+/**
+ * The HMAC key every cache scope is computed under: HKDF-SHA256 of
+ * `SESSION_SECRET` with a purpose string of its own, so the scope key never
+ * equals the session secret or the key `github-token-crypto.ts` derives from
+ * the same value. Nothing here logs or returns the material or the key.
+ */
+function deriveScopeKey(source: GithubCacheScopeKeySource): Buffer {
+  const material = source.SESSION_SECRET;
+  if (!material) {
+    throw new Error("SESSION_SECRET must be set to derive the GitHub cache scope key");
+  }
+  return Buffer.from(
+    hkdfSync("sha256", material, Buffer.alloc(0), SCOPE_HKDF_INFO, SCOPE_KEY_BYTES),
+  );
 }
 
-function checkCacheKey(token: string, owner: string, repo: string, sha: string): string {
-  return `${tokenScope(token)}:${owner}/${repo}@${sha}`;
+// Derived once per process, on first use. `config` is imported lazily rather
+// than at module load: it validates the environment eagerly (and exits on a
+// missing SESSION_SECRET), and this module is also pulled in for its
+// `GITHUB_GET_TIMEOUT_MS` export and by tests that never build a cache key.
+let _scopeKeyPromise: Promise<Buffer> | null = null;
+
+function scopeKey(): Promise<Buffer> {
+  if (!_scopeKeyPromise) {
+    const pending = import("../config/index.js").then(({ config }) => deriveScopeKey(config));
+    _scopeKeyPromise = pending;
+    // A failure to derive (no key material) must not stick: a caller that
+    // fixes its environment gets a working key on the next call.
+    void pending.catch(() => {
+      if (_scopeKeyPromise === pending) _scopeKeyPromise = null;
+    });
+  }
+  return _scopeKeyPromise;
 }
 
-function prCacheKey(token: string, owner: string, repo: string, prNumber: number): string {
-  return `${tokenScope(token)}:${owner}/${repo}#${prNumber}`;
+/**
+ * Cache scope for a credential: hex HMAC-SHA256 under the deployment key,
+ * never the token and never an unkeyed digest of it (which any observer of
+ * one cache key could check against a candidate token, across deployments).
+ */
+async function tokenScope(token: string): Promise<string> {
+  const key = await scopeKey();
+  return createHmac("sha256", key).update(token).digest("hex");
+}
+
+async function checkCacheKey(
+  token: string,
+  owner: string,
+  repo: string,
+  sha: string,
+): Promise<string> {
+  return `${await tokenScope(token)}:${owner}/${repo}@${sha}`;
+}
+
+async function prCacheKey(
+  token: string,
+  owner: string,
+  repo: string,
+  prNumber: number,
+): Promise<string> {
+  return `${await tokenScope(token)}:${owner}/${repo}#${prNumber}`;
 }
 
 /**
  * Test-only: clear both caches and force the next access to allocate a
- * fresh instance. Product code must not call this.
+ * fresh instance, and drop the derived cache-scope key so a test that
+ * swapped the key source sees the new one. Product code must not call this.
  */
 export async function _clearCheckCache(): Promise<void> {
   if (_checkCachePromise) {
@@ -165,6 +229,7 @@ export async function _clearCheckCache(): Promise<void> {
   }
   _checkCachePromise = null;
   _prCachePromise = null;
+  _scopeKeyPromise = null;
 }
 
 /**
@@ -323,7 +388,7 @@ export async function fetchPullRequest(
   prNumber: number,
   token: string,
 ): Promise<PullResponse> {
-  const key = prCacheKey(token, owner, repo, prNumber);
+  const key = await prCacheKey(token, owner, repo, prNumber);
   const cache = await prCache();
   const cached = await cache.get(key);
   if (cached) return cached;
@@ -364,7 +429,7 @@ export async function fetchCheckRunStatus(
 ): Promise<CheckRunStatus> {
   const pull = await fetchPullRequest(owner, repo, prNumber, token);
   const sha = pull.head.sha;
-  const key = checkCacheKey(token, owner, repo, sha);
+  const key = await checkCacheKey(token, owner, repo, sha);
 
   const cache = await checkCache();
   const cached = await cache.get(key);
