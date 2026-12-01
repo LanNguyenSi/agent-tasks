@@ -18,7 +18,10 @@
 #      compiled dist boots and the Prisma client and query engine load and
 #      reach the database; the schema is covered by the migrate exit-0 gate
 #      in step 2, not by this route), then asserts the compose-declared
-#      healthcheck reaches `healthy` and that the backend never restarted;
+#      healthcheck reaches `healthy`, that the evidence-ledger can open a
+#      database inside the container (the better-sqlite3 native binding is
+#      present; the health route never touches it), and that the backend
+#      never restarted;
 #   4. always tears the project, its volumes and its images down.
 # On any failure it dumps the logs of the service that failed and exits 1.
 #
@@ -227,6 +230,19 @@ while :; do
   sleep "${POLL_INTERVAL_SECS}"
 done
 echo "backend reported healthy after $(($(date +%s) - health_start))s"
+
+# The prod stage installs without install scripts, so better-sqlite3 (reached
+# through @lannguyensi/evidence-ledger) gets its native binding from a targeted
+# rebuild in backend/Dockerfile. The addon loads lazily when a database is
+# opened, so the health route above passes without it and every ledger read
+# would degrade to zero entries at runtime. Open an in-memory database inside
+# the running container to prove the binding loads.
+echo "--- ledger-load: open an evidence-ledger database inside the container ---"
+if ! ledger_out=$(docker exec "${backend_cid}" sh -c 'cd /app/backend && node -e "const el=require(\"@lannguyensi/evidence-ledger\"); el.getDb(\":memory:\"); console.log(\"evidence-ledger ok\")"' 2>&1); then
+  echo "${ledger_out}" >&2
+  fail "evidence-ledger could not open a database in the backend prod image (is the better-sqlite3 native binding missing?)" backend
+fi
+echo "${ledger_out}"
 
 # A restart loop can still show "healthy" between restarts; re-read the count.
 final_restarts=$(docker inspect -f '{{.RestartCount}}' "${backend_cid}" 2>/dev/null) || final_restarts=unknown
