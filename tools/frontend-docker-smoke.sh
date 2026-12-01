@@ -36,6 +36,9 @@
 # Removing the `USER node` line from the prod stage of frontend/Dockerfile
 # MUST turn this script red at that step; the server itself would still
 # serve, so only this check catches a regression to root.
+# The step after it creates and removes a file under /app/frontend/.next/cache
+# as that user: dropping `--chown=node:node` from the `.next` COPY MUST turn
+# the script red there.
 #
 # Phase 2 (health-assert): boots the frontend service via Docker Compose
 # (docker-compose.prod.yml, the same file that deploys prod, plus
@@ -256,6 +259,17 @@ if [ "${frontend_uid}" = "0" ]; then
   fail "the frontend container runs as uid 0 (root); the prod stage of frontend/Dockerfile needs USER node"
 fi
 echo "frontend runs as uid ${frontend_uid} (not root)"
+
+# Next.js writes its image-optimizer and fetch cache under .next/cache at
+# runtime. frontend/Dockerfile copies .next with --chown=node:node; without it
+# the directory stays root-owned and those writes fail with EACCES (the server
+# still serves GET /, so only this step catches it).
+echo "--- non-root: .next/cache write as uid ${frontend_uid} ---"
+if ! cache_out=$(docker exec "${CONTAINER_NAME}" sh -c 'd=/app/frontend/.next/cache/smoke-write-check; mkdir -p "$d" && : > "$d/f" && rm -rf "$d"' 2>&1); then
+  echo "${cache_out}" >&2
+  fail "uid ${frontend_uid} cannot create and remove a file under /app/frontend/.next/cache (frontend/Dockerfile must copy .next with --chown=node:node)"
+fi
+echo "created and removed a file under /app/frontend/.next/cache"
 
 echo "PASS: frontend prod image builds, starts, serves GET / with HTTP 200 and runs as a non-root user"
 

@@ -70,11 +70,12 @@ function lastStage(text: string): Instruction[] {
   return all.slice(start);
 }
 
-// An account is root when it is `root`, a numeric uid that is all zeros, or
-// either of those followed by `:<group>`.
+// An account is root when it is `root`, a numeric uid that is all zeros (with
+// an optional sign: Docker resolves `+0` and `-0` to uid 0 too), or either of
+// those followed by `:<group>`.
 function isRootUser(spec: string): boolean {
   const user = spec.split(":")[0]?.trim() ?? "";
-  return user === "" || user.toLowerCase() === "root" || /^0+$/.test(user);
+  return user === "" || user.toLowerCase() === "root" || /^[+-]?0+$/.test(user);
 }
 
 // What the Dockerfile text breaks of the rule; empty when it holds. The account
@@ -166,6 +167,8 @@ describe("non-root check negative controls", () => {
     ["uid 0", "USER 0"],
     ["uid 0 with a group", "USER 0:0"],
     ["uid 00", "USER 00"],
+    ["uid 0000 with a group", "USER 0000:0"],
+    ["uid +0", "USER +0"],
     ["root with a group", "USER root:root"],
     ["upper-case ROOT", "USER ROOT"],
     ["a lower-case instruction", "user root"],

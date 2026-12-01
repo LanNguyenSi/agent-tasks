@@ -13,8 +13,8 @@
 #   1. builds the `migrate` and `backend` services (backend --target prod);
 #   2. starts `db` and the one-shot `migrate` and waits, bounded, for migrate
 #      to exit 0 (a failing schema push or SQL file fails the smoke run), then
-#      asserts the migrate image sets a non-root user (docker image inspect
-#      Config.User; the exit 0 above was reached under that user);
+#      asserts the migrate image starts as a non-root uid (`id -u` run in that
+#      image; the exit 0 above was reached under that user);
 #   3. starts `backend` and polls GET /api/health from inside the container
 #      (the route runs only `SELECT 1`, so 200 + database ok proves the
 #      compiled dist boots and the Prisma client and query engine load and
@@ -43,8 +43,9 @@
 # `CMD ["node", "dist/does-not-exist.js"]`) or a missing runtime COPY MUST
 # turn this script red via the container-exit gate or the health-poll
 # timeout; a failing migrate CMD MUST turn it red via the migrate gate;
-# removing `USER node` from the backend prod stage (or from Dockerfile.migrate)
-# MUST turn it red at the non-root steps.
+# removing `USER node` from the backend prod stage (or from Dockerfile.migrate),
+# or writing the migrate user as `USER 0000`, MUST turn it red at the non-root
+# steps.
 #
 # Usage: tools/backend-docker-smoke.sh
 # Env overrides (all optional): SMOKE_PROJECT_PREFIX, MIGRATE_TIMEOUT_SECS,
@@ -116,13 +117,14 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
-# is_root_user <spec>: succeeds when a USER or `docker exec id -u` value means
-# root: empty (the image sets none), `root`, or uid 0, with or without a group.
-is_root_user() {
+# is_root_uid <value>: succeeds when an `id -u` output is root or not a plain
+# number (read as root, so an unexpected output fails the check rather than
+# passing it): any all-zero number (`0`, `00`, `0000`) counts as root.
+is_root_uid() {
   case "$1" in
-    "" | root | root:* | 0 | 0:*) return 0 ;;
-    *) return 1 ;;
+    '' | *[!0-9]*) return 0 ;;
   esac
+  [ "$((10#$1))" -eq 0 ]
 }
 
 # fail <message> <service>...: print the message, then the logs of each named
@@ -180,13 +182,20 @@ echo "migrate completed (exit 0) after $(($(date +%s) - migrate_start))s"
 
 # The one-shot ran as whatever user its image sets. An image with no USER runs
 # as root; exit 0 above says the push works for the configured user, not that
-# the user is unprivileged, so read the image config.
+# the user is unprivileged. Ask the image which uid it starts as, rather than
+# comparing the Config.User string: `+0`, `0000` and `0000:0` all name root.
 migrate_image=$(docker inspect -f '{{.Image}}' "${migrate_cid}" 2>/dev/null) || migrate_image=""
-migrate_user=$(docker image inspect -f '{{.Config.User}}' "${migrate_image}" 2>/dev/null) || migrate_user="?"
-if [ -z "${migrate_image}" ] || [ "${migrate_user}" = "?" ] || is_root_user "${migrate_user}"; then
-  fail "the migrate image does not run as a non-root user (Config.User='${migrate_user}'; Dockerfile.migrate needs a USER instruction naming an unprivileged account)" migrate db
+if [ -z "${migrate_image}" ]; then
+  fail "could not resolve the image of the migrate container" migrate db
 fi
-echo "migrate image user: ${migrate_user} (not root)"
+if ! migrate_uid=$(docker run --rm --entrypoint id "${migrate_image}" -u 2>&1); then
+  echo "${migrate_uid}" >&2
+  fail "could not read the uid of the migrate image (docker run --entrypoint id <image> -u)" migrate db
+fi
+if is_root_uid "${migrate_uid}"; then
+  fail "the migrate image runs as uid '${migrate_uid}' (root or unreadable); Dockerfile.migrate needs a USER instruction naming an unprivileged account" migrate db
+fi
+echo "migrate image runs as uid ${migrate_uid} (not root)"
 
 echo "--- backend: start (project ${COMPOSE_PROJECT}) ---"
 if ! compose_cmd up -d --no-build --no-deps backend; then
@@ -281,7 +290,7 @@ if ! backend_uid=$(docker exec "${backend_cid}" id -u 2>&1); then
   echo "${backend_uid}" >&2
   fail "could not read the uid of the backend container (docker exec id -u)" backend
 fi
-if is_root_user "${backend_uid}"; then
+if is_root_uid "${backend_uid}"; then
   fail "the backend container runs as uid ${backend_uid} (root); backend/Dockerfile's prod stage needs USER node" backend
 fi
 if ! upload_out=$(docker exec "${backend_cid}" sh -c 'f=/app/uploads/.smoke-write-check; : > "$f" && rm -f "$f"' 2>&1); then

@@ -205,9 +205,12 @@ user (uid 1000), not as root. A new install needs nothing: Docker gives an
 empty uploads volume the ownership of `/app/uploads` in the image. An
 existing install keeps the volume it has, whose files and top directory are
 owned by root, so the backend can still read every stored attachment but
-cannot save a new upload until the volume is handed to uid 1000. Do this once, before the first
-deploy of the non-root images. Resolve `UPLOADS_VOL` as in
-`docs/ops-backups.md` ("Uploads volume"), then:
+cannot save a new upload until the volume is handed to uid 1000. It cannot
+delete either: the backend ignores unlink errors, so deleting an attachment,
+task or project before the chown succeeds in the database and leaves the files
+behind as orphans. Do this once, before the first deploy of the non-root
+images. Take the uploads backup first (`docs/ops-backups.md`, "Uploads
+volume"), resolve `UPLOADS_VOL` the same way, then:
 
 ```bash
 docker run --rm -v "$UPLOADS_VOL":/v alpine chown -R 1000:1000 /v
