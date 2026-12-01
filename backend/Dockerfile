@@ -33,6 +33,16 @@ COPY package.json package-lock.json ./
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
 RUN npm ci --omit=dev --workspace=backend --ignore-scripts
+# Install scripts stay off above (the backend postinstall runs `prisma generate`,
+# and the generated client is copied from the build stage below). One package
+# needs its script: better-sqlite3, reached through @lannguyensi/evidence-ledger,
+# opens its native addon lazily, so without the binding every evidence-ledger
+# read fails at runtime and is logged as zero entries. Rebuild only that package:
+# prebuild-install downloads the prebuilt binding for this platform; this image
+# has no compiler, so a missing prebuild fails the build instead of shipping
+# without the binding. The load check proves the binding opens a database.
+RUN npm rebuild better-sqlite3
+RUN cd backend && node -e "const el=require('@lannguyensi/evidence-ledger'); el.getDb(':memory:')"
 
 COPY --from=build /app/backend/dist backend/dist
 COPY --from=build /app/backend/prisma backend/prisma
