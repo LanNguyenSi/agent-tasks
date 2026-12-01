@@ -114,7 +114,6 @@ services:
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       # Optional, empty by default (the backend treats empty like unset).
       # SSO_ENCRYPTION_KEY is required before any SSO connection is created;
-      # BACKEND_URL is the public backend origin used for SSO callback URLs;
       # IDEMPOTENCY_TTL_DAYS, REDIS_URL and REDIS_KEY_PREFIX are documented
       # in .env.example. GITHUB_TOKEN_ENCRYPTION_KEY is the optional key
       # material for stored GitHub OAuth tokens; empty means the key is
@@ -122,7 +121,11 @@ services:
       # encryption").
       SSO_ENCRYPTION_KEY: ${SSO_ENCRYPTION_KEY:-}
       GITHUB_TOKEN_ENCRYPTION_KEY: ${GITHUB_TOKEN_ENCRYPTION_KEY:-}
-      BACKEND_URL: ${BACKEND_URL:-}
+      # Public backend origin used to build the SSO callback URLs. Unset or
+      # empty means https://$APP_DOMAIN, the origin Traefik routes /api on
+      # (the same host as FRONTEND_URL); set it only when the API is served
+      # from another origin.
+      BACKEND_URL: ${BACKEND_URL:-https://${APP_DOMAIN:-agent-tasks.opentriologue.ai}}
       IDEMPOTENCY_TTL_DAYS: ${IDEMPOTENCY_TTL_DAYS:-}
       REDIS_URL: ${REDIS_URL:-}
       # Key prefix for the Redis-backed caches. The default equals the
