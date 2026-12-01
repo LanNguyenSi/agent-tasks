@@ -36,7 +36,7 @@ Four reusable rules live in `transition-rules.ts` and decorate transition edges 
 | Rule | What it checks | Notes |
 |---|---|---|
 | `branchPresent` | `Task.branchName` is non-empty | Sync. Set via `task_submit_pr` or PATCH. |
-| `prPresent` | `Task.prNumber` is non-empty | Sync. Set via `task_submit_pr` or PATCH. |
+| `prPresent` | `Task.prUrl` and `Task.prNumber` are set | Sync. Set via `task_submit_pr` or PATCH. |
 | `ciGreen` | GitHub Check Runs on the bound PR are all green | Hits the GitHub API. **Fails closed** on missing token or network error. |
 | `prMerged` | The bound PR is merged | Hits the GitHub API. Fails closed on missing token or network error. |
 
