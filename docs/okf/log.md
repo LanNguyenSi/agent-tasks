@@ -669,6 +669,8 @@ citations and needed no content change, only a timestamp bump.
 
 ## 2026-12-01
 
+- 2026-12-01T09:39:16Z, Re-stamped deploy.md after the non-root image change; its smoke and image claims were re-verified in the task reviews.
+
 - 2026-12-01T06:27:31Z, Re-stamped deploy.md and architecture.md after the BACKEND_URL default, the better-sqlite3 rebuild and the ledger smoke step: deploy.md :36, :38 and :40 re-verified against docker-compose.prod.yml, backend/Dockerfile and tools/backend-docker-smoke.sh (the :40 list now names BACKEND_URL); architecture.md prod topology re-verified, no claim changed.
 
 ## 2026-11-30
