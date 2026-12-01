@@ -19,23 +19,23 @@ method.
 └──────────┘                         └─────┬──────┘
       ▲                                    │ 2. domain → IdP lookup
       │                                    ▼
-      │                            ┌────────────────┐
-      │        3. redirect         │  /auth/sso/:s  │
-      │  ◀──────────────────────── │   (OIDC start) │
-      │                            └────────────────┘
+      │                            ┌──────────────────┐
+      │        3. redirect         │ /api/auth/sso/:s │
+      │  ◀──────────────────────── │   (OIDC start)   │
+      │                            └──────────────────┘
       │
       ▼
 ┌─────────────┐  4. OIDC authorize code flow (PKCE, nonce)
 │ company IdP │ ──────────────────────────────────────────┐
 └─────────────┘                                           │
                                                           ▼
-                                              ┌──────────────────────┐
-                                              │ /auth/sso/:s/callback│
-                                              │ verify id_token      │
-                                              │ upsert user+identity │
-                                              │ auto-join team       │
-                                              │ set session cookie   │
-                                              └──────────────────────┘
+                                              ┌───────────────────────────┐
+                                              │ /api/auth/sso/:s/callback │
+                                              │ verify id_token           │
+                                              │ upsert user+identity      │
+                                              │ auto-join team            │
+                                              │ set session cookie        │
+                                              └───────────────────────────┘
 ```
 
 The OIDC client is dependency-free and uses WebCrypto for JWKS verification
@@ -183,7 +183,7 @@ WHERE ui.provider = 'oidc' AND (ui."ssoConnectionId" IS NULL OR sc.id IS NULL);
 | Variable             | Required          | Description |
 | -------------------- | ----------------- | ----------- |
 | `SSO_ENCRYPTION_KEY` | For any SSO usage | 32 bytes, hex (64 chars) or base64. AES-256-GCM key used to encrypt OIDC client secrets at rest. The backend refuses to accept new connections until this is set. |
-| `BACKEND_URL`        | For any SSO usage | Public URL of the backend, used to build the OIDC redirect URI. Must match what you register in the IdP. |
+| `BACKEND_URL`        | For any SSO usage | Public URL of the backend, used to build the OIDC redirect URI. The prod compose defaults it to `https://$APP_DOMAIN`. Must match what you register in the IdP. |
 
 Generate a key:
 

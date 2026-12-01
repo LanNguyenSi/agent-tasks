@@ -115,3 +115,110 @@ describe("prod compose forwards LOG_LEVEL and REDIS_KEY_PREFIX", () => {
     expect(config.REDIS_KEY_PREFIX).toBe("team-a:");
   });
 });
+
+// BACKEND_URL is forwarded as `${BACKEND_URL:-https://${APP_DOMAIN:-host}}`:
+// compose's `:-` substitutes for an unset AND an empty variable but does not
+// trim, so a whitespace-only value is passed through as is.
+// Evaluates exactly the `${A:-<prefix>${B:-<host>}}` shape; null otherwise.
+function resolveNestedDefault(
+  expression: unknown,
+  outer: string,
+  inner: string,
+  vars: Record<string, string | undefined>,
+): string | null {
+  const m =
+    typeof expression === "string"
+      ? /^\$\{([A-Z_]+):-([^${}]*)\$\{([A-Z_]+):-([^${}]+)\}\}$/.exec(expression)
+      : null;
+  if (!m || m[1] !== outer || m[3] !== inner) return null;
+  const present = (v: string | undefined): v is string => v !== undefined && v !== "";
+  const outerValue = vars[outer];
+  if (present(outerValue)) return outerValue;
+  const innerValue = vars[inner];
+  return m[2] + (present(innerValue) ? innerValue : m[4]);
+}
+
+describe("prod compose derives BACKEND_URL from APP_DOMAIN", () => {
+  const origEnv = { ...process.env };
+  const DEFAULT_HOST = "agent-tasks.opentriologue.ai";
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    process.env = { ...origEnv };
+    vi.restoreAllMocks();
+  });
+
+  it("pins the exact expression", () => {
+    expect(backendEnvironment().BACKEND_URL).toBe(
+      "${BACKEND_URL:-https://${APP_DOMAIN:-agent-tasks.opentriologue.ai}}",
+    );
+  });
+
+  it("uses the same host default as FRONTEND_URL", () => {
+    const env = backendEnvironment();
+    const frontend = /^https:\/\/\$\{APP_DOMAIN:-([^}]+)\}$/.exec(String(env.FRONTEND_URL));
+    expect(frontend).not.toBeNull();
+    const host = frontend![1];
+    expect(resolveNestedDefault(env.BACKEND_URL, "BACKEND_URL", "APP_DOMAIN", {})).toBe(
+      `https://${host}`,
+    );
+    expect(host).toBe(DEFAULT_HOST);
+  });
+
+  // Rows: BACKEND_URL x APP_DOMAIN. The winning input is named per row.
+  const rows: Array<[string, string | undefined, string | undefined, string]> = [
+    ["BACKEND_URL unset, APP_DOMAIN unset: the APP_DOMAIN default host wins", undefined, undefined, `https://${DEFAULT_HOST}`],
+    ["BACKEND_URL unset, APP_DOMAIN empty: the APP_DOMAIN default host wins", undefined, "", `https://${DEFAULT_HOST}`],
+    ["BACKEND_URL unset, APP_DOMAIN set: APP_DOMAIN wins", undefined, "x.test", "https://x.test"],
+    ["BACKEND_URL empty, APP_DOMAIN unset: the APP_DOMAIN default host wins", "", undefined, `https://${DEFAULT_HOST}`],
+    ["BACKEND_URL empty, APP_DOMAIN empty: the APP_DOMAIN default host wins", "", "", `https://${DEFAULT_HOST}`],
+    ["BACKEND_URL empty, APP_DOMAIN set: APP_DOMAIN wins", "", "x.test", "https://x.test"],
+    ["BACKEND_URL set, APP_DOMAIN unset: BACKEND_URL wins", "https://api.example.test", undefined, "https://api.example.test"],
+    ["BACKEND_URL set, APP_DOMAIN empty: BACKEND_URL wins", "https://api.example.test", "", "https://api.example.test"],
+    ["BACKEND_URL set, APP_DOMAIN set: BACKEND_URL wins", "https://api.example.test", "x.test", "https://api.example.test"],
+    ["BACKEND_URL whitespace-only, APP_DOMAIN set: BACKEND_URL wins, passed through untrimmed", "  ", "x.test", "  "],
+  ];
+
+  it.each(rows)("%s", (_name, backendUrl, appDomain, expected) => {
+    expect(
+      resolveNestedDefault(backendEnvironment().BACKEND_URL, "BACKEND_URL", "APP_DOMAIN", {
+        BACKEND_URL: backendUrl,
+        APP_DOMAIN: appDomain,
+      }),
+    ).toBe(expected);
+  });
+
+  it("the resolver rejects other shapes", () => {
+    expect(resolveNestedDefault("${BACKEND_URL:-}", "BACKEND_URL", "APP_DOMAIN", {})).toBeNull();
+    expect(
+      resolveNestedDefault("${BACKEND_URL:-https://${OTHER:-h}}", "BACKEND_URL", "APP_DOMAIN", {}),
+    ).toBeNull();
+  });
+
+  function bootEnv() {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+    process.env.SESSION_SECRET = "a".repeat(32);
+    process.env.NODE_ENV = "production";
+  }
+
+  it("a derived value is accepted by the backend as the backend origin", async () => {
+    bootEnv();
+    process.env.BACKEND_URL = resolveNestedDefault(
+      backendEnvironment().BACKEND_URL,
+      "BACKEND_URL",
+      "APP_DOMAIN",
+      { APP_DOMAIN: "x.test" },
+    )!;
+    const { config } = await import("../../src/config/index.js");
+    expect(config.BACKEND_URL).toBe("https://x.test");
+  });
+
+  it("a whitespace-only value reaches the backend and is refused at startup", async () => {
+    bootEnv();
+    process.env.BACKEND_URL = "  ";
+    await expect(import("../../src/config/index.js")).rejects.toThrow();
+  });
+});
