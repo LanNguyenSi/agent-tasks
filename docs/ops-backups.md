@@ -299,8 +299,9 @@ Then recover, choosing the schema the data should end on:
    forward deploy also changed existing data the old code cannot read),
    restore the newest dump taken **before** the failed deploy, with the
    backend stopped, as in [Restoring](#restoring). That dump predates the
-   schema change, so it matches the old schema and the `migrate` push the
-   restore re-runs is a no-op. A dump taken after the schema change does
+   schema change; when no other deploy changed the schema since that dump,
+   it matches the old schema and the `migrate` push the restore re-runs is
+   a no-op (otherwise that push applies the schema changes made in between). A dump taken after the schema change does
    not work here, path 2's fresh dump included: it holds the new objects
    and their rows, so that push wants to drop them and fails again.
    Restore the uploads archive from the same point in time with it, as
@@ -310,6 +311,9 @@ Then recover, choosing the schema the data should end on:
    check and take path 1. As in path 2, the bad commit is still on the
    upstream deploy branch: revert it there (or fix it, as in path 1)
    before relay deploys again, and trigger no relay deploy until then.
+   Restoring step 4 starts only `backend`, and the rollback left `frontend`
+   in `Created`: after it, bring the rest of the stack up with
+   `docker compose -f docker-compose.prod.yml up -d`, as in path 2.
 
 Prevention: the rollback's push drops every object the previous commit's
 schema does not list, whatever its nullability; the drop fails only when
