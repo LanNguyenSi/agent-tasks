@@ -30,7 +30,8 @@ COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
 RUN npm ci --omit=dev --workspace=frontend --ignore-scripts
 
-COPY --from=build /app/frontend/.next frontend/.next
+# .next is owned by node: next start may write its cache under it.
+COPY --from=build --chown=node:node /app/frontend/.next frontend/.next
 COPY --from=build /app/frontend/package.json frontend/package.json
 # next.config.mjs is plain ESM (no TypeScript), so next start re-evaluates it
 # directly with no transpile step: the runtime image needs no TS toolchain,
@@ -49,6 +50,10 @@ COPY --from=build /app/frontend/package.json frontend/package.json
 # incident class; see the probe note in tools/frontend-docker-smoke.sh).
 COPY --from=build /app/frontend/next.config.mjs frontend/next.config.mjs
 COPY --from=build /app/frontend/api-origin.mjs frontend/api-origin.mjs
+
+# Run as the image's unprivileged `node` user (uid 1000); everything but
+# frontend/.next stays root-owned and read-only to it.
+USER node
 
 EXPOSE 3000
 CMD ["npm", "run", "start", "--workspace=frontend"]
