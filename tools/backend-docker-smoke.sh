@@ -12,7 +12,9 @@
 # backend services are exercised exactly as declared for prod):
 #   1. builds the `migrate` and `backend` services (backend --target prod);
 #   2. starts `db` and the one-shot `migrate` and waits, bounded, for migrate
-#      to exit 0 (a failing schema push or SQL file fails the smoke run);
+#      to exit 0 (a failing schema push or SQL file fails the smoke run), then
+#      asserts the migrate image sets a non-root user (docker image inspect
+#      Config.User; the exit 0 above was reached under that user);
 #   3. starts `backend` and polls GET /api/health from inside the container
 #      (the route runs only `SELECT 1`, so 200 + database ok proves the
 #      compiled dist boots and the Prisma client and query engine load and
@@ -20,8 +22,11 @@
 #      in step 2, not by this route), then asserts the compose-declared
 #      healthcheck reaches `healthy`, that the evidence-ledger can open a
 #      database inside the container (the better-sqlite3 native binding is
-#      present; the health route never touches it), and that the backend
-#      never restarted;
+#      present; the health route never touches it), that the backend process
+#      is not root (`id -u` in the container is not 0) and can create and
+#      remove a file in /app/uploads as that user (the volume is fresh, so
+#      this checks the ownership the image gives a new volume), and that the
+#      backend never restarted;
 #   4. always tears the project, its volumes and its images down.
 # On any failure it dumps the logs of the service that failed and exits 1.
 #
@@ -37,7 +42,9 @@
 # Falsifiability: a bad CMD in the backend prod stage (for example
 # `CMD ["node", "dist/does-not-exist.js"]`) or a missing runtime COPY MUST
 # turn this script red via the container-exit gate or the health-poll
-# timeout; a failing migrate CMD MUST turn it red via the migrate gate.
+# timeout; a failing migrate CMD MUST turn it red via the migrate gate;
+# removing `USER node` from the backend prod stage (or from Dockerfile.migrate)
+# MUST turn it red at the non-root steps.
 #
 # Usage: tools/backend-docker-smoke.sh
 # Env overrides (all optional): SMOKE_PROJECT_PREFIX, MIGRATE_TIMEOUT_SECS,
@@ -109,6 +116,15 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
+# is_root_user <spec>: succeeds when a USER or `docker exec id -u` value means
+# root: empty (the image sets none), `root`, or uid 0, with or without a group.
+is_root_user() {
+  case "$1" in
+    "" | root | root:* | 0 | 0:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # fail <message> <service>...: print the message, then the logs of each named
 # service (and, for the last, its Health JSON when a container exists).
 fail() {
@@ -161,6 +177,16 @@ while :; do
   sleep "${POLL_INTERVAL_SECS}"
 done
 echo "migrate completed (exit 0) after $(($(date +%s) - migrate_start))s"
+
+# The one-shot ran as whatever user its image sets. An image with no USER runs
+# as root; exit 0 above says the push works for the configured user, not that
+# the user is unprivileged, so read the image config.
+migrate_image=$(docker inspect -f '{{.Image}}' "${migrate_cid}" 2>/dev/null) || migrate_image=""
+migrate_user=$(docker image inspect -f '{{.Config.User}}' "${migrate_image}" 2>/dev/null) || migrate_user="?"
+if [ -z "${migrate_image}" ] || [ "${migrate_user}" = "?" ] || is_root_user "${migrate_user}"; then
+  fail "the migrate image does not run as a non-root user (Config.User='${migrate_user}'; Dockerfile.migrate needs a USER instruction naming an unprivileged account)" migrate db
+fi
+echo "migrate image user: ${migrate_user} (not root)"
 
 echo "--- backend: start (project ${COMPOSE_PROJECT}) ---"
 if ! compose_cmd up -d --no-build --no-deps backend; then
@@ -244,10 +270,30 @@ if ! ledger_out=$(docker exec "${backend_cid}" sh -c 'cd /app/backend && node -e
 fi
 echo "${ledger_out}"
 
+# The prod stage ends in `USER node`. Check the running process, not the
+# Dockerfile text: id -u is the uid the container actually runs as. Then prove
+# the uploads directory is writable by that uid: the compose volume is created
+# fresh for this project, so the check covers what the image gives a new
+# volume (an existing volume keeps its owner; docs/ops-backups.md and the
+# CHANGELOG describe the one-off chown for that case).
+echo "--- non-root: uid of the backend process and /app/uploads write ---"
+if ! backend_uid=$(docker exec "${backend_cid}" id -u 2>&1); then
+  echo "${backend_uid}" >&2
+  fail "could not read the uid of the backend container (docker exec id -u)" backend
+fi
+if is_root_user "${backend_uid}"; then
+  fail "the backend container runs as uid ${backend_uid} (root); backend/Dockerfile's prod stage needs USER node" backend
+fi
+if ! upload_out=$(docker exec "${backend_cid}" sh -c 'f=/app/uploads/.smoke-write-check; : > "$f" && rm -f "$f"' 2>&1); then
+  echo "${upload_out}" >&2
+  fail "uid ${backend_uid} cannot create and remove a file in /app/uploads (the uploads directory is not owned by that user)" backend
+fi
+echo "backend runs as uid ${backend_uid} (not root); created and removed a file in /app/uploads"
+
 # A restart loop can still show "healthy" between restarts; re-read the count.
 final_restarts=$(docker inspect -f '{{.RestartCount}}' "${backend_cid}" 2>/dev/null) || final_restarts=unknown
 if [ "${final_restarts}" != "0" ]; then
   fail "backend restarted after the ready-poll (RestartCount=${final_restarts})" backend db
 fi
 
-echo "PASS: migrate image completes and the backend prod image serves GET /api/health (database ok) and reaches healthy"
+echo "PASS: migrate image completes and the backend prod image serves GET /api/health (database ok) and reaches healthy, both as a non-root user"

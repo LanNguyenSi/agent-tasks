@@ -41,13 +41,25 @@ RUN npm ci --omit=dev --workspace=backend --ignore-scripts
 # prebuild-install downloads the prebuilt binding for this platform; this image
 # has no compiler, so a missing prebuild fails the build instead of shipping
 # without the binding. The load check proves the binding opens a database.
-RUN npm rebuild better-sqlite3
+# The rebuild's download cache (prebuild-install keeps the tarball under
+# ~/.npm/_prebuilds) is removed in the same layer so it does not ship.
+RUN npm rebuild better-sqlite3 && rm -rf /root/.npm/_prebuilds
 RUN cd backend && node -e "const el=require('@lannguyensi/evidence-ledger'); el.getDb(':memory:')"
 
 COPY --from=build /app/backend/dist backend/dist
 COPY --from=build /app/backend/prisma backend/prisma
 COPY --from=build /app/node_modules/.prisma node_modules/.prisma
 COPY --from=build /app/node_modules/@prisma node_modules/@prisma
+
+# Run as the image's unprivileged `node` user (uid 1000). The code and
+# node_modules stay root-owned and read-only to it; the process writes only
+# under its home (the evidence-ledger database, npm logs) and under
+# /app/uploads. Creating the uploads directory here, owned by node, is what
+# makes a NEW named volume mounted there writable: Docker copies the image's
+# ownership into an empty volume on first mount. An existing volume keeps the
+# owner it already has (see docs/ops-backups.md and the CHANGELOG upgrade note).
+RUN mkdir -p /app/uploads && chown node:node /app/uploads
+USER node
 
 EXPOSE 3001
 CMD ["npm", "run", "start", "--workspace=backend"]

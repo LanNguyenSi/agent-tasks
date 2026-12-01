@@ -12,11 +12,13 @@
 //    flow (no `command:`), and its hooks are exactly the reviewed list.
 // 2. Dockerfile.migrate: no parser directive, one build stage from the
 //    official node image (whose entrypoint execs the command it is given),
-//    only the instructions FROM, RUN, COPY, WORKDIR and CMD (so no
-//    ENTRYPOINT, ENV, SHELL or ONBUILD), and exactly one CMD, equal to the
-//    pinned exec form: push, then the fence SQL, then the claim repair,
-//    joined by `&&`. Instruction names are read case-insensitively and line
-//    continuations are joined, as Docker does.
+//    only the instructions FROM, RUN, COPY, WORKDIR, USER and CMD (so no
+//    ENTRYPOINT, ENV, SHELL or ONBUILD; USER only picks the account the
+//    pinned CMD runs as, and prod-images-non-root.test.ts pins that to
+//    non-root), and exactly one CMD, equal to the pinned exec form: push,
+//    then the fence SQL, then the claim repair, joined by `&&`. Instruction
+//    names are read case-insensitively and line continuations are joined, as
+//    Docker does.
 // 3. docker-compose.prod.yml, parsed as YAML (anchors and merge keys
 //    resolved, duplicate keys rejected): no top-level `include:`; service
 //    `migrate` carries only reviewed keys (so no `command:`, `entrypoint:`,
@@ -169,7 +171,7 @@ function toInstruction(logical: { text: string; line: number }): Instruction {
   };
 }
 
-const DOCKERFILE_INSTRUCTIONS = new Set(["FROM", "RUN", "COPY", "WORKDIR", "CMD"]);
+const DOCKERFILE_INSTRUCTIONS = new Set(["FROM", "RUN", "COPY", "WORKDIR", "USER", "CMD"]);
 const NODE_IMAGE = /^node:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?$/;
 
 const SCHEMA = "--schema=/app/backend/prisma/schema.prisma";
@@ -432,6 +434,7 @@ describe("Dockerfile contract checks", () => {
   it("accept the pinned file, CRLF line endings, and a CMD continued over a comment line", () => {
     expect(dockerfileViolations(DOCKERFILE_OK)).toEqual([]);
     expect(dockerfileViolations(DOCKERFILE_OK.replace(/\n/g, "\r\n"))).toEqual([]);
+    expect(dockerfileViolations(edit(DOCKERFILE_OK, CMD_LINE, `USER node\n${CMD_LINE}`))).toEqual([]);
     const continued = edit(
       DOCKERFILE_OK,
       CMD_LINE,

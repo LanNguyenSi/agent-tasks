@@ -198,6 +198,25 @@ instance that wrote the dump. If the key may have leaked, change both
 unreadable and users reconnect GitHub (revoke the old tokens on GitHub too if
 the database content may have leaked as well).
 
+## Moving an existing install to the non-root images
+
+The `backend`, `frontend` and `migrate` images run as the unprivileged `node`
+user (uid 1000), not as root. A new install needs nothing: Docker gives an
+empty uploads volume the ownership of `/app/uploads` in the image. An
+existing install keeps the volume it has, whose files and top directory are
+owned by root, so the backend can still read every stored attachment but
+cannot save a new upload until the volume is handed to uid 1000. Do this once, before the first
+deploy of the non-root images. Resolve `UPLOADS_VOL` as in
+`docs/ops-backups.md` ("Uploads volume"), then:
+
+```bash
+docker run --rm -v "$UPLOADS_VOL":/v alpine chown -R 1000:1000 /v
+```
+
+Rolling back to an older (root) image keeps working: root can read and write
+files owned by uid 1000. After a restore from a backup that predates the
+non-root images, run the same command again (`docs/ops-backups.md`, "Restoring").
+
 ## Related
 
 - `docs/ops-backups.md`: backups, restore, the destructive-schema

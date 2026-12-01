@@ -114,6 +114,12 @@ docker run --rm -v "$UPLOADS_VOL":/data:ro -v "$BACKUP_DIR":/backup alpine \
   tar czf /backup/uploads-YYYY-MM-DD.tgz -C /data .
 ```
 
+The archive records the numeric owner of every file. The backend container
+runs as the unprivileged `node` user (uid 1000), so a backup taken from an
+install that already runs the non-root images carries uid 1000 owners; a
+volume that was filled by older (root) images, or restored from such a
+backup, carries root owners until it is chowned (step 3 of "Restoring").
+
 ### 3. Copy both off the host
 
 A backup that only exists on the production host is not a backup. Copy
@@ -178,8 +184,17 @@ or clear it first so stale orphans do not pile up:
 
 ```bash
 docker run --rm -v "$UPLOADS_VOL":/data -v "$BACKUP_DIR":/backup:ro alpine \
-  sh -c 'tar xzf /backup/uploads-YYYY-MM-DD.tgz -C /data'
+  sh -c 'tar xzf /backup/uploads-YYYY-MM-DD.tgz -C /data && chown -R 1000:1000 /data'
 ```
+
+The `chown` is part of the restore. The restore container runs as root and
+`tar` keeps the owners recorded in the archive, so an archive taken before
+the backend ran as `node` brings root-owned files and directories back; the
+backend can read them but cannot store a new upload until the volume belongs
+to uid 1000. The same `chown -R 1000:1000` fixes an existing uploads volume
+once, when an install first moves to the non-root images
+(`docs/self-hosting.md`, "Moving an existing install to the non-root
+images").
 
 ### 4. Start the backend
 

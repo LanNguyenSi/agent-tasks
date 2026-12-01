@@ -31,6 +31,12 @@
 # next.config.mjs conversion; removing the next.config.mjs COPY itself is
 # NOT a reliable probe, since next start can boot on defaults without one.)
 #
+# Non-root: after the final assertion the script reads `id -u` inside the
+# running phase-1 container and fails (with the container logs) when it is 0.
+# Removing the `USER node` line from the prod stage of frontend/Dockerfile
+# MUST turn this script red at that step; the server itself would still
+# serve, so only this check catches a regression to root.
+#
 # Phase 2 (health-assert): boots the frontend service via Docker Compose
 # (docker-compose.prod.yml, the same file that deploys prod, plus
 # tools/compose.smoke-override.yml -- see that file's header for why it's
@@ -241,7 +247,17 @@ if [ "${state}" != "true" ]; then
   fail "container exited after the ready assertion (docker inspect State.Running=${state})"
 fi
 
-echo "PASS: frontend prod image builds, starts, and serves GET / with HTTP 200"
+echo "--- non-root: uid of the frontend process ---"
+if ! frontend_uid=$(docker exec "${CONTAINER_NAME}" id -u 2>&1); then
+  echo "${frontend_uid}" >&2
+  fail "could not read the uid of the frontend container (docker exec id -u)"
+fi
+if [ "${frontend_uid}" = "0" ]; then
+  fail "the frontend container runs as uid 0 (root); the prod stage of frontend/Dockerfile needs USER node"
+fi
+echo "frontend runs as uid ${frontend_uid} (not root)"
+
+echo "PASS: frontend prod image builds, starts, serves GET / with HTTP 200 and runs as a non-root user"
 
 echo "--- health-assert: tag image for compose (project ${COMPOSE_PROJECT}) ---"
 docker tag "${IMAGE_TAG}" "${COMPOSE_IMAGE}"
