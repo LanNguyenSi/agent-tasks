@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- README opening gives a plain example of the claim gate and transition preconditions; `docs/architecture.md` opens with an Overview heading instead of "Recommended Starting Shape". Docs only.
 - **One issuer normalisation for OIDC discovery, ID token checks and the SSO identity binding (internal, no behaviour change).** `oidc.ts` and `sso.ts` each carried a private copy of the same function (exact string after removing trailing slashes); both now import `normalizeIssuer` from the new `backend/src/services/issuer.ts`, a module without imports. The rule is unchanged: no case folding, no URL parsing, `sameIssuer` keeps its signature and place. Tests: `backend/tests/unit/issuer.test.ts`, `backend/tests/unit/oidc.test.ts`.
 
 ## [0.34.0] - 2026-11-17
