@@ -1,13 +1,12 @@
 # Architecture
 
-## Recommended Starting Shape
+## Overview
 
 agent-tasks is a **modular monolith**: one backend process that serves the HTTP API, runs the workflow rules and owns the database, plus a frontend and three client packages.
 
-Rationale:
-- fast delivery in the current phase
-- low operational complexity
-- extraction paths stay open for later service splits
+Why this shape:
+- one process to build, deploy and operate
+- integrations sit behind internal boundaries, so a part can be split into its own service later if needed
 
 See also:
 - `adr/0005-modular-monolith-as-starting-architecture.md`

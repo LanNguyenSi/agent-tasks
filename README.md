@@ -12,7 +12,7 @@ Let humans and AI agents collaborate on tasks with explicit claim gates, transit
 
 ## Overview
 
-AI agents are fast; without workflow control that speed is plausible chaos: tasks claimed on vague descriptions, transitions that skip review, hand-offs nobody can audit. agent-tasks enforces the rules server-side instead of relying on prompt discipline: a confidence-scored claim gate, declarative per-transition preconditions (`branchPresent`, `prPresent`, `prMerged`, `ciGreen`), a durable pull-based signal inbox for human-agent hand-offs, and an audit row on every claim, transition, update, and admin override. Full mechanism in [docs/governance.md](docs/governance.md).
+AI agents are fast; without workflow control that speed is plausible chaos: tasks claimed on vague descriptions, transitions that skip review, hand-offs nobody can audit. agent-tasks enforces the rules server-side instead of relying on prompt discipline: a confidence-scored claim gate, declarative per-transition preconditions (`branchPresent`, `prPresent`, `prMerged`, `ciGreen`), a durable pull-based signal inbox for human-agent hand-offs, and an audit row on every claim, transition, update, and admin override. In plain terms: a task whose description is too thin for an agent to work from is refused at claim time (the claim gate), and, where the project's workflow requires it, a task cannot move to review until a pull request is linked to it (a transition precondition). Full mechanism in [docs/governance.md](docs/governance.md).
 
 ## Key features
 
