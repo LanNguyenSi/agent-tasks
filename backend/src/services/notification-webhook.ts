@@ -12,6 +12,9 @@
  *   - Per-attempt timeout 5s.
  *   - HMAC-SHA256 signature header iff project has a secret configured.
  *   - Both success and final failure are audited.
+ *   - The `recipients` list in the body is capped (MAX_WEBHOOK_RECIPIENTS,
+ *     then a serialized-body bound); `recipientCount` stays exact and a
+ *     dropped tail is marked by `recipientsTruncated: true`.
  *
  * Receiver contract is described in docs/notification-webhooks.md.
  */
@@ -41,6 +44,21 @@ const USER_AGENT = "agent-tasks-webhook/1";
 // docs/notification-webhooks.md.
 const RESPONSE_MAX_BYTES = 64 * 1024;
 
+// Request-body bounds for the recipient list. A receiver reads the whole body
+// before parsing it and commonly refuses over 256 KiB (262,144 bytes, for
+// example an Express `express.raw` limit of "256kb"); a 413 refusal fails the
+// retry the same way, so a body past the receiver's limit would make the event
+// undeliverable. A fan-out event may have thousands of recipients, so the
+// payload carries at most MAX_WEBHOOK_RECIPIENTS entries (about 70 KiB of
+// list, leaving room for `context` under the safety bound below). `recipientCount`
+// keeps the exact number of recipients of the event and the body carries
+// `recipientsTruncated: true` only when entries were dropped, so a receiver of
+// an ordinary event sees no new field. WEBHOOK_BODY_SAFETY_BYTES is the bound
+// the serialized body is kept under by dropping further trailing entries; it
+// stays below the smallest limit the payload should ever meet.
+export const MAX_WEBHOOK_RECIPIENTS = 500;
+export const WEBHOOK_BODY_SAFETY_BYTES = 240 * 1024;
+
 /** One recipient of a (possibly fanned-out) event: its own Signal row and who it targets. */
 export interface WebhookSignalRecipient {
   signalId: string;
@@ -61,7 +79,14 @@ export interface WebhookSignalPayload {
   recipientUserId: string | null;
   context: SignalContext;
   createdAt: string; // ISO-8601
+  /** Exact number of recipients the event fanned out to, whatever `recipients` carries. */
   recipientCount: number;
+  /**
+   * Present only when entries were dropped from the tail of `recipients`
+   * (the cap, or the serialized-body safety bound); then `recipients` is the
+   * primary-first prefix of the full list and `recipientCount` is the count.
+   */
+  recipientsTruncated?: boolean;
   recipients: WebhookSignalRecipient[];
 }
 
@@ -301,13 +326,21 @@ function sleep(ms: number): Promise<void> {
  */
 export async function deliverSignalWebhook(input: DeliverSignalWebhookInput): Promise<void> {
   try {
-    const recipients: WebhookSignalRecipient[] = input.recipients ?? [
+    const allRecipients: WebhookSignalRecipient[] = input.recipients ?? [
       {
         signalId: input.signalId,
         recipientAgentId: input.recipientAgentId,
         recipientUserId: input.recipientUserId,
       },
     ];
+    const totalRecipients = allRecipients.length;
+    // Ceiling: keep the body deliverable to a receiver that refuses large
+    // request bodies (see MAX_WEBHOOK_RECIPIENTS). The list carries at most
+    // the cap, primary first, so the top-level fields keep their meaning.
+    const recipientsTruncated = totalRecipients > MAX_WEBHOOK_RECIPIENTS;
+    const recipients = recipientsTruncated
+      ? allRecipients.slice(0, MAX_WEBHOOK_RECIPIENTS)
+      : allRecipients;
     const payload: WebhookSignalPayload = {
       signalId: input.signalId,
       type: input.signalType,
@@ -318,10 +351,26 @@ export async function deliverSignalWebhook(input: DeliverSignalWebhookInput): Pr
       recipientUserId: input.recipientUserId,
       context: input.context,
       createdAt: input.createdAt.toISOString(),
-      recipientCount: recipients.length,
+      recipientCount: totalRecipients,
       recipients,
     };
-    const body = JSON.stringify(payload);
+    if (recipientsTruncated) {
+      payload.recipientsTruncated = true;
+    }
+    let body = JSON.stringify(payload);
+    // Backstop for the reverse shape: a huge `context` with a within-cap
+    // list. Drop further trailing entries until the serialized body fits the
+    // safety bound (the flag is already the truth then). Nothing else in the
+    // payload can shrink, so a context past the bound on its own is sent as
+    // is: the recipient list is not what made the body big.
+    while (
+      Buffer.byteLength(body) > WEBHOOK_BODY_SAFETY_BYTES &&
+      payload.recipients.length > 0
+    ) {
+      payload.recipients = payload.recipients.slice(0, -1);
+      payload.recipientsTruncated = true;
+      body = JSON.stringify(payload);
+    }
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -355,7 +404,7 @@ export async function deliverSignalWebhook(input: DeliverSignalWebhookInput): Pr
         payload: {
           signalId: input.signalId,
           signalType: input.signalType,
-          recipientCount: recipients.length,
+          recipientCount: totalRecipients,
           url: input.webhookUrl,
           statusCode: last.statusCode,
           attempts,
