@@ -58,6 +58,8 @@ import {
   signWebhookBody,
   isPrivateAddress,
   assertPublicWebhookUrl,
+  MAX_WEBHOOK_RECIPIENTS,
+  WEBHOOK_BODY_SAFETY_BYTES,
   type DeliverSignalWebhookInput,
 } from "../../src/services/notification-webhook.js";
 
@@ -333,6 +335,154 @@ describe("deliverSignalWebhook: fanned-out event (several recipients)", () => {
       ]);
       expect(audited("signal.webhook_delivered")).toEqual([]);
     });
+  });
+});
+
+describe("deliverSignalWebhook: recipient list ceiling", () => {
+  // UUID-length ids, the length real Signal and agent-token ids have (an
+  // entry is about 135 bytes serialized).
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const recipient = (n: number) => ({
+    signalId: uuid(n),
+    recipientAgentId: uuid(1_000_000 + n),
+    recipientUserId: null,
+  });
+  const recipientList = (n: number) => Array.from({ length: n }, (_, i) => recipient(i));
+
+  // A realistic large context: review comment, branch and PR fields.
+  const fatContext = {
+    ...baseInput.context,
+    branchName: "feat/many-recipients-ceiling-postcondition",
+    prUrl: "https://github.com/example/repo/pull/4242",
+    prNumber: 4242,
+    reviewComment: "r".repeat(4000),
+    assigneeName: "Reviewer Bot",
+  };
+
+  beforeEach(() => {
+    process.env.WEBHOOK_ALLOWED_PRIVATE_HOSTS = "127.0.0.1";
+  });
+
+  function lastBody(): { body: Record<string, unknown>; raw: string } {
+    const raw = hits.at(-1)!.body;
+    return { raw, body: JSON.parse(raw) as Record<string, unknown> };
+  }
+
+  it("1 recipient: no recipientsTruncated key, recipients has the one entry", async () => {
+    await deliverSignalWebhook(buildInput({ recipients: [recipient(0)] }));
+
+    expect(hits).toHaveLength(1);
+    const { body } = lastBody();
+    expect(Object.hasOwn(body, "recipientsTruncated")).toBe(false);
+    expect(body.recipients).toHaveLength(1);
+    expect(body.recipientCount).toBe(1);
+  });
+
+  it("exactly the cap: no recipientsTruncated key, full list, exact count", async () => {
+    const recipients = recipientList(MAX_WEBHOOK_RECIPIENTS);
+    await deliverSignalWebhook(buildInput({ recipients }));
+
+    const { body } = lastBody();
+    expect(Object.hasOwn(body, "recipientsTruncated")).toBe(false);
+    expect(body.recipients).toHaveLength(MAX_WEBHOOK_RECIPIENTS);
+    expect(body.recipientCount).toBe(MAX_WEBHOOK_RECIPIENTS);
+    expect((body.recipients as unknown[])[0]).toEqual(recipients[0]);
+  });
+
+  it("cap + 1: recipientsTruncated true, list is the capped primary-first prefix, recipientCount exact", async () => {
+    const n = MAX_WEBHOOK_RECIPIENTS + 1;
+    const recipients = recipientList(n);
+    await deliverSignalWebhook(buildInput({ recipients }));
+
+    expect(hits).toHaveLength(1);
+    const { body } = lastBody();
+    expect(body.recipientsTruncated).toBe(true);
+    expect(body.recipients).toHaveLength(MAX_WEBHOOK_RECIPIENTS);
+    expect(body.recipientCount).toBe(n);
+    // Primary first: the first input entry, and the dedup header keeps the
+    // top-level signalId of the input.
+    expect((body.recipients as unknown[])[0]).toEqual(recipients[0]);
+    expect(hits[0]!.headers["x-agenttasks-signal-id"]).toBe("sig-abc");
+    expect(body.signalId).toBe("sig-abc");
+  });
+
+  it("far above the cap (5000): same shape, list at the cap, recipientCount 5000", async () => {
+    const n = 5000;
+    const recipients = recipientList(n);
+    await deliverSignalWebhook(buildInput({ recipients }));
+
+    const { body } = lastBody();
+    expect(body.recipientsTruncated).toBe(true);
+    expect(body.recipients).toHaveLength(MAX_WEBHOOK_RECIPIENTS);
+    expect(body.recipientCount).toBe(n);
+    expect((body.recipients as unknown[])[0]).toEqual(recipients[0]);
+  });
+
+  it("the signature covers the truncated body that was sent", async () => {
+    const recipients = recipientList(MAX_WEBHOOK_RECIPIENTS + 1);
+    await deliverSignalWebhook(buildInput({ recipients, webhookSecret: "topsecret" }));
+
+    const hit = hits[0]!;
+    const body = JSON.parse(hit.body) as Record<string, unknown>;
+    // The received body IS the truncated one...
+    expect(body.recipients).toHaveLength(MAX_WEBHOOK_RECIPIENTS);
+    expect(body.recipientsTruncated).toBe(true);
+    // ...and the signature verifies against exactly these bytes.
+    expect(hit.headers["x-agenttasks-signature"]).toBe(signWebhookBody(hit.body, "topsecret"));
+    expect(hit.headers["x-agenttasks-signature"]).toBe(
+      `sha256=${createHmac("sha256", "topsecret").update(hit.body).digest("hex")}`,
+    );
+  });
+
+  it("postcondition: 5000 recipients with a large context arrive under the 256 KiB receiver limit", async () => {
+    await deliverSignalWebhook(
+      buildInput({ recipients: recipientList(5000), context: fatContext }),
+    );
+
+    const { raw, body } = lastBody();
+    const bytes = Buffer.byteLength(raw, "utf8");
+    // The exact string the sender posted, measured the way a receiver with a
+    // 256 KiB raw-body limit measures it.
+    expect(bytes).toBeLessThan(262_144);
+    expect(bytes).toBeLessThanOrEqual(WEBHOOK_BODY_SAFETY_BYTES);
+    // Sanity: a real fan-out body, not an accidentally small artifact.
+    expect(bytes).toBeGreaterThan(60_000);
+    expect(body.recipientCount).toBe(5000);
+    expect(body.recipientsTruncated).toBe(true);
+    expect(audited("signal.webhook_delivered")).toHaveLength(1);
+  });
+
+  it("within-cap list whose body passes the safety bound: further entries drop until it fits", async () => {
+    // 400 entries (under the cap) with an 800-char id each: ~360 KiB of list.
+    const recipients = Array.from({ length: 400 }, (_, i) => ({
+      signalId: uuid(i),
+      recipientAgentId: `a`.repeat(800) + i,
+      recipientUserId: null,
+    }));
+    await deliverSignalWebhook(buildInput({ recipients }));
+
+    const { raw, body } = lastBody();
+    expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(WEBHOOK_BODY_SAFETY_BYTES);
+    expect(body.recipientCount).toBe(400);
+    expect(body.recipientsTruncated).toBe(true);
+    const sent = body.recipients as { recipientAgentId: string }[];
+    expect(sent.length).toBeLessThan(400);
+    expect(sent.length).toBeGreaterThan(1);
+    expect(sent[0]!.recipientAgentId).toBe(recipients[0]!.recipientAgentId);
+  });
+
+  it("context past the bound on its own: list ends empty, flag stays, the event is still delivered", async () => {
+    const context = { ...baseInput.context, reviewComment: "c".repeat(250_000) };
+    await deliverSignalWebhook(buildInput({ recipients: recipientList(50), context }));
+
+    // The list was never what made this body big: it is dropped to empty,
+    // flagged, and the delivery still goes out (once) as the only option.
+    expect(hits).toHaveLength(1);
+    const { body } = lastBody();
+    expect(body.recipients).toHaveLength(0);
+    expect(body.recipientsTruncated).toBe(true);
+    expect(body.recipientCount).toBe(50);
+    expect(audited("signal.webhook_delivered")).toHaveLength(1);
   });
 });
 

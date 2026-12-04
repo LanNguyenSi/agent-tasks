@@ -33,8 +33,12 @@ vi.mock("../../src/lib/logger.js", () => ({
   logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
-import { createSignal, type SignalContext } from "../../src/services/signal.js";
-import { signWebhookBody } from "../../src/services/notification-webhook.js";
+import { createSignal, createSignals, type SignalContext } from "../../src/services/signal.js";
+import {
+  signWebhookBody,
+  MAX_WEBHOOK_RECIPIENTS,
+  WEBHOOK_BODY_SAFETY_BYTES,
+} from "../../src/services/notification-webhook.js";
 
 interface CapturedRequest {
   method: string | undefined;
@@ -191,4 +195,65 @@ describe("notification webhook — e2e against a real HTTP server", () => {
     expect(body.createdAt).toBe(SIGNAL_CREATED_AT.toISOString());
     expect(new Date(body.createdAt).toISOString()).toBe(body.createdAt);
   }, 10_000);
+
+  it("a fan-out past the recipient ceiling arrives as one body under 256 KiB, flagged, count exact", async () => {
+    const taskId = "task-e2e-cap";
+    const projectId = "proj-e2e-cap";
+    const n = MAX_WEBHOOK_RECIPIENTS + 1;
+
+    let seq = 0;
+    mockSignalCreate.mockImplementation(() => {
+      seq += 1;
+      return Promise.resolve({
+        id: `sig-e2e-cap-${seq}`,
+        type: "review_needed",
+        taskId,
+        projectId,
+        recipientAgentId: `agent-${seq}`,
+        recipientUserId: null,
+        context,
+        createdAt: SIGNAL_CREATED_AT,
+      });
+    });
+    mockProjectFindUnique.mockResolvedValue({
+      slug: "agent-tasks",
+      notificationWebhookUrl: `${baseUrl}/hooks/cap`,
+      notificationWebhookSecret: WEBHOOK_SECRET,
+    });
+
+    await createSignals(
+      Array.from({ length: n }, (_, i) => ({
+        type: "review_needed" as const,
+        taskId,
+        projectId,
+        recipientAgentId: `agent-${i + 1}`,
+        context,
+      })),
+    );
+
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const req = await Promise.race([
+      received,
+      new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("cap fan-out not received within 8s")), 8_000);
+      }),
+    ]).finally(() => clearTimeout(watchdog));
+
+    // One POST for the whole event, its raw body within the receiver limit.
+    const bytes = Buffer.byteLength(req.rawBody, "utf8");
+    expect(bytes).toBeLessThan(262_144);
+    expect(bytes).toBeLessThanOrEqual(WEBHOOK_BODY_SAFETY_BYTES);
+
+    const body = JSON.parse(req.rawBody);
+    expect(body.recipientCount).toBe(n);
+    expect(body.recipients).toHaveLength(MAX_WEBHOOK_RECIPIENTS);
+    expect(body.recipientsTruncated).toBe(true);
+    expect(body.recipients[0]).toEqual({
+      signalId: "sig-e2e-cap-1",
+      recipientAgentId: "agent-1",
+      recipientUserId: null,
+    });
+    // The signature verifies against the truncated bytes the receiver holds.
+    expect(req.headers["x-agenttasks-signature"]).toBe(signWebhookBody(req.rawBody, WEBHOOK_SECRET));
+  }, 20_000);
 });

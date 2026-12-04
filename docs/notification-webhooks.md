@@ -78,8 +78,8 @@ X-AgentTasks-Signature: sha256=<hex>        // iff secret is configured
   "projectSlug": "agent-tasks",
   "recipientAgentId": "uuid|null",   // the primary (first) recipient
   "recipientUserId": "uuid|null",    // the primary (first) recipient
-  "recipientCount": 3,               // always present; equals recipients.length
-  "recipients": [                    // always present, primary recipient first
+  "recipientCount": 3,               // always present; equals recipients.length unless recipientsTruncated is set (see "Recipient list ceiling")
+  "recipients": [                    // always present, primary recipient first; capped, see "Recipient list ceiling"
     { "signalId": "uuid", "recipientAgentId": "uuid", "recipientUserId": null },
     { "signalId": "uuid", "recipientAgentId": "uuid", "recipientUserId": null },
     { "signalId": "uuid", "recipientAgentId": null, "recipientUserId": "uuid" }
@@ -128,6 +128,38 @@ What a receiver can do with the new fields:
 - A receiver that posts one message per POST (such as a chat bridge that
   renders the task, the actor and the link, and ignores the recipient fields)
   needs no change and now posts once per event.
+- Read the recipient count from `recipientCount`, not `recipients.length`,
+  whenever `recipientsTruncated` is `true`: the list is then a prefix and the
+  full fan-out was larger.
+
+### Recipient list ceiling
+
+A receiver reads the whole request body before parsing it, and a common limit
+on that read is 256 KiB (an Express `express.raw` limit of `"256kb"`, for
+example). A body past the receiver's limit is refused with `413`, and the
+retry fails the same way, so the sender keeps the recipient list small enough
+that one event can never make the body too big:
+
+- `recipients` carries at most `MAX_WEBHOOK_RECIPIENTS` = 500 entries (about
+  70 KiB), always primary-first, so the top-level fields still describe the
+  first recipient.
+- `recipientCount` is always the exact number of recipients the event fanned
+  out to, whether or not entries were dropped.
+- `recipientsTruncated: true` appears only when entries were dropped. A body
+  without it lists every recipient, so a receiver of an ordinary event sees no
+  new field. When it is set, `recipients` is the primary-first prefix of the
+  full list; the dropped entries were the tail.
+- Backstop: if the serialized body would still pass a 240 KiB safety bound
+  (a very large `context` beside a within-cap list), the sender drops further
+  trailing entries until it fits, keeping the flag. Only a `context` bigger
+  than that bound on its own can still push the body past it; the recipient
+  list never does (it may then end up empty, still with `recipientsTruncated`
+  set).
+- One POST per event stays the contract, and `X-AgentTasks-Signature` always
+  covers the exact bytes sent, truncated or not.
+- Every recipient keeps its own Signal row in the pull channel regardless, so
+  a truncated webhook never loses a recipient's notification: it just names
+  fewer of them in the push copy. `recipientCount` says how many there were.
 
 ## Signature verification
 
