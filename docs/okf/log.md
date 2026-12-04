@@ -668,6 +668,10 @@ verified); re-checked against the current file and corrected. The other
 docs carry only prose claims about `tasks.ts`/`tools.ts` with no line
 citations and needed no content change, only a timestamp bump.
 
+## 2026-12-04
+
+- 2026-12-04T13:43:48Z, re-verified webhook payload claims after recipients[] got a 500-entry cap with recipientsTruncated and a byte backstop
+
 ## 2026-12-01
 
 - 2026-12-01T12:36:53Z, re-stamp backend.md after the GitHub cache scope HMAC change (claim at :44 re-verified)
