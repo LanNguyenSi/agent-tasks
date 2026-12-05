@@ -46,6 +46,11 @@ const FLAGGED: Array<[string, string]> = [
   ["document alias const d = window.document", "const d = window.document;\nexpect(d.title).toBe('x');"],
   ["document alias const d = document", "const d = document;"],
   ["document alias const d = parent['document']", "const d = parent['document'];"],
+  ["frames root", "expect(frames.document.title).toBe('x');"],
+  ["optional-chain document alias", "const d = window?.document;"],
+  ["destructure from parent.document", "const { title } = parent.document;\nexpect(title).toBe('x');"],
+  ["nested destructure from parent", "const { document: { title } } = parent;\nexpect(title).toBe('x');"],
+  ["destructure from window?.document", "const { title } = window?.document;\nexpect(title).toBe('x');"],
 ];
 
 const ALLOWED: Array<[string, string]> = [
@@ -70,6 +75,7 @@ const ALLOWED: Array<[string, string]> = [
   ["optional chain on a task title", "expect(task?.title).toBe('x');"],
   ["computed unrelated object", "const { title } = window['task'];\nexpect(title).toBe('x');"],
   ["parent title, not a document read", "expect(parent.title).toBe('x');"],
+  ["optional-chain destructure inside waitFor", "await waitFor(() => { const { title } = window?.document; expect(title).toBe('x'); });"],
 ];
 
 describe("tests/** document.title guard", () => {

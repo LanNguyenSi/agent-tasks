@@ -120,9 +120,9 @@ const eslintConfig = defineConfig([
         },
         {
           // const { title } = document / window.document / globalThis.document
-          // / self.document, in dot or bracket form: the destructure init is a
-          // document object end.
-          selector: `VariableDeclarator[id.type='ObjectPattern']:has(Property[key.name='title']):matches([init.name='document'],[init.object.name=/${GLOBAL_ROOTS}/][init.property.name='document'],[init.object.name=/${GLOBAL_ROOTS}/][init.computed=true][init.property.value='document'])${outsideWaitFor("VariableDeclarator")}`,
+          // / self.document, in dot or bracket form or with optional chaining
+          // (window?.document): the destructure init is a document object end.
+          selector: `VariableDeclarator[id.type='ObjectPattern']:has(Property[key.name='title']):matches([init.name='document'],[init.object.name=/${GLOBAL_ROOTS}/][init.property.name='document'],[init.object.name=/${GLOBAL_ROOTS}/][init.computed=true][init.property.value='document'],[init.type='ChainExpression'][init.expression.type='MemberExpression']${documentObjectEnd("init.expression")})${outsideWaitFor("VariableDeclarator")}`,
           message: DOCUMENT_TITLE_MESSAGE,
         },
         {
@@ -143,9 +143,10 @@ const eslintConfig = defineConfig([
         {
           // const d = document / window.document / parent['document'] (dot,
           // bracket or optional chaining: the init may be a ChainExpression
-          // wrapping the root member): a plain identifier alias of the document
-          // object exists only to read the title later, so the alias read is
-          // refused. A member of a non-root object (const d = task.document) is
+          // wrapping the root member): every plain identifier alias of the
+          // document object is refused, whatever it is used for, because the
+          // rule cannot follow a later d.title read; alias the property you
+          // need instead, or read inside waitFor. A member of a non-root object (const d = task.document) is
           // not a document alias and stays allowed.
           selector: `VariableDeclarator[id.type='Identifier']:matches([init.name='document'],[init.type='MemberExpression']${documentObjectEnd("init")},[init.type='ChainExpression'][init.expression.type='MemberExpression']${documentObjectEnd("init.expression")})${outsideWaitFor("VariableDeclarator")}`,
           message: DOCUMENT_TITLE_MESSAGE,
