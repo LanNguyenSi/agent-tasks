@@ -6,16 +6,21 @@ import nextTs from "eslint-config-next/typescript";
 const outsideWaitFor = (node) =>
   `:not(:matches(CallExpression[callee.name='waitFor'], CallExpression[callee.object.name='vi'][callee.property.name='waitFor']) ${node})`;
 
+// The global roots that expose `.document` of a window: written `.document` or
+// `['document']` on any of them reads the same document object.
+const GLOBAL_ROOTS = "^(window|globalThis|self|parent|top|frames)$";
+
 // The `.title` end of a member expression, written `.title` or `['title']`,
 // for the given selector path to that member expression.
 const titleMemberEnd = (p) =>
   `:matches([${p}.property.name='title'],[${p}.computed=true][${p}.property.value='title'])`;
 
 // The object end of a title member expression: bare `document`, or `document`
-// read through a global root (window, globalThis, self), for the given
-// selector path to the member expression's object.
+// read through a global root (window, globalThis, self, parent, top, frames),
+// in dot or bracket form, for the given selector path to the member
+// expression's object.
 const documentObjectEnd = (p) =>
-  `:matches([${p}.name='document'],[${p}.object.name=/^(window|globalThis|self)$/][${p}.property.name='document'])`;
+  `:matches([${p}.name='document'],[${p}.object.name=/${GLOBAL_ROOTS}/][${p}.property.name='document'],[${p}.object.name=/${GLOBAL_ROOTS}/][${p}.computed=true][${p}.property.value='document'])`;
 
 const DOCUMENT_TITLE_MESSAGE =
   "Do not read document.title bare in a test: the title is set by a passive effect and can lag the DOM a test just awaited. Use `await expectDocumentTitle(...)` from tests/unit/helpers/documentTitle.ts, or put the expect inside waitFor.";
@@ -105,26 +110,44 @@ const eslintConfig = defineConfig([
         "error",
         {
           // expect(document.title), expect(document['title']) and the same
-          // read through window / globalThis / self
-          selector: `CallExpression[callee.name='expect'][arguments.0.type='MemberExpression']${titleMemberEnd("arguments.0")}${documentObjectEnd("arguments.0.object")}${outsideWaitFor("CallExpression")}`,
+          // read through window / globalThis / self / parent / top / frames,
+          // in dot or bracket form, with optional chaining: the argument may be
+          // a member expression or a ChainExpression wrapping one (so
+          // expect(window?.document.title) and expect(document?.title) match),
+          // and the object may itself be an optional member.
+          selector: `CallExpression[callee.name='expect']:matches([arguments.0.type='MemberExpression']${titleMemberEnd("arguments.0")}${documentObjectEnd("arguments.0.object")},[arguments.0.type='ChainExpression'][arguments.0.expression.type='MemberExpression']${titleMemberEnd("arguments.0.expression")}${documentObjectEnd("arguments.0.expression.object")})${outsideWaitFor("CallExpression")}`,
           message: DOCUMENT_TITLE_MESSAGE,
         },
         {
           // const { title } = document / window.document / globalThis.document
-          // / self.document
-          selector: `VariableDeclarator[id.type='ObjectPattern']:has(Property[key.name='title']):matches([init.name='document'],[init.object.name=/^(window|globalThis|self)$/][init.property.name='document'])${outsideWaitFor("VariableDeclarator")}`,
+          // / self.document, in dot or bracket form: the destructure init is a
+          // document object end.
+          selector: `VariableDeclarator[id.type='ObjectPattern']:has(Property[key.name='title']):matches([init.name='document'],[init.object.name=/${GLOBAL_ROOTS}/][init.property.name='document'],[init.object.name=/${GLOBAL_ROOTS}/][init.computed=true][init.property.value='document'])${outsideWaitFor("VariableDeclarator")}`,
           message: DOCUMENT_TITLE_MESSAGE,
         },
         {
           // const t = document.title (or the bracket form, or through a
-          // global root): the alias carries the same lagging read, so the
-          // read itself is refused, not the later expect(t).
-          selector: `VariableDeclarator[init.type='MemberExpression']${titleMemberEnd("init")}${documentObjectEnd("init.object")}${outsideWaitFor("VariableDeclarator")}`,
+          // global root, or with optional chaining: the init may be a member
+          // expression or a ChainExpression wrapping one, so
+          // const t = document?.title matches): the alias carries the same
+          // lagging read, so the read itself is refused, not the later expect(t).
+          selector: `VariableDeclarator:matches([init.type='MemberExpression']${titleMemberEnd("init")}${documentObjectEnd("init.object")},[init.type='ChainExpression'][init.expression.type='MemberExpression']${titleMemberEnd("init.expression")}${documentObjectEnd("init.expression.object")})${outsideWaitFor("VariableDeclarator")}`,
           message: DOCUMENT_TITLE_MESSAGE,
         },
         {
-          // const { document: { title } } = window / globalThis / self
-          selector: `VariableDeclarator[id.type='ObjectPattern']:has(Property[key.name='document'] Property[key.name='title']):matches([init.name=/^(window|globalThis|self)$/])${outsideWaitFor("VariableDeclarator")}`,
+          // const { document: { title } } = window / globalThis / self /
+          // parent / top / frames
+          selector: `VariableDeclarator[id.type='ObjectPattern']:has(Property[key.name='document'] Property[key.name='title']):matches([init.name=/${GLOBAL_ROOTS}/])${outsideWaitFor("VariableDeclarator")}`,
+          message: DOCUMENT_TITLE_MESSAGE,
+        },
+        {
+          // const d = document / window.document / parent['document'] (dot,
+          // bracket or optional chaining: the init may be a ChainExpression
+          // wrapping the root member): a plain identifier alias of the document
+          // object exists only to read the title later, so the alias read is
+          // refused. A member of a non-root object (const d = task.document) is
+          // not a document alias and stays allowed.
+          selector: `VariableDeclarator[id.type='Identifier']:matches([init.name='document'],[init.type='MemberExpression']${documentObjectEnd("init")},[init.type='ChainExpression'][init.expression.type='MemberExpression']${documentObjectEnd("init.expression")})${outsideWaitFor("VariableDeclarator")}`,
           message: DOCUMENT_TITLE_MESSAGE,
         },
         {

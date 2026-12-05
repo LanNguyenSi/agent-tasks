@@ -35,6 +35,17 @@ const FLAGGED: Array<[string, string]> = [
   ["nested destructured from window", "const { document: { title } } = window;\nexpect(title).toBe('x');"],
   ["nested destructured from globalThis", "const { document: { title } } = globalThis;\nexpect(title).toBe('x');"],
   ["nested destructured from self", "const { document: { title } } = self;\nexpect(title).toBe('x');"],
+  ["optional chain expect(window?.document.title)", "expect(window?.document.title).toBe('x');"],
+  ["optional chain expect(document?.title)", "expect(document?.title).toBe('x');"],
+  ["optional chain expect(window.document?.title)", "expect(window.document?.title).toBe('x');"],
+  ["optional chain const t = document?.title", "const t = document?.title;\nexpect(t).toBe('x');"],
+  ["root parent.document.title", "expect(parent.document.title).toBe('x');"],
+  ["root top.document.title", "expect(top.document.title).toBe('x');"],
+  ["computed window['document'].title", "expect(window['document'].title).toBe('x');"],
+  ["computed destructure from window['document']", "const { title } = window['document'];\nexpect(title).toBe('x');"],
+  ["document alias const d = window.document", "const d = window.document;\nexpect(d.title).toBe('x');"],
+  ["document alias const d = document", "const d = document;"],
+  ["document alias const d = parent['document']", "const d = parent['document'];"],
 ];
 
 const ALLOWED: Array<[string, string]> = [
@@ -49,6 +60,16 @@ const ALLOWED: Array<[string, string]> = [
   ["unrelated title", "expect(task.title).toBe('x');\nconst { title } = task;\nconst t = task.title;"],
   ["unrelated nested destructure", "const { meta: { title } } = task;"],
   ["window title, not the document's", "const { title } = window;"],
+  ["optional chain inside waitFor", "await waitFor(() => expect(document?.title).toBe('x'));"],
+  ["optional chain inside vi.waitFor", "await vi.waitFor(() => expect(window?.document.title).toBe('x'));"],
+  ["parent root inside waitFor", "await waitFor(() => expect(parent.document.title).toBe('x'));"],
+  ["top root inside vi.waitFor", "await vi.waitFor(() => expect(top.document.title).toBe('x'));"],
+  ["document alias inside waitFor", "await waitFor(() => { const d = window.document; expect(d.title).toBe('x'); });"],
+  ["document alias inside vi.waitFor", "await vi.waitFor(() => { const d = parent['document']; expect(d.title).toBe('x'); });"],
+  ["unrelated document object", "const d = task.document;\nexpect(d.title).toBe('x');"],
+  ["optional chain on a task title", "expect(task?.title).toBe('x');"],
+  ["computed unrelated object", "const { title } = window['task'];\nexpect(title).toBe('x');"],
+  ["parent title, not a document read", "expect(parent.title).toBe('x');"],
 ];
 
 describe("tests/** document.title guard", () => {
