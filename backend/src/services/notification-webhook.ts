@@ -361,15 +361,27 @@ export async function deliverSignalWebhook(input: DeliverSignalWebhookInput): Pr
     // Backstop for the reverse shape: a huge `context` with a within-cap
     // list. Drop further trailing entries until the serialized body fits the
     // safety bound (the flag is already the truth then). Nothing else in the
-    // payload can shrink, so a context past the bound on its own is sent as
-    // is: the recipient list is not what made the body big.
-    while (
-      Buffer.byteLength(body) > WEBHOOK_BODY_SAFETY_BYTES &&
-      payload.recipients.length > 0
-    ) {
-      payload.recipients = payload.recipients.slice(0, -1);
-      payload.recipientsTruncated = true;
-      body = JSON.stringify(payload);
+    // payload can shrink, so when the body is over the bound even with an
+    // empty list, the context alone is what made it big: trimming the list
+    // would not help, so the list stays as the cap left it and the body is
+    // sent as is. `recipientsTruncated` keeps its meaning (`recipients` holds
+    // fewer entries than `recipientCount`) in both cases.
+    if (Buffer.byteLength(body) > WEBHOOK_BODY_SAFETY_BYTES) {
+      const withoutList = JSON.stringify({
+        ...payload,
+        recipients: [],
+        recipientsTruncated: true,
+      });
+      if (Buffer.byteLength(withoutList) <= WEBHOOK_BODY_SAFETY_BYTES) {
+        while (
+          Buffer.byteLength(body) > WEBHOOK_BODY_SAFETY_BYTES &&
+          payload.recipients.length > 0
+        ) {
+          payload.recipients = payload.recipients.slice(0, -1);
+          payload.recipientsTruncated = true;
+          body = JSON.stringify(payload);
+        }
+      }
     }
 
     const headers: Record<string, string> = {
