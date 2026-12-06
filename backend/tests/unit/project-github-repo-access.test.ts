@@ -432,4 +432,81 @@ describe("PATCH /projects/:id githubRepo access check", () => {
     expect(transactionOpenDuringFetch).toBe(false);
     expect(mocks.transaction).toHaveBeenCalledTimes(1);
   });
+
+  // The access check reads the project before the transaction (first
+  // `projectFindUnique` call); the transaction reads it again (second call).
+  // Only `githubRepo` sent in the body makes the first read happen at all.
+  const CHANGED = { error: "conflict", message: "Project settings changed before the request completed" };
+
+  it("answers 409 and writes nothing when the link changed during the request and the body repeats the checked value", async () => {
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("a/x")).mockResolvedValueOnce(stored("b/y"));
+    const res = await patch({ githubRepo: "a/x" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(CHANGED);
+    expect(mocks.projectFindUnique).toHaveBeenCalledTimes(2);
+    expect(mocks.projectUpdate).not.toHaveBeenCalled();
+    expect(mocks.logAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 and writes nothing when the link changed during the request and the body carries a readable new value", async () => {
+    githubReadableBy({ "c/z": [TOKEN_A] });
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("a/x")).mockResolvedValueOnce(stored("b/y"));
+    const res = await patch({ githubRepo: "c/z" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(CHANGED);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mocks.projectUpdate).not.toHaveBeenCalled();
+    expect(mocks.logAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 when the link was set during the request and the pre-load saw none", async () => {
+    githubReadableBy({ "c/z": [TOKEN_A] });
+    mocks.projectFindUnique.mockResolvedValueOnce(stored(null)).mockResolvedValueOnce(stored("b/y"));
+    expect((await patch({ githubRepo: "c/z" })).status).toBe(409);
+    expect(mocks.projectUpdate).not.toHaveBeenCalled();
+  });
+
+  it("writes when the fresh link equals the checked one and the body repeats it", async () => {
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("a/x")).mockResolvedValueOnce(stored("a/x"));
+    const res = await patch({ githubRepo: "a/x", description: "edited" });
+    expect(res.status).toBe(200);
+    expect(mocks.projectUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes when the fresh link equals the checked one and the body changes it", async () => {
+    githubReadableBy({ "c/z": [TOKEN_A] });
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("a/x")).mockResolvedValueOnce(stored("a/x"));
+    const res = await patch({ githubRepo: "c/z" });
+    expect(res.status).toBe(200);
+    expect(mocks.projectUpdate).toHaveBeenCalledWith({
+      where: { id: PROJECT_ID },
+      data: expect.objectContaining({ githubRepo: "c/z" }),
+    });
+  });
+
+  it("does not compare the link when githubRepo is not in the body", async () => {
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("b/y"));
+    const res = await patch({ description: "edited" });
+    expect(res.status).toBe(200);
+    expect(mocks.projectFindUnique).toHaveBeenCalledTimes(1);
+    expect(mocks.projectUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the 404 inside the transaction ahead of the 409", async () => {
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("a/x")).mockResolvedValueOnce(null);
+    const res = await patch({ githubRepo: "a/x" });
+    expect(res.status).toBe(404);
+    expect(mocks.projectUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps the 403 inside the transaction ahead of the 409", async () => {
+    // Admin when the access check runs (no transaction client), no longer
+    // admin once the transaction reads the role.
+    mocks.hasProjectRole.mockImplementation(async (_actor: unknown, _projectId: string, _role: string, db?: unknown) => db === undefined);
+    mocks.projectFindUnique.mockResolvedValueOnce(stored("a/x")).mockResolvedValueOnce(stored("b/y"));
+    const res = await patch({ githubRepo: "a/x" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden", message: "Only team admins can update project settings" });
+    expect(mocks.projectUpdate).not.toHaveBeenCalled();
+  });
 });

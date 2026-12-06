@@ -471,18 +471,100 @@ describe("deliverSignalWebhook: recipient list ceiling", () => {
     expect(sent[0]!.recipientAgentId).toBe(recipients[0]!.recipientAgentId);
   });
 
-  it("context past the bound on its own: list ends empty, flag stays, the event is still delivered", async () => {
-    const context = { ...baseInput.context, reviewComment: "c".repeat(250_000) };
-    await deliverSignalWebhook(buildInput({ recipients: recipientList(50), context }));
+  describe("a context past the bound on its own", () => {
+    const hugeContext = { ...baseInput.context, reviewComment: "c".repeat(250_000) };
 
-    // The list was never what made this body big: it is dropped to empty,
-    // flagged, and the delivery still goes out (once) as the only option.
-    expect(hits).toHaveLength(1);
-    const { body } = lastBody();
-    expect(body.recipients).toHaveLength(0);
-    expect(body.recipientsTruncated).toBe(true);
-    expect(body.recipientCount).toBe(50);
-    expect(audited("signal.webhook_delivered")).toHaveLength(1);
+    it("keeps a within-cap list whole: no flag, the count matches, delivered once", async () => {
+      const recipients = recipientList(50);
+      await deliverSignalWebhook(buildInput({ recipients, context: hugeContext }));
+
+      // The list was never what made this body big: trimming it would not
+      // help, so it goes out as the cap left it and the event is delivered once.
+      expect(hits).toHaveLength(1);
+      const { body } = lastBody();
+      expect(body.recipients).toEqual(recipients);
+      expect(Object.hasOwn(body, "recipientsTruncated")).toBe(false);
+      expect(body.recipientCount).toBe(50);
+      expect(audited("signal.webhook_delivered")).toHaveLength(1);
+    });
+
+    it("keeps the capped list when the cap itself dropped entries: flag true, count exact", async () => {
+      const recipients = recipientList(600);
+      await deliverSignalWebhook(buildInput({ recipients, context: hugeContext }));
+
+      expect(hits).toHaveLength(1);
+      const { body } = lastBody();
+      expect(body.recipients).toHaveLength(MAX_WEBHOOK_RECIPIENTS);
+      expect((body.recipients as unknown[])[0]).toEqual(recipients[0]);
+      expect(body.recipientsTruncated).toBe(true);
+      expect(body.recipientCount).toBe(600);
+      expect(audited("signal.webhook_delivered")).toHaveLength(1);
+    });
+
+    it("postcondition: the signature covers the exact posted bytes of the untrimmed body", async () => {
+      const recipients = recipientList(50);
+      await deliverSignalWebhook(
+        buildInput({ recipients, context: hugeContext, webhookSecret: "topsecret" }),
+      );
+
+      const hit = hits[0]!;
+      expect(JSON.parse(hit.body).recipients).toHaveLength(50);
+      expect(hit.headers["x-agenttasks-signature"]).toBe(signWebhookBody(hit.body, "topsecret"));
+      expect(hit.headers["x-agenttasks-signature"]).toBe(
+        `sha256=${createHmac("sha256", "topsecret").update(hit.body).digest("hex")}`,
+      );
+    });
+
+    it("a context under the bound with a long within-cap list is still trimmed to fit", async () => {
+      const context = { ...baseInput.context, reviewComment: "c".repeat(200_000) };
+      const recipients = Array.from({ length: 400 }, (_, i) => ({
+        signalId: uuid(i),
+        recipientAgentId: `a`.repeat(800) + i,
+        recipientUserId: null,
+      }));
+      await deliverSignalWebhook(buildInput({ recipients, context }));
+
+      const { raw, body } = lastBody();
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(WEBHOOK_BODY_SAFETY_BYTES);
+      expect(body.recipientsTruncated).toBe(true);
+      expect(body.recipientCount).toBe(400);
+      const sent = (body.recipients as unknown[]).length;
+      expect(sent).toBeGreaterThan(0);
+      expect(sent).toBeLessThan(400);
+    });
+
+    it("the edge: a body that fits only with an empty list is trimmed, one byte more is left whole", async () => {
+      // Overhead of the body with an empty, flagged list and no filler, read
+      // from a delivered body so the test does not restate the payload shape.
+      await deliverSignalWebhook(buildInput({ recipients: [recipient(0)] }));
+      const probe = lastBody().body;
+      const overhead = Buffer.byteLength(
+        JSON.stringify({
+          ...probe,
+          context: { ...baseInput.context, reviewComment: "" },
+          recipientCount: 50,
+          recipients: [],
+          recipientsTruncated: true,
+        }),
+        "utf8",
+      );
+      hits.length = 0;
+
+      const fits = { ...baseInput.context, reviewComment: "c".repeat(WEBHOOK_BODY_SAFETY_BYTES - overhead) };
+      await deliverSignalWebhook(buildInput({ recipients: recipientList(50), context: fits }));
+      const trimmed = lastBody();
+      expect(Buffer.byteLength(trimmed.raw, "utf8")).toBe(WEBHOOK_BODY_SAFETY_BYTES);
+      expect(trimmed.body.recipients).toHaveLength(0);
+      expect(trimmed.body.recipientsTruncated).toBe(true);
+
+      hits.length = 0;
+      const over = { ...baseInput.context, reviewComment: "c".repeat(WEBHOOK_BODY_SAFETY_BYTES - overhead + 1) };
+      await deliverSignalWebhook(buildInput({ recipients: recipientList(50), context: over }));
+      const whole = lastBody();
+      expect(Buffer.byteLength(whole.raw, "utf8")).toBeGreaterThan(WEBHOOK_BODY_SAFETY_BYTES);
+      expect(whole.body.recipients).toHaveLength(50);
+      expect(Object.hasOwn(whole.body, "recipientsTruncated")).toBe(false);
+    });
   });
 });
 

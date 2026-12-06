@@ -151,10 +151,12 @@ that one event can never make the body too big:
   full list; the dropped entries were the tail.
 - Backstop: if the serialized body would still pass a 240 KiB safety bound
   (a very large `context` beside a within-cap list), the sender drops further
-  trailing entries until it fits, keeping the flag. Only a `context` bigger
-  than that bound on its own can still push the body past it; the recipient
-  list never does (it may then end up empty, still with `recipientsTruncated`
-  set).
+  trailing entries until it fits, keeping the flag. A `context` bigger than
+  that bound on its own cannot be helped by trimming the list, so then the
+  list stays as the cap left it (at most 500 entries, whole for an event with
+  500 recipients or fewer, with no `recipientsTruncated`) and the body is sent
+  over the bound. `recipientsTruncated` keeps its meaning in every case:
+  `recipients` holds fewer entries than `recipientCount`.
 - One POST per event stays the contract, and `X-AgentTasks-Signature` always
   covers the exact bytes sent, truncated or not.
 - Every recipient keeps its own Signal row in the pull channel regardless, so

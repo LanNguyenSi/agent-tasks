@@ -641,10 +641,12 @@ projectRouter.patch("/projects/:id", zValidate("json", updateProjectSchema), asy
   // Changing the linked repository needs the actor's own GitHub connection to
   // read the new one. The role check comes first so a non-admin triggers no
   // request, and the request runs here, outside the transaction that holds the
-  // project locks. The transaction below authorizes again. Existing links are
-  // not re-checked: only a changed value is.
+  // project locks. The transaction below authorizes again and refuses with 409
+  // when the stored link is no longer the one this check saw, whatever the
+  // body carries. Existing links are not re-checked: only a changed value is.
+  let stored: Project | null = null;
   if (body.githubRepo !== undefined) {
-    const stored = await prisma.project.findUnique({ where: { id: projectId } });
+    stored = await prisma.project.findUnique({ where: { id: projectId } });
     if (!stored) return notFound(c);
     if (!await hasProjectRole(actor, stored.id, "ADMIN")) return forbidden(c, "Only team admins can update project settings");
     if (body.githubRepo !== stored.githubRepo) {
@@ -661,6 +663,7 @@ projectRouter.patch("/projects/:id", zValidate("json", updateProjectSchema), asy
       if (!freshProject) throw new GroundingAccessError("not_found", 404);
       await lockProjectAdminGrants(db, actor, freshProject);
       if (!await hasProjectRole(actor, freshProject.id, "ADMIN", db)) throw new GroundingAccessError("forbidden", 403);
+      if (stored && freshProject.githubRepo !== stored.githubRepo) throw new GroundingAccessError("precondition_failed", 409);
       return (await db.task.findMany({ where: { projectId }, select: { id: true } })).map(task => task.id);
     },
     mutate: async db => {

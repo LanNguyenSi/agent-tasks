@@ -668,6 +668,10 @@ verified); re-checked against the current file and corrected. The other
 docs carry only prose claims about `tasks.ts`/`tools.ts` with no line
 citations and needed no content change, only a timestamp bump.
 
+## 2026-12-06
+
+- 2026-12-06T09:27:58Z, re-stamp of `backend.md`, `confidence-scorer.md`, `permissions-model.md` and `signals-and-notification-delivery.md` after #834 (`backend/src/services/notification-webhook.ts`: a context over the safety bound on its own keeps the capped recipient list; `backend/src/routes/projects.ts`: PATCH with `githubRepo` answers 409 when the stored link changed inside the transaction). `backend.md` gained the 409 claim; `signals-and-notification-delivery.md` re-verified (dropped tail marked by `recipientsTruncated`, 500 cap) with the `RETRY_DELAY_MS` citation re-pointed; `confidence-scorer.md` and `permissions-model.md` cite the edited files for unchanged handlers, no claim moved.
+
 ## 2026-12-04
 
 - 2026-12-04T13:43:48Z, re-verified webhook payload claims after recipients[] got a 500-entry cap with recipientsTruncated and a byte backstop
