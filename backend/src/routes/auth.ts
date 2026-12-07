@@ -536,8 +536,8 @@ authRouter.put("/delegation", zValidate("json", delegationSchema), async (c) => 
 // it neither resolves the session nor bumps, so a forged same-site form POST
 // from a sibling origin cannot end every session of the victim. A request with
 // no Origin header behaves as above: browsers send Origin on every POST, while
-// non-browser callers (project-pilot's server, the CLI) send none. Referer is
-// not consulted.
+// non-browser callers (a server that holds a session token) send none.
+// Referer is not consulted.
 //
 // The bump is a compare-and-increment on the epoch the token carried: two
 // logouts with the same token move the epoch once, and the second one finds the

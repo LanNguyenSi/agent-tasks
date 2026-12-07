@@ -84,6 +84,10 @@ let hashPassword: (password: string) => Promise<string>;
 beforeAll(async () => {
   process.env.DATABASE_URL = "postgresql://fake:fake@localhost:5432/fake";
   process.env.SESSION_SECRET = SESSION_SECRET;
+  // The logout Origin check reads config.CORS_ORIGINS, the CORS middleware the
+  // createApp argument: pin both to the same value so an ambient CORS_ORIGINS
+  // cannot split them.
+  process.env.CORS_ORIGINS = "http://localhost:3000";
   ({ createApp } = await import("../../src/app.js"));
   ({ authRouter } = await import("../../src/routes/auth.js"));
   ({ hashPassword } = await import("../../src/services/password.js"));
