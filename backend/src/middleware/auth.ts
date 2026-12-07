@@ -3,7 +3,8 @@ import type { AppVariables } from "../types/hono.js";
 import { prisma } from "../lib/prisma.js";
 import { createHash } from "node:crypto";
 import type { Actor } from "../types/auth.js";
-import { verifySessionToken, extractSessionCookie } from "../services/session.js";
+import { extractSessionCookie } from "../services/session.js";
+import { resolveSession, type ResolvedSession } from "../services/session-resolve.js";
 import { config } from "../config/index.js";
 import { setLogContext } from "../lib/logger.js";
 
@@ -64,8 +65,9 @@ export async function authMiddleware(c: Context<{ Variables: AppVariables }>, ne
       return next();
     }
 
-    // Not an AgentToken — try as a session JWT.
-    const session = await verifySessionToken(rawToken, config.SESSION_SECRET);
+    // Not an AgentToken — try as a session JWT (signature, expiry and the
+    // user's current session epoch; see services/session-resolve.ts).
+    const session = await resolveSession(rawToken, config.SESSION_SECRET);
     if (session) {
       const actor: Actor = { type: "human", userId: session.userId };
       setActor(c, actor);
@@ -78,7 +80,7 @@ export async function authMiddleware(c: Context<{ Variables: AppVariables }>, ne
   // Session cookie auth
   const sessionToken = extractSessionCookie(c.req.header("Cookie"));
   if (sessionToken) {
-    const session = await verifySessionToken(sessionToken, config.SESSION_SECRET);
+    const session = await resolveSession(sessionToken, config.SESSION_SECRET);
     if (session) {
       const actor: Actor = { type: "human", userId: session.userId };
       setActor(c, actor);
@@ -87,6 +89,33 @@ export async function authMiddleware(c: Context<{ Variables: AppVariables }>, ne
   }
 
   return c.json({ error: "unauthorized", message: "Authentication required" }, 401);
+}
+
+/**
+ * The live session a request carries, read with the same precedence as
+ * `authMiddleware` (a Bearer header wins over the cookie and never falls
+ * through to it), or `null` when there is none. An AgentToken is never read
+ * as a session, so a Bearer value that matches one yields `null` (revoked or
+ * expired ones included). The logout handler uses this to know which epoch
+ * to end; it sets no actor and answers nothing.
+ */
+export async function resolveRequestSession(
+  c: Context<{ Variables: AppVariables }>,
+): Promise<ResolvedSession | null> {
+  const authorization = c.req.header("Authorization");
+
+  if (authorization?.startsWith("Bearer ")) {
+    const rawToken = authorization.slice(7).trim();
+    const agentToken = await prisma.agentToken.findUnique({
+      where: { tokenHash: hashToken(rawToken) },
+      select: { id: true },
+    });
+    if (agentToken) return null;
+    return resolveSession(rawToken, config.SESSION_SECRET);
+  }
+
+  const sessionToken = extractSessionCookie(c.req.header("Cookie"));
+  return sessionToken ? resolveSession(sessionToken, config.SESSION_SECRET) : null;
 }
 
 /** Optional auth — sets actor if present but doesn't block */

@@ -215,9 +215,9 @@ beforeAll(async () => {
   await store.db.agentToken.create({ data: { id: foreign.agent, teamId: foreign.team, createdById: foreign.user, name: "Foreign", tokenHash: createHash("sha256").update(foreign.token).digest("hex"), scopes: FULL_SCOPES } });
   await store.db.user.create({ data: { id: outsider, login: `outsider-${outsider}` } });
   await store.db.user.create({ data: { id: viewer, login: `viewer-${viewer}` } });
-  auth.human = await createSessionToken(ids.user, SECRET);
-  auth.outsider = await createSessionToken(outsider, SECRET);
-  auth.viewer = await createSessionToken(viewer, SECRET);
+  auth.human = await createSessionToken(ids.user, 0, SECRET);
+  auth.outsider = await createSessionToken(outsider, 0, SECRET);
+  auth.viewer = await createSessionToken(viewer, 0, SECRET);
 }, 60000);
 afterAll(async () => {
   await store?.close();

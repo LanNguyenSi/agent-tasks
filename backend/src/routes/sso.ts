@@ -238,7 +238,19 @@ ssoLoginRouter.get("/sso/:teamSlug/callback", async (c) => {
       return c.redirect(`${config.FRONTEND_URL}/auth/error?reason=sso_identity_conflict`);
     }
 
-    const sessionToken = await createSessionToken(user.id, config.SESSION_SECRET);
+    // The login service returns a narrowed row, so the epoch the token has to
+    // carry is read here (one primary-key read on a login, not a hot path). A
+    // user deleted since the upsert gets no session.
+    const epochRow = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { sessionEpoch: true },
+    });
+    if (!epochRow) {
+      logger.warn({ component: "sso", phase: "session_epoch", userId: user.id }, "SSO login refused: user row is gone");
+      return c.redirect(`${config.FRONTEND_URL}/auth/error?reason=sso_failed`);
+    }
+
+    const sessionToken = await createSessionToken(user.id, epochRow.sessionEpoch, config.SESSION_SECRET);
     const isSecure = config.NODE_ENV === "production";
     c.header("Set-Cookie", buildSessionCookie(sessionToken, isSecure), { append: true });
 

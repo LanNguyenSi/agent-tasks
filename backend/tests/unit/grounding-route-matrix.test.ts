@@ -27,7 +27,7 @@ const token = "grounding-direct-test-token";
 beforeAll(async () => {
   store = await completionStore(); harness.db = store.db;
   await store.db.agentToken.update({ where: { id: ids.agent }, data: { tokenHash: createHash("sha256").update(token).digest("hex") } });
-  human = await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234");
+  human = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
 }, 60000);
 afterAll(async () => { if (store) await store.close(); });
 beforeEach(async () => {

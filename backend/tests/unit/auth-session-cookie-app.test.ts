@@ -14,15 +14,19 @@
  * makes `decodeURIComponent` throw, and `extractSessionCookie`
  * (services/session.ts) reads such a value as ABSENT, so every request
  * below behaves exactly as the same request without the cookie: the
- * middleware's zero-DB "no credentials supplied" 401, never a 500.
+ * middleware's zero-DB "no credentials supplied" 401, never a 500. The one
+ * route that is not behind the middleware is `/api/auth/logout`: it answers
+ * 200 and clears the cookie for a malformed cookie exactly as for none, and
+ * ends nothing.
  *
  * Case 4 is the one case with an Authorization header: a Bearer token
  * makes `authMiddleware` look the token up in `prisma.agentToken.findUnique`,
  * which would hit the real (unconnectable) Prisma client, so this file
  * mocks `../../src/lib/prisma.js` (same shape as auth-session-cookie.test.ts)
  * with `findUnique` returning null. The middleware then falls through to
- * the session-JWT Bearer branch (pure HMAC verification, no DB): a token
- * signed with SESSION_SECRET authenticates the request WITHOUT any cookie,
+ * the session-JWT Bearer branch (HMAC verification, then the mocked user
+ * read for the epoch): a token signed with SESSION_SECRET for a user at the
+ * same epoch authenticates the request WITHOUT any cookie,
  * and the `/api/auth/me` handler reads the session cookie itself, so it
  * sees the malformed cookie as absent and answers `{ user: null }`: the
  * same body the same Bearer request without the cookie gets. No case
@@ -35,6 +39,10 @@ import type { AppVariables } from "../../src/types/hono.js";
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
     agentToken: { findUnique: vi.fn().mockResolvedValue(null), update: vi.fn() },
+    user: {
+      findUnique: vi.fn().mockResolvedValue({ sessionEpoch: 0 }),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
   },
 }));
 
@@ -47,7 +55,7 @@ const SESSION_SECRET = "x".repeat(32);
 const MALFORMED = "session=%E0";
 
 let createApp: (corsOrigins: string) => Hono<{ Variables: AppVariables }>;
-let createSessionToken: (userId: string, secret: string) => Promise<string>;
+let createSessionToken: (userId: string, epoch: number, secret: string) => Promise<string>;
 
 beforeAll(async () => {
   process.env.DATABASE_URL = "postgresql://fake:fake@localhost:5432/fake";
@@ -79,20 +87,21 @@ describe("malformed session cookie against the real createApp()", () => {
     expect(await withMalformed.json()).toEqual(await withoutCookie.json());
   });
 
-  it("POST /api/auth/logout with session=%E0 answers exactly what the same no-cookie request answers (middleware 401s before the clearing handler, so no Set-Cookie either)", async () => {
+  it("POST /api/auth/logout with session=%E0 answers exactly what the same no-cookie request answers (200, cookie cleared, nothing ended)", async () => {
     const withoutCookie = await app().request("/api/auth/logout", { method: "POST" });
     const withMalformed = await app().request("/api/auth/logout", {
       method: "POST",
       headers: { Cookie: MALFORMED },
     });
 
-    expect(withoutCookie.status).toBe(401);
+    // app.ts no longer mounts authMiddleware on /api/auth/logout: the handler
+    // always answers 200 and clears the cookie, and a malformed or absent
+    // cookie is no session, so nothing is bumped.
+    expect(withoutCookie.status).toBe(200);
     expect(withMalformed.status).toBe(withoutCookie.status);
     expect(await withMalformed.json()).toEqual(await withoutCookie.json());
-    // app.ts mounts authMiddleware on /api/auth/logout, so the handler
-    // (which clears the cookie) never runs on this 401.
-    expect(withMalformed.headers.get("set-cookie")).toBeNull();
-    expect(withoutCookie.headers.get("set-cookie")).toBeNull();
+    expect(withMalformed.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(withoutCookie.headers.get("set-cookie")).toBe(withMalformed.headers.get("set-cookie"));
   });
 
   // A GET needs no body and cannot touch the DB before auth: /api/tasks/:id
@@ -110,7 +119,7 @@ describe("malformed session cookie against the real createApp()", () => {
   });
 
   it("GET /api/auth/me with a Bearer session JWT plus the malformed cookie answers { user: null } (the handler treats the malformed cookie as absent, like the same Bearer request without a cookie)", async () => {
-    const token = await createSessionToken("user-xyz", SESSION_SECRET);
+    const token = await createSessionToken("user-xyz", 0, SESSION_SECRET);
 
     const withoutCookie = await app().request("/api/auth/me", {
       headers: { Authorization: `Bearer ${token}` },

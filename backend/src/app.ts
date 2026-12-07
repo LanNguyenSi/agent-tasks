@@ -121,7 +121,9 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
 
   // Protected
   app.use("/api/auth/me", authMiddleware);
-  app.use("/api/auth/logout", authMiddleware);
+  // /api/auth/logout is deliberately not behind authMiddleware: it always
+  // clears the cookie and resolves the caller's session itself (routes/auth.ts),
+  // ending it only when the token is a live one.
   app.use("/api/auth/delegation", authMiddleware);
   app.use("/api/auth/github/connect", authMiddleware);
   app.use("/api/auth/github/health", authMiddleware);

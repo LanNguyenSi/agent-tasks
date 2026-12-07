@@ -21,6 +21,7 @@ import type { AppVariables } from "../../src/types/hono.js";
 const prismaMocks = vi.hoisted(() => ({
   agentTokenFindUnique: vi.fn(),
   agentTokenUpdate: vi.fn().mockResolvedValue(undefined),
+  userFindUnique: vi.fn(),
   getTokenHealth: vi.fn(),
 }));
 
@@ -30,6 +31,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
       findUnique: prismaMocks.agentTokenFindUnique,
       update: prismaMocks.agentTokenUpdate,
     },
+    user: { findUnique: prismaMocks.userFindUnique },
   },
 }));
 
@@ -44,7 +46,7 @@ const PREVIOUS_SESSION_SECRET = process.env.SESSION_SECRET;
 const SESSION_SECRET = "y".repeat(32);
 
 let createApp: (corsOrigins: string) => Hono<{ Variables: AppVariables }>;
-let createSessionToken: (userId: string, secret: string) => Promise<string>;
+let createSessionToken: (userId: string, epoch: number, secret: string) => Promise<string>;
 
 beforeAll(async () => {
   process.env.DATABASE_URL = "postgresql://fake:fake@localhost:5432/fake";
@@ -67,6 +69,8 @@ function app() {
 beforeEach(() => {
   vi.clearAllMocks();
   prismaMocks.agentTokenFindUnique.mockResolvedValue(null);
+  // The session middleware reads the user's epoch (the token is minted at 0).
+  prismaMocks.userFindUnique.mockResolvedValue({ sessionEpoch: 0 });
   prismaMocks.getTokenHealth.mockResolvedValue({
     state: "healthy",
     lastCheckedAt: new Date("2026-01-02T03:04:05.000Z"),
@@ -75,7 +79,7 @@ beforeEach(() => {
 
 describe("GET /api/auth/github/health against the real createApp()", () => {
   it("answers 200 with { state, lastCheckedAt } for a valid session cookie, probing that user", async () => {
-    const token = await createSessionToken("user-health-1", SESSION_SECRET);
+    const token = await createSessionToken("user-health-1", 0, SESSION_SECRET);
 
     const res = await app().request("/api/auth/github/health", {
       headers: { Cookie: `session=${token}` },
@@ -89,9 +93,21 @@ describe("GET /api/auth/github/health against the real createApp()", () => {
     expect(prismaMocks.getTokenHealth).toHaveBeenCalledWith("user-health-1");
   });
 
+  it("answers 401 for a session cookie minted under an older epoch, before the handler", async () => {
+    prismaMocks.userFindUnique.mockResolvedValue({ sessionEpoch: 1 });
+    const token = await createSessionToken("user-health-3", 0, SESSION_SECRET);
+
+    const res = await app().request("/api/auth/github/health", {
+      headers: { Cookie: `session=${token}` },
+    });
+
+    expect(res.status).toBe(401);
+    expect(prismaMocks.getTokenHealth).not.toHaveBeenCalled();
+  });
+
   it("answers 200 with a null lastCheckedAt when the health was never checked", async () => {
     prismaMocks.getTokenHealth.mockResolvedValue({ state: "unchecked", lastCheckedAt: null });
-    const token = await createSessionToken("user-health-2", SESSION_SECRET);
+    const token = await createSessionToken("user-health-2", 0, SESSION_SECRET);
 
     const res = await app().request("/api/auth/github/health", {
       headers: { Cookie: `session=${token}` },

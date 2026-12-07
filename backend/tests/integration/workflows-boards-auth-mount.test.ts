@@ -62,8 +62,8 @@ beforeEach(async () => {
   await db.agentToken.create({
     data: { teamId, createdById: adminId, name: "Mount agent", tokenHash: createHash("sha256").update(agentRawToken).digest("hex"), scopes: [] },
   });
-  adminToken = await createSessionToken(adminId, SECRET);
-  memberToken = await createSessionToken(memberId, SECRET);
+  adminToken = await createSessionToken(adminId, 0, SECRET);
+  memberToken = await createSessionToken(memberId, 0, SECRET);
 });
 
 const json = (token: string | undefined, body?: unknown, method = "GET"): RequestInit => ({

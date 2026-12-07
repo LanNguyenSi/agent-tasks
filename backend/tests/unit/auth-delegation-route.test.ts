@@ -36,7 +36,7 @@ vi.mock("../../src/services/github-oauth.js", () => ({
 
 vi.mock("../../src/services/session.js", () => ({
   createSessionToken: vi.fn().mockResolvedValue("session-token"),
-  verifySessionToken: vi.fn().mockResolvedValue({ userId: "user-1" }),
+  verifySessionToken: vi.fn().mockResolvedValue({ userId: "user-1", epoch: 0 }),
   extractSessionCookie: vi.fn().mockReturnValue("session-token"),
   buildSessionCookie: vi.fn().mockReturnValue("session=token"),
   buildClearSessionCookie: vi.fn().mockReturnValue("session=; Max-Age=0"),

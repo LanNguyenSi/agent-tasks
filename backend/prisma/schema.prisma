@@ -30,6 +30,11 @@ model User {
   allowAgentPrMerge   Boolean @default(false)
   allowAgentPrComment Boolean @default(false)
 
+  // Session revocation: every session JWT carries the epoch it was minted
+  // under and is refused once the user's epoch has moved on. A logout bumps
+  // it, which ends every session of the user at once (no per-session state).
+  sessionEpoch Int @default(0)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
