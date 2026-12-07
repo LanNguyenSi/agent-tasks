@@ -34,6 +34,7 @@ import { rateLimit } from "./middleware/rate-limit.js";
 import { jsonBodyLimit } from "./middleware/json-body-limit.js";
 import { appErrorHandler } from "./lib/error-handler.js";
 import type { AppVariables } from "./types/hono.js";
+import { parseOriginAllowlist } from "./lib/request-origin.js";
 
 export function createApp(corsOrigins: string, grounding?: GroundingAttemptsService, completion?: GroundingTaskCompletionDependencies, migration?: GroundingMigrationService): Hono<{ Variables: AppVariables }> {
   const configured = grounding !== undefined || completion !== undefined || migration !== undefined;
@@ -81,7 +82,7 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
   app.use(
     "*",
     cors({
-      origin: corsOrigins.split(",").map((s) => s.trim()),
+      origin: parseOriginAllowlist(corsOrigins),
       credentials: true,
     }),
   );
@@ -123,7 +124,8 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
   app.use("/api/auth/me", authMiddleware);
   // /api/auth/logout is deliberately not behind authMiddleware: it always
   // clears the cookie and resolves the caller's session itself (routes/auth.ts),
-  // ending it only when the token is a live one.
+  // ending it only when the token is a live one and the request's Origin header,
+  // if it has one, is in CORS_ORIGINS.
   app.use("/api/auth/delegation", authMiddleware);
   app.use("/api/auth/github/connect", authMiddleware);
   app.use("/api/auth/github/health", authMiddleware);

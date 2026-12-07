@@ -33,6 +33,7 @@ vi.mock("../../src/config/index.js", () => ({
     GITHUB_CLIENT_ID: "test-id",
     GITHUB_CLIENT_SECRET: "test-secret",
     FRONTEND_URL: "http://localhost:3000",
+    CORS_ORIGINS: "http://localhost:3000",
   },
   hasGitHubOAuthConfigured: true,
   allowedGitHubLogins: [] as string[],
@@ -51,6 +52,7 @@ vi.mock("../../src/lib/logger.js", () => ({
   setLogContext: vi.fn(),
 }));
 
+import { config } from "../../src/config/index.js";
 import { authRouter } from "../../src/routes/auth.js";
 import { createSessionToken } from "../../src/services/session.js";
 
@@ -59,6 +61,7 @@ const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 
 beforeEach(() => {
   vi.clearAllMocks();
+  config.CORS_ORIGINS = "http://localhost:3000";
   db.epochs.clear();
   db.agentTokens.clear();
   db.gate = undefined;
@@ -267,5 +270,128 @@ describe("POST /auth/logout", () => {
 
     expect(res.status).toBe(500);
     expect(db.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /auth/logout and the Origin header (exact match against CORS_ORIGINS)", () => {
+  const ALLOWED = "http://localhost:3000";
+
+  /** Expect a logout that only cleared the cookie: no user read, no bump. */
+  function expectCookieOnly(res: Response) {
+    expectLoggedOut(res);
+    expect(db.epochs.get("user-1")).toBe(0);
+    expect(db.findUser).not.toHaveBeenCalled();
+    expect(db.updateMany).not.toHaveBeenCalled();
+  }
+
+  it("live cookie + allowed Origin: epoch +1", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    const res = await logout({ Cookie: cookieOf(token), Origin: ALLOWED });
+
+    expectLoggedOut(res);
+    expect(db.epochs.get("user-1")).toBe(1);
+    expect(db.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("live Bearer + allowed Origin: epoch +1", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    const res = await logout({ Authorization: `Bearer ${token}`, Origin: ALLOWED });
+
+    expectLoggedOut(res);
+    expect(db.epochs.get("user-1")).toBe(1);
+  });
+
+  it("live cookie + no Origin: epoch +1 (non-browser callers keep working)", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    const res = await logout({ Cookie: cookieOf(token) });
+
+    expectLoggedOut(res);
+    expect(db.epochs.get("user-1")).toBe(1);
+  });
+
+  it("live cookie + foreign Origin: 200, cookie cleared, no user read, no bump", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: "https://evil.example" }));
+  });
+
+  it("live Bearer + foreign Origin: 200, cookie cleared, no user read, no bump", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Authorization: `Bearer ${token}`, Origin: "https://evil.example" }));
+  });
+
+  it("Origin `null` (sandboxed or cross-origin redirect): cookie only", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: "null" }));
+  });
+
+  it("Origin present but empty: cookie only", async () => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: "" }));
+  });
+
+  it.each([
+    ["trailing slash", `${ALLOWED}/`],
+    ["different case", "HTTP://LOCALHOST:3000"],
+    ["different port", "http://localhost:3001"],
+    ["different scheme", "https://localhost:3000"],
+    ["prefix of the allowed value", "http://localhost:300"],
+    ["allowed value as a prefix of a longer host", "http://localhost:3000.evil.example"],
+  ])("Origin that is not an exact match (%s): cookie only", async (_name, origin) => {
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: origin }));
+  });
+
+  it("allowlist with two entries and spaces: the second entry is allowed", async () => {
+    config.CORS_ORIGINS = "http://a.test, http://b.test";
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    const res = await logout({ Cookie: cookieOf(token), Origin: "http://b.test" });
+
+    expectLoggedOut(res);
+    expect(db.epochs.get("user-1")).toBe(1);
+  });
+
+  it("allowlist with two entries and spaces: an unlisted origin is refused", async () => {
+    config.CORS_ORIGINS = "http://a.test, http://b.test";
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: "http://c.test" }));
+  });
+
+  it("allowlist with an empty entry (`http://a.test,,`) and an empty Origin: refused", async () => {
+    config.CORS_ORIGINS = "http://a.test,,";
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: "" }));
+  });
+
+  it("an empty allowlist refuses every Origin but still honours a request with none", async () => {
+    config.CORS_ORIGINS = "";
+    db.epochs.set("user-1", 0);
+    const token = await createSessionToken("user-1", 0, SECRET);
+
+    expectCookieOnly(await logout({ Cookie: cookieOf(token), Origin: ALLOWED }));
+    const res = await logout({ Cookie: cookieOf(token) });
+    expectLoggedOut(res);
+    expect(db.epochs.get("user-1")).toBe(1);
   });
 });
