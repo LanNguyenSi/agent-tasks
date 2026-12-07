@@ -246,3 +246,42 @@ describe("logout ends the sessions a user captured before it (real createApp)", 
     expect((await app().request("/api/teams", withBearer(next))).status).toBe(200);
   });
 });
+
+describe("logout and the Origin header (real createApp, CORS_ORIGINS http://localhost:3000)", () => {
+  it("a foreign-Origin logout clears the cookie but the session survives: the same cookie still works", async () => {
+    const { pair } = await login();
+
+    const res = await logout({ headers: { Cookie: pair, Origin: "https://evil.example" } });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(store.users.get("user-1")!.sessionEpoch).toBe(0);
+    expect((await app().request("/api/teams", withCookie(pair))).status).toBe(200);
+  });
+
+  it("an allowed-Origin logout ends the session: the same cookie is refused afterwards", async () => {
+    const { pair } = await login();
+
+    const res = await logout({ headers: { Cookie: pair, Origin: "http://localhost:3000" } });
+
+    expect(res.status).toBe(200);
+    expect(store.users.get("user-1")!.sessionEpoch).toBe(1);
+    expect((await app().request("/api/teams", withCookie(pair))).status).toBe(401);
+  });
+
+  it("the CORS middleware answers a preflight for an allowed origin and not for a foreign one", async () => {
+    const preflight = (origin: string) =>
+      app().request("/api/auth/logout", {
+        method: "OPTIONS",
+        headers: { Origin: origin, "Access-Control-Request-Method": "POST" },
+      });
+
+    const allowed = await preflight("http://localhost:3000");
+    expect(allowed.headers.get("access-control-allow-origin")).toBe("http://localhost:3000");
+    expect(allowed.headers.get("access-control-allow-credentials")).toBe("true");
+
+    const foreign = await preflight("https://evil.example");
+    expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+

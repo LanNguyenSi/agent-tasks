@@ -30,6 +30,7 @@ import { getTokenHealth } from "../services/github-health.js";
 import { decryptGithubToken } from "../services/github-token-crypto.js";
 import { logger } from "../lib/logger.js";
 import { safeAuthRedirect } from "../lib/auth-redirect.js";
+import { isAllowedOrigin } from "../lib/request-origin.js";
 import { logAuditEvent } from "../services/audit.js";
 import { prisma } from "../lib/prisma.js";
 
@@ -530,11 +531,21 @@ authRouter.put("/delegation", zValidate("json", delegationSchema), async (c) => 
 // next request on. A missing, malformed, stale-epoch or agent-token
 // credential bumps nothing, so a captured old token cannot end a newer session.
 //
+// A request that carries an Origin header (present, including `null` and the
+// empty string) whose value is not in `CORS_ORIGINS` only clears the cookie:
+// it neither resolves the session nor bumps, so a forged same-site form POST
+// from a sibling origin cannot end every session of the victim. A request with
+// no Origin header behaves as above: browsers send Origin on every POST, while
+// non-browser callers (project-pilot's server, the CLI) send none. Referer is
+// not consulted.
+//
 // The bump is a compare-and-increment on the epoch the token carried: two
 // logouts with the same token move the epoch once, and the second one finds the
 // row already past its claim.
 authRouter.post("/logout", async (c) => {
-  const session = await resolveRequestSession(c);
+  const origin = c.req.header("Origin");
+  const foreignOrigin = origin !== undefined && !isAllowedOrigin(origin, config.CORS_ORIGINS);
+  const session = foreignOrigin ? null : await resolveRequestSession(c);
   if (session) {
     await prisma.user.updateMany({
       where: { id: session.userId, sessionEpoch: session.epoch },
