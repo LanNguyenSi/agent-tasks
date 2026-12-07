@@ -50,7 +50,7 @@ async function snapshot() {
 }
 beforeAll(async () => {
   store = await completionStore(); harness.db = store.db;
-  human = await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234");
+  human = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
   await store.db.agentToken.update({ where: { id: ids.agent }, data: { tokenHash: createHash("sha256").update(token).digest("hex"), scopes: ["tasks:create", "tasks:update", "tasks:transition", "tasks:claim", "github:pr_create", "github:pr_merge"] } });
 }, 60000);
 afterAll(async () => { await store?.close(); });

@@ -12,26 +12,37 @@ const USER_ID = "user-abc-123";
 
 describe("createSessionToken + verifySessionToken", () => {
   it("creates a token that can be verified", async () => {
-    const token = await createSessionToken(USER_ID, SECRET);
+    const token = await createSessionToken(USER_ID, 0, SECRET);
     const session = await verifySessionToken(token, SECRET);
     expect(session).not.toBeNull();
     expect(session!.userId).toBe(USER_ID);
+    expect(session!.epoch).toBe(0);
+  });
+
+  it("carries the epoch it was minted with", async () => {
+    const token = await createSessionToken(USER_ID, 3, SECRET);
+    const session = await verifySessionToken(token, SECRET);
+    expect(session!.epoch).toBe(3);
+    expect(JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8"))).toMatchObject({
+      userId: USER_ID,
+      epoch: 3,
+    });
   });
 
   it("token has 3 parts (header.payload.signature)", async () => {
-    const token = await createSessionToken(USER_ID, SECRET);
+    const token = await createSessionToken(USER_ID, 0, SECRET);
     expect(token.split(".")).toHaveLength(3);
   });
 
   it("returns null for tampered token", async () => {
-    const token = await createSessionToken(USER_ID, SECRET);
+    const token = await createSessionToken(USER_ID, 0, SECRET);
     const parts = token.split(".");
     const tampered = `${parts[0]}.${parts[1]}.invalid-signature`;
     expect(await verifySessionToken(tampered, SECRET)).toBeNull();
   });
 
   it("returns null for token with wrong secret", async () => {
-    const token = await createSessionToken(USER_ID, SECRET);
+    const token = await createSessionToken(USER_ID, 0, SECRET);
     expect(await verifySessionToken(token, "different-secret-32chars-long!!")).toBeNull();
   });
 

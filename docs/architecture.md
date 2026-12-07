@@ -71,7 +71,7 @@ flowchart TD
 ## Security Model
 
 - Humans sign in with email and password, GitHub OAuth (`/api/auth/github`) or team-scoped OIDC SSO (`backend/src/routes/sso.ts`), and can link GitHub to an existing account (`/api/auth/github/connect`). The browser sends the `session` cookie.
-- `Authorization: Bearer` accepts an agent token (scoped, team-bound) or a human session JWT.
+- `Authorization: Bearer` accepts an agent token (scoped, team-bound) or a human session JWT. A session token (cookie or Bearer) carries the user's session epoch and is refused once the epoch has moved on: `POST /api/auth/logout` with a live session raises it, which ends every session of that user at once.
 - SSO admin endpoints (`/api/teams/:teamId/sso`, `/api/sso/whoami`) accept only an agent token with the `sso:admin` scope for the same team; a session cookie alone cannot configure SSO.
 - Team and project access and agent scopes are checked server-side; claims, transitions, merges and admin overrides write audit rows.
 - Rate limits apply per client address to register, login, GitHub and SSO auth routes, `/api/mcp` and the suggest-rewrite endpoint. Set `TRUSTED_PROXY_HOPS` to the number of reverse proxies in front of the backend, and to `0` when there is none: the limiter reads the client address from `X-Forwarded-For` that many entries from the right. `.env.example` ships `0` for the proxy-free dev stack, and `docker-compose.prod.yml` defaults `TRUSTED_PROXY_HOPS` to `1` for the deployment behind one Traefik hop.

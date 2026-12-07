@@ -161,7 +161,7 @@ it("installation check rejects disabled hold and overlay guards", async () => {
 
 it("migration-only app composition selects guarded remote and pending webhook paths", async () => {
   const task = await store.db.task.create({ data: { projectId: f.projectId, title: "Historical", status: "review", prNumber: 42, prUrl: "https://github.com/acme/repo/pull/42" } });
-  const token = await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234");
+  const token = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
   vi.stubEnv("GITHUB_WEBHOOK_SECRET", "migration-test-secret");
   const remote = vi.fn().mockRejectedValue(new Error("unexpected remote effect")); vi.stubGlobal("fetch", remote);
   const app = createApp("", undefined, undefined, migration());

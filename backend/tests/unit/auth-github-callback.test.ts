@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   createSessionToken: vi.fn(),
   verifySessionToken: vi.fn(),
   extractSessionCookie: vi.fn(),
+  findUser: vi.fn(),
 }));
 
 vi.mock("../../src/config/index.js", () => ({
@@ -24,7 +25,7 @@ vi.mock("../../src/config/index.js", () => ({
   allowedGitHubLogins: [],
 }));
 
-vi.mock("../../src/lib/prisma.js", () => ({ prisma: {} }));
+vi.mock("../../src/lib/prisma.js", () => ({ prisma: { user: { findUnique: mocks.findUser } } }));
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
@@ -70,10 +71,11 @@ describe("GET /github/callback redirect targets", () => {
     vi.clearAllMocks();
     mocks.exchangeCodeForToken.mockResolvedValue({ access_token: "gh-token" });
     mocks.fetchGitHubUser.mockResolvedValue({ id: 1, login: "octocat" });
-    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1" });
+    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1", sessionEpoch: 0 });
     mocks.createSessionToken.mockResolvedValue("session-token");
     mocks.extractSessionCookie.mockReturnValue("session-token");
-    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1" });
+    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1", epoch: 0 });
+    mocks.findUser.mockResolvedValue({ sessionEpoch: 0 });
     mocks.connectGitHubToExistingUser.mockResolvedValue(undefined);
   });
 
@@ -83,6 +85,41 @@ describe("GET /github/callback redirect targets", () => {
     });
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
+  });
+
+  it("login mints the session with the user's current epoch (epoch 0 for a new user)", async () => {
+    await authRouter.request("/github/callback?code=C&state=STATE123", {
+      headers: { Cookie: LOGIN_COOKIES },
+    });
+    expect(mocks.createSessionToken).toHaveBeenCalledTimes(1);
+    expect(mocks.createSessionToken).toHaveBeenCalledWith("user-1", 0, "test-session-secret-must-be-32chars!!");
+  });
+
+  it("login mints the session with a non-zero epoch the user already is at", async () => {
+    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1", sessionEpoch: 3 });
+    await authRouter.request("/github/callback?code=C&state=STATE123", {
+      headers: { Cookie: LOGIN_COOKIES },
+    });
+    expect(mocks.createSessionToken).toHaveBeenCalledWith("user-1", 3, "test-session-secret-must-be-32chars!!");
+  });
+
+  it("connect intent with a session on a stale epoch → reason=session_mismatch, nothing connected", async () => {
+    mocks.findUser.mockResolvedValue({ sessionEpoch: 1 });
+    const res = await authRouter.request("/github/callback?code=C&state=STATE123", {
+      headers: { Cookie: CONNECT_COOKIES },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("http://localhost:3000/auth/error?reason=session_mismatch");
+    expect(mocks.connectGitHubToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it("connect intent whose session user row is gone → reason=session_mismatch, nothing connected", async () => {
+    mocks.findUser.mockResolvedValue(null);
+    const res = await authRouter.request("/github/callback?code=C&state=STATE123", {
+      headers: { Cookie: CONNECT_COOKIES },
+    });
+    expect(res.headers.get("Location")).toBe("http://localhost:3000/auth/error?reason=session_mismatch");
+    expect(mocks.connectGitHubToExistingUser).not.toHaveBeenCalled();
   });
 
   it("connect success still redirects to /settings?github_connected=1", async () => {
@@ -113,10 +150,11 @@ describe("GitHub login carries the redirect target", () => {
     vi.mocked(buildAuthorizationUrl).mockReturnValue("https://github.com/login/oauth/authorize?x=1");
     mocks.exchangeCodeForToken.mockResolvedValue({ access_token: "gh-token" });
     mocks.fetchGitHubUser.mockResolvedValue({ id: 1, login: "octocat" });
-    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1" });
+    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1", sessionEpoch: 0 });
     mocks.createSessionToken.mockResolvedValue("session-token");
     mocks.extractSessionCookie.mockReturnValue("session-token");
-    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1" });
+    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1", epoch: 0 });
+    mocks.findUser.mockResolvedValue({ sessionEpoch: 0 });
     mocks.connectGitHubToExistingUser.mockResolvedValue(undefined);
   });
 
@@ -239,10 +277,11 @@ describe("GET /github/callback failure redirects", () => {
     vi.clearAllMocks();
     mocks.exchangeCodeForToken.mockResolvedValue({ access_token: "gh-token" });
     mocks.fetchGitHubUser.mockResolvedValue({ id: 1, login: "octocat" });
-    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1" });
+    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1", sessionEpoch: 0 });
     mocks.createSessionToken.mockResolvedValue("session-token");
     mocks.extractSessionCookie.mockReturnValue("session-token");
-    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1" });
+    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1", epoch: 0 });
+    mocks.findUser.mockResolvedValue({ sessionEpoch: 0 });
     mocks.connectGitHubToExistingUser.mockResolvedValue(undefined);
   });
 
@@ -334,7 +373,7 @@ describe("GET /github/callback failure redirects", () => {
   });
 
   it("connect intent with a session of another user → reason=session_mismatch, nothing connected", async () => {
-    mocks.verifySessionToken.mockResolvedValue({ userId: "someone-else" });
+    mocks.verifySessionToken.mockResolvedValue({ userId: "someone-else", epoch: 0 });
     const res = await authRouter.request("/github/callback?code=C&state=STATE123", {
       headers: { Cookie: CONNECT_COOKIES },
     });
@@ -410,10 +449,11 @@ describe("GET /github/callback with a malformed cookie escape", () => {
     vi.clearAllMocks();
     mocks.exchangeCodeForToken.mockResolvedValue({ access_token: "gh-token" });
     mocks.fetchGitHubUser.mockResolvedValue({ id: 1, login: "octocat" });
-    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1" });
+    mocks.upsertUserFromGitHub.mockResolvedValue({ id: "user-1", sessionEpoch: 0 });
     mocks.createSessionToken.mockResolvedValue("session-token");
     mocks.extractSessionCookie.mockReturnValue("session-token");
-    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1" });
+    mocks.verifySessionToken.mockResolvedValue({ userId: "user-1", epoch: 0 });
+    mocks.findUser.mockResolvedValue({ sessionEpoch: 0 });
     mocks.connectGitHubToExistingUser.mockResolvedValue(undefined);
   });
 

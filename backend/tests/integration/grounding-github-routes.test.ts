@@ -143,7 +143,7 @@ it("a github create or merge 403 names every absent scope and passes when none i
   expect(f.merge).not.toHaveBeenCalled();
 });
 it("a non-agent caller of the grounding github routes gets the legacy Agent token required refusal", async () => {
-  const humanToken = await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234");
+  const humanToken = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
   const a = app();
   const create = await a.fetch(request(createRequest(f.taskId, "acme", repo), "/api/github/pull-requests", null, humanToken));
   expect({ status: create.status, body: await create.json() }).toEqual({ status: 403, body: { error: "forbidden", message: "Agent token required" } });

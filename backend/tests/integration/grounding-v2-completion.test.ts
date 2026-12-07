@@ -350,7 +350,7 @@ async function contextWriter(writer: ContextWriter) {
     await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", claimedByAgentId: null, claimedByUserId: ids.user, reviewClaimedByAgentId: writer === "review/release" ? ids.agent : null } });
   }
   const authorization = ["admin-release", "admin-reassign", "reopen"].includes(writer)
-    ? await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234") : token;
+    ? await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234") : token;
   return () => writer === "reopen"
     ? new Request(`http://localhost/api/tasks/${f.taskId}`, { method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${authorization}` }, body: JSON.stringify({ status: "open" }) })
     : request(adminBody(writer), writer, null, authorization);
@@ -384,7 +384,7 @@ it.each(contextWriters)("N-16 actual %s writer supersedes generation without req
 it.each(["release", "review/release", "admin-release", "admin-reassign"] as const)("N-16 actual %s writer cannot alter a reserved generation", async writer => {
   const v = await setup("mode_b_review"); await f.evidence(v.intent);
   await f.service.reserveMerge(f.taskId, actor, "reserved", { action: "approve", method: "squash" });
-  const authorization = writer === "review/release" ? token : await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234");
+  const authorization = writer === "review/release" ? token : await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
   const before = await snapshot(); const response = await app().fetch(request(writer === "admin-release" ? { releaseWorkClaim: true, releaseReviewClaim: true } : { claim: "work", target: { type: "agent", id: ids.agent } }, writer, null, authorization));
   // The task sits in review, where the self-service release is refused before any write.
   expect(response.status).toBe(409);
@@ -425,7 +425,7 @@ it("N-16 actual admin-reassign refusal (target agent already holds another claim
   const busy = await secondAgent();
   await store.db.task.create({ data: { id: randomUUID(), projectId: f.projectId, title: "Busy elsewhere", description: "d", status: "in_progress", claimedByAgentId: busy, createdByUserId: ids.user } });
   const before = await snapshot();
-  const response = await app().fetch(request({ claim: "work", target: { type: "agent", id: busy } }, "admin-reassign", null, await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234")));
+  const response = await app().fetch(request({ claim: "work", target: { type: "agent", id: busy } }, "admin-reassign", null, await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234")));
   expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ error: "already_claimed", activeClaim: { role: "author" } });
   expect(await snapshot()).toEqual(before);
   expect(await store.db.auditLog.count({ where: { projectId: f.projectId, action: "project.grounding.context_mutated" } })).toBe(0);
@@ -446,7 +446,7 @@ it("N-16 actual admin-reassign refusal (lost holder-pinned write) retains its ac
     return (async () => { const row = await result; await store.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: null, claimedByUserId: ids.user } }); return row; })();
   }) as never);
   let response: Response;
-  try { response = await app().fetch(request({ claim: "work", target: { type: "human", id: ids.user } }, "admin-reassign", null, await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234"))); } finally { spy.mockRestore(); }
+  try { response = await app().fetch(request({ claim: "work", target: { type: "human", id: ids.user } }, "admin-reassign", null, await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234"))); } finally { spy.mockRestore(); }
   expect(moved).toBe(true);
   expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ error: "conflict" });
   const after = await snapshot();
@@ -468,7 +468,7 @@ async function realDispositionWriters() {
 }
 const disposition = async () => (await store.db.confidenceTelemetry.findUnique({ where: { taskId: f.taskId } }))?.finalDisposition ?? null;
 const seedTelemetry = (finalDisposition: string | null) => store.db.confidenceTelemetry.create({ data: { taskId: f.taskId, projectId: f.projectId, finalDisposition } });
-const adminPatch = async (body: unknown) => new Request(`http://localhost/api/tasks/${f.taskId}`, { method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await createSessionToken(ids.user, "test-secret-which-is-long-enough-1234")}` }, body: JSON.stringify(body) });
+const adminPatch = async (body: unknown) => new Request(`http://localhost/api/tasks/${f.taskId}`, { method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234")}` }, body: JSON.stringify(body) });
 
 it("grounded creator-abandon records the abandoned disposition after the status commit", async () => {
   const seen = await realDispositionWriters(); await seedTelemetry(null);

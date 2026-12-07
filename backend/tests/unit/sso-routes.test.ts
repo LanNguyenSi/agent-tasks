@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   agentTokenFindUnique: vi.fn(),
   agentTokenUpdate: vi.fn(),
   teamFindUnique: vi.fn(),
+  userFindUnique: vi.fn(),
   // oidc service
   discover: vi.fn(),
   exchangeCode: vi.fn(),
@@ -48,6 +49,9 @@ vi.mock("../../src/lib/prisma.js", () => ({
     },
     team: {
       findUnique: mocks.teamFindUnique,
+    },
+    user: {
+      findUnique: mocks.userFindUnique,
     },
   },
 }));
@@ -95,6 +99,7 @@ vi.mock("../../src/lib/logger.js", () => ({
 // ── Import routers AFTER mocks (vi.mock is hoisted, but make it explicit) ─────
 
 import { config } from "../../src/config/index.js";
+import { logger } from "../../src/lib/logger.js";
 import { hashToken } from "../../src/middleware/auth.js";
 import { ssoLoginRouter, ssoAdminRouter } from "../../src/routes/sso.js";
 
@@ -160,6 +165,10 @@ beforeEach(() => {
   // Default: no prior SSO connection.
   mocks.getSsoConnectionByTeamId.mockResolvedValue(null);
   mocks.publicSsoConnection.mockReturnValue({ id: "sso-1", displayName: "Acme SSO" });
+
+  // Default: the logging-in user is at epoch 0 (the callback reads it, since
+  // the login service returns a narrowed row).
+  mocks.userFindUnique.mockResolvedValue({ sessionEpoch: 0 });
 
   // Default session helpers.
   mocks.createSessionToken.mockResolvedValue("session-tok-abc");
@@ -531,10 +540,16 @@ describe("GET /sso/:teamSlug/callback", () => {
       { sub: "oidc-user-123", email: "user@acme.com", iss: "https://idp.example.com" },
     ]);
 
-    // createSessionToken was called with the DB user id and the session secret.
+    // createSessionToken was called with the DB user id, the user's current
+    // epoch (read for that id) and the session secret.
+    expect(mocks.userFindUnique).toHaveBeenCalledWith({
+      where: { id: "db-user-id-1" },
+      select: { sessionEpoch: true },
+    });
     expect(mocks.createSessionToken).toHaveBeenCalledWith(
       "db-user-id-1",
-      expect.any(String),
+      0,
+      "test-session-secret-must-be-32chars!!",
     );
 
     const cookies = res.headers.getSetCookie();
@@ -551,6 +566,55 @@ describe("GET /sso/:teamSlug/callback", () => {
       );
       expect(cleared, `${name} should be cleared with Max-Age=0`).toBeDefined();
     }
+  });
+
+  it("mints the session with the epoch a user at epoch 3 is on", async () => {
+    mocks.getSsoConnectionByTeamSlug.mockResolvedValue({ connection: ENABLED_CONNECTION });
+    mocks.discover.mockResolvedValue(MOCK_DISCOVERY);
+    mocks.decryptClientSecret.mockResolvedValue("client-secret-plain");
+    mocks.exchangeCode.mockResolvedValue({ id_token: "id-token-value" });
+    mocks.verifyIdToken.mockResolvedValue({ sub: "oidc-user-123", email: "user@acme.com" });
+    mocks.upsertUserFromOidc.mockResolvedValue({ id: "db-user-id-1" });
+    mocks.userFindUnique.mockResolvedValue({ sessionEpoch: 3 });
+
+    const res = await ssoLoginRouter.request(
+      "/sso/acme/callback?code=AUTH_CODE&state=STATE123",
+      { headers: { Cookie: GOOD_COOKIES } },
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
+    expect(mocks.createSessionToken).toHaveBeenCalledWith(
+      "db-user-id-1",
+      3,
+      "test-session-secret-must-be-32chars!!",
+    );
+  });
+
+  it("a user deleted between the upsert and the epoch read gets no session (sso_failed)", async () => {
+    mocks.getSsoConnectionByTeamSlug.mockResolvedValue({ connection: ENABLED_CONNECTION });
+    mocks.discover.mockResolvedValue(MOCK_DISCOVERY);
+    mocks.decryptClientSecret.mockResolvedValue("client-secret-plain");
+    mocks.exchangeCode.mockResolvedValue({ id_token: "id-token-value" });
+    mocks.verifyIdToken.mockResolvedValue({ sub: "oidc-user-123", email: "user@acme.com" });
+    mocks.upsertUserFromOidc.mockResolvedValue({ id: "db-user-id-1" });
+    mocks.userFindUnique.mockResolvedValue(null);
+
+    const res = await ssoLoginRouter.request(
+      "/sso/acme/callback?code=AUTH_CODE&state=STATE123",
+      { headers: { Cookie: GOOD_COOKIES } },
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("http://localhost:3000/auth/error?reason=sso_failed");
+    expect(mocks.createSessionToken).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie().some((c) => c.startsWith("session="))).toBe(false);
+    // The refusal is its own outcome, not the generic callback failure.
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ component: "sso", phase: "session_epoch", userId: "db-user-id-1" }),
+      expect.any(String),
+    );
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it("upsertUserFromOidc returns null → reason=not_provisioned", async () => {

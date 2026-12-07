@@ -11,11 +11,12 @@ import {
 } from "../services/github-oauth.js";
 import {
   createSessionToken,
-  verifySessionToken,
   extractSessionCookie,
   buildSessionCookie,
   buildClearSessionCookie,
 } from "../services/session.js";
+import { resolveSession } from "../services/session-resolve.js";
+import { resolveRequestSession } from "../middleware/auth.js";
 import {
   upsertUserFromGitHub,
   getUserById,
@@ -204,7 +205,7 @@ authRouter.post("/register", zValidate("json", registerSchema), async (c) => {
     name: body.name,
   });
 
-  const sessionToken = await createSessionToken(user.id, config.SESSION_SECRET);
+  const sessionToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);
   const isSecure = config.NODE_ENV === "production";
   c.header("Set-Cookie", buildSessionCookie(sessionToken, isSecure));
 
@@ -227,7 +228,7 @@ authRouter.post("/login", zValidate("json", loginSchema), async (c) => {
     return c.json({ error: "unauthorized", message: "Invalid email or password" }, 401);
   }
 
-  const sessionToken = await createSessionToken(user.id, config.SESSION_SECRET);
+  const sessionToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);
   const isSecure = config.NODE_ENV === "production";
   c.header("Set-Cookie", buildSessionCookie(sessionToken, isSecure));
 
@@ -302,7 +303,7 @@ authRouter.get("/github/callback", async (c) => {
     if (intent === "connect") {
       const sessionToken = extractSessionCookie(cookieHeader);
       const session = sessionToken
-        ? await verifySessionToken(sessionToken, config.SESSION_SECRET)
+        ? await resolveSession(sessionToken, config.SESSION_SECRET)
         : null;
 
       if (!session || !connectUserId || session.userId !== connectUserId) {
@@ -316,7 +317,7 @@ authRouter.get("/github/callback", async (c) => {
 
     const user = await upsertUserFromGitHub(githubUser, tokenResponse.access_token);
 
-    const sessionToken = await createSessionToken(user.id, config.SESSION_SECRET);
+    const sessionToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);
     const isSecure = config.NODE_ENV === "production";
 
     c.header("Set-Cookie", buildSessionCookie(sessionToken, isSecure), { append: true });
@@ -415,7 +416,7 @@ authRouter.post(
     });
 
     const user = await upsertUserFromGitHub(githubUser, body.githubAccessToken);
-    const apiToken = await createSessionToken(user.id, config.SESSION_SECRET);
+    const apiToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);
 
     void logAuditEvent({
       action: existed ? "user.login" : "user.registered",
@@ -445,7 +446,7 @@ authRouter.get("/me", async (c) => {
     return c.json({ user: null });
   }
 
-  const session = await verifySessionToken(sessionToken, config.SESSION_SECRET);
+  const session = await resolveSession(sessionToken, config.SESSION_SECRET);
   if (!session) {
     return c.json({ user: null });
   }
@@ -522,7 +523,25 @@ authRouter.put("/delegation", zValidate("json", delegationSchema), async (c) => 
 
 // ── Logout ────────────────────────────────────────────────────────────────────
 
-authRouter.post("/logout", (c) => {
+// Mounted without `authMiddleware` (app.ts): it always answers 200 and clears
+// the cookie, whether or not the request carried a usable session. Only a
+// session that resolves on the user's current epoch ends anything: the epoch
+// moves up by one, which refuses every session token of that user from the
+// next request on. A missing, malformed, stale-epoch or agent-token
+// credential bumps nothing, so a captured old token cannot end a newer session.
+//
+// The bump is a compare-and-increment on the epoch the token carried: two
+// logouts with the same token move the epoch once, and the second one finds the
+// row already past its claim.
+authRouter.post("/logout", async (c) => {
+  const session = await resolveRequestSession(c);
+  if (session) {
+    await prisma.user.updateMany({
+      where: { id: session.userId, sessionEpoch: session.epoch },
+      data: { sessionEpoch: { increment: 1 } },
+    });
+  }
+
   c.header("Set-Cookie", buildClearSessionCookie());
   return c.json({ message: "Logged out" });
 });

@@ -36,7 +36,7 @@ beforeAll(async () => {
   await store.db.team.create({ data: { id: foreign.team, name: "Foreign", slug: `foreign-${foreign.team}` } });
   await store.db.teamMember.create({ data: { teamId: foreign.team, userId: foreign.user, role: "ADMIN" } });
   await store.db.agentToken.create({ data: { id: foreign.agent, teamId: foreign.team, createdById: foreign.user, name: "Foreign", tokenHash: createHash("sha256").update(foreign.token).digest("hex"), scopes } });
-  foreignHuman = await createSessionToken(foreign.user, "test-secret-which-is-long-enough-1234");
+  foreignHuman = await createSessionToken(foreign.user, 0, "test-secret-which-is-long-enough-1234");
   f = await completionFixture(store, "EXTERNAL_V1", deps => new GroundingGithubMergeService(deps));
 }, 60000);
 afterAll(async () => { await logged?.$disconnect(); if (store) await store.close(); });

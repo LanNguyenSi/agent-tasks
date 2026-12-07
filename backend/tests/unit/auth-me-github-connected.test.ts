@@ -39,7 +39,7 @@ vi.mock("../../src/services/github-oauth.js", () => ({
 
 vi.mock("../../src/services/session.js", () => ({
   createSessionToken: vi.fn().mockResolvedValue("session-token"),
-  verifySessionToken: vi.fn().mockResolvedValue({ userId: "user-1" }),
+  verifySessionToken: vi.fn().mockResolvedValue({ userId: "user-1", epoch: 0 }),
   extractSessionCookie: vi.fn().mockReturnValue("session-token"),
   buildSessionCookie: vi.fn().mockReturnValue("session=token"),
   buildClearSessionCookie: vi.fn().mockReturnValue("session=; Max-Age=0"),
@@ -104,6 +104,8 @@ async function me(user: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The shared session check reads the user's epoch; the token above is epoch 0.
+  vi.mocked(prisma.user.findUnique).mockResolvedValue({ sessionEpoch: 0 } as never);
 });
 
 describe("GET /auth/me githubConnected", () => {
@@ -153,5 +155,38 @@ describe("GET /auth/me githubConnected", () => {
   it("reading a legacy plaintext row writes nothing either (pure response builder)", async () => {
     await me(row({ githubAccessToken: TOKEN }));
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// The /me handler checks the session itself (it is also reachable without the
+// middleware in front of it): the shared check refuses a token on an older
+// epoch and one whose user row is gone, both with { user: null }.
+describe("GET /auth/me session check", () => {
+  async function meBody() {
+    const res = await authRouter.request("/me", { headers: { Cookie: "session=session-token" } });
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+
+  it("answers { user: null } for a token on an older epoch, without reading the user", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ sessionEpoch: 1 } as never);
+    vi.mocked(getUserById).mockResolvedValue(row({}) as never);
+
+    expect(await meBody()).toEqual({ user: null });
+    expect(getUserById).not.toHaveBeenCalled();
+  });
+
+  it("answers { user: null } for a token whose user row is gone", async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+
+    expect(await meBody()).toEqual({ user: null });
+    expect(getUserById).not.toHaveBeenCalled();
+  });
+
+  it("answers the user for a token on the current epoch", async () => {
+    vi.mocked(getUserById).mockResolvedValue(row({}) as never);
+
+    const body = (await meBody()) as { user: { id: string } };
+    expect(body.user.id).toBe("user-1");
   });
 });

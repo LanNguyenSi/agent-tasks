@@ -2,11 +2,18 @@
  * Session management
  *
  * Simple JWT-based sessions.
- * Stores userId in a signed JWT cookie.
+ * Stores userId and the user's session epoch in a signed JWT cookie.
+ *
+ * `verifySessionToken` only proves the signature, the expiry and the shape of
+ * the claims. Whether the token is still live (the epoch matches the user's
+ * current one) is decided against the database by `resolveSession` in
+ * session-resolve.ts, which every verify site calls.
  */
 
 export interface SessionPayload {
   userId: string;
+  /** The user's `sessionEpoch` at mint time; a later logout moves the user past it. */
+  epoch: number;
   iat: number;
   exp: number;
 }
@@ -16,11 +23,13 @@ const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 7; // 7 days
 /** Encode a session payload as a simple base64url signed token (HMAC-SHA256) */
 export async function createSessionToken(
   userId: string,
+  epoch: number,
   secret: string,
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const payload: SessionPayload = {
     userId,
+    epoch,
     iat: now,
     exp: now + SESSION_DURATION_SECONDS,
   };
@@ -32,7 +41,11 @@ export async function createSessionToken(
   return `${header}.${body}.${signature}`;
 }
 
-/** Verify and decode a session token */
+/**
+ * Verify and decode a session token: signature, expiry and claim shape. A
+ * token without an `epoch` claim, or with one that is not a non-negative safe
+ * integer, is refused (tokens minted before the claim existed end here).
+ */
 export async function verifySessionToken(
   token: string,
   secret: string,
@@ -47,7 +60,9 @@ export async function verifySessionToken(
 
   try {
     const payload = JSON.parse(Buffer.from(base64urlToBase64(body), "base64").toString("utf8")) as SessionPayload;
-    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    if (typeof payload.userId !== "string" || payload.userId === "") return null;
+    if (!Number.isSafeInteger(payload.epoch) || payload.epoch < 0) return null;
+    if (typeof payload.exp !== "number" || payload.exp < Math.floor(Date.now() / 1000)) return null;
     return payload;
   } catch {
     return null;

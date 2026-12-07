@@ -114,6 +114,7 @@ describe("POST /auth/register-from-project-pilot", () => {
       login: "newbie",
       email: "new@example.com",
       githubId: "99",
+      sessionEpoch: 0,
     });
 
     const res = await callEndpoint({
@@ -137,6 +138,8 @@ describe("POST /auth/register-from-project-pilot", () => {
       "test-session-secret-must-be-32chars!!",
     );
     expect(decoded?.userId).toBe("user-new");
+    // A new user starts at epoch 0 and the token carries it.
+    expect(decoded?.epoch).toBe(0);
 
     // Audit trail must reflect provisioning (not a generic login).
     // Fire-and-forget — wait a microtask so the void promise can settle.
@@ -173,6 +176,7 @@ describe("POST /auth/register-from-project-pilot", () => {
       id: "user-existing",
       login: "returning",
       githubId: "7",
+      sessionEpoch: 3,
     });
 
     const res1 = await callEndpoint({ githubAccessToken: "t1" });
@@ -180,9 +184,13 @@ describe("POST /auth/register-from-project-pilot", () => {
 
     expect(res1.status).toBe(200);
     expect(res2.status).toBe(200);
-    const p1 = (await res1.json()) as { userId: string };
-    const p2 = (await res2.json()) as { userId: string };
+    const p1 = (await res1.json()) as { userId: string; apiToken: string };
+    const p2 = (await res2.json()) as { userId: string; apiToken: string };
     expect(p1.userId).toBe(p2.userId);
+    // A user already at epoch 3 gets tokens that carry 3, not 0.
+    const secret = "test-session-secret-must-be-32chars!!";
+    expect((await verifySessionToken(p1.apiToken, secret))?.epoch).toBe(3);
+    expect((await verifySessionToken(p2.apiToken, secret))?.epoch).toBe(3);
     // create() must NOT have been called — user already existed.
     expect(mockedUser.create).not.toHaveBeenCalled();
   });

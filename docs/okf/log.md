@@ -668,6 +668,10 @@ verified); re-checked against the current file and corrected. The other
 docs carry only prose claims about `tasks.ts`/`tools.ts` with no line
 citations and needed no content change, only a timestamp bump.
 
+## 2026-12-07
+
+- 2026-12-07T06:22:58Z, re-stamp of `architecture.md`, `auth.md`, `backend.md`, `claim-model.md`, `confidence-scorer.md`, `governance-merge.md`, `permissions-model.md`, `reconcile-done-but-open.md`, `signals-and-notification-delivery.md` and `workflow-gates.md` after the session epoch change (`backend/prisma/schema.prisma`: `User.sessionEpoch`; `backend/src/services/session-resolve.ts` checks the `epoch` claim against the row on every verify site; `backend/src/routes/auth.ts`: logout is reachable without a valid token and bumps the epoch only for a session on the current epoch; `backend/src/app.ts`: logout no longer behind `authMiddleware`). `auth.md`, `backend.md` and `architecture.md` carry the edited session claims; `permissions-model.md` re-verified (no session claim changed, SSO mint passes the epoch); the schema-only docs (`claim-model.md`, `confidence-scorer.md`, `signals-and-notification-delivery.md`, `workflow-gates.md`) make no claim about `User` columns; `governance-merge.md` and `reconcile-done-but-open.md` cite `app.ts` for webhook mounts only, unchanged. `backend.md` was also stale through `backend/src/routes/projects.ts` (the 409 claim from the previous re-stamp still holds).
+
 ## 2026-12-06
 
 - 2026-12-06T09:27:58Z, re-stamp of `backend.md`, `confidence-scorer.md`, `permissions-model.md` and `signals-and-notification-delivery.md` after #834 (`backend/src/services/notification-webhook.ts`: a context over the safety bound on its own keeps the capped recipient list; `backend/src/routes/projects.ts`: PATCH with `githubRepo` answers 409 when the stored link changed inside the transaction). `backend.md` gained the 409 claim; `signals-and-notification-delivery.md` re-verified (dropped tail marked by `recipientsTruncated`, 500 cap) with the `RETRY_DELAY_MS` citation re-pointed; `confidence-scorer.md` and `permissions-model.md` cite the edited files for unchanged handlers, no claim moved.
