@@ -376,9 +376,9 @@ export default function HomeDashboardPage() {
     })();
   }, [router]);
 
-  // Access decision once the user and the shell's team list are known.
-  // `error` (the list could not be loaded) keeps the page loading, as the
-  // page's own failed lookup did.
+  // Access decision once the user and the shell's team list are known. A team
+  // list that could not be loaded does not keep the page loading: the
+  // `teamsLoadFailed` banner below says so and offers a Retry.
   if (user && teamsStatus === "ready" && teams.length > 0 && loading) setLoading(false);
 
   useEffect(() => {

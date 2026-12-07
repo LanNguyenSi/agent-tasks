@@ -2,7 +2,9 @@
  * `checkRepoReadable` classifies GitHub's answer to `GET /repos/{owner}/{repo}`
  * for one token, and `checkActorRepoAccess` resolves the acting user's own
  * stored token first. Every status class is its own case; the token must only
- * ever reach the `Authorization` header.
+ * ever reach the `Authorization` header. A name `parseFullName` refuses is
+ * `invalid_name` without a request, and `checkActorRepoAccess` answers it
+ * before the user row is read.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -133,8 +135,8 @@ describe("checkRepoReadable", () => {
     ["an empty repo", "acme/"],
     ["an empty owner", "/widgets"],
     ["no slash", "acme"],
-  ])("answers unreadable without a request for %s", async (_label, name) => {
-    expect(await checkRepoReadable(name, TOKEN)).toBe("unreadable");
+  ])("answers invalid_name without a request for %s", async (_label, name) => {
+    expect(await checkRepoReadable(name, TOKEN)).toBe("invalid_name");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -171,6 +173,13 @@ describe("checkActorRepoAccess", () => {
   ])("answers not_connected without a request for %s", async (_label, row) => {
     prismaMocks.userFindUnique.mockResolvedValue(row);
     expect(await checkActorRepoAccess("user-1", "acme/widgets")).toBe("not_connected");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("answers invalid_name for a malformed name without a user read and without a request", async () => {
+    prismaMocks.userFindUnique.mockResolvedValue({ githubAccessToken: TOKEN });
+    expect(await checkActorRepoAccess("user-1", "acme/wid%gets")).toBe("invalid_name");
+    expect(prismaMocks.userFindUnique).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

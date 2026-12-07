@@ -6,6 +6,9 @@
  * `githubRepo` is absent, unchanged or changed, and whether the actor has a
  * connected token. A changed value with a token that can read it is the only
  * combination that writes; an absent or unchanged value never asks GitHub.
+ * A name the access service refuses (schema-valid, e.g. a percent sign or a
+ * trailing space) answers `400 github_repo_invalid` with no request and no
+ * user read; the agent, team, not-found and role checks still answer first.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Hono } from "hono";
@@ -148,6 +151,7 @@ const stored = (githubRepo: string | null) => ({
 
 const UNREADABLE = { error: "github_repo_unreadable", message: "Your GitHub account cannot read acme/widgets" };
 const NOT_CONNECTED = { error: "github_not_connected", message: "Connect your GitHub account in settings before linking a repository" };
+const INVALID_NAME = { error: "github_repo_invalid", message: "githubRepo must be owner/repo using letters, digits, '.', '-' or '_', and neither part may be . or .." };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -188,6 +192,19 @@ describe("POST /projects githubRepo access check", () => {
     const res = await post(createBody({ githubRepo: "acme/widgets" }));
     expect(res.status).toBe(422);
     expect(await res.json()).toEqual(UNREADABLE);
+    expect(mocks.projectCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a percent sign", "acme/wid%gets"],
+    ["a trailing space", "acme/widgets "],
+    ["a parent segment", "acme/.."],
+  ])("answers 400 and creates nothing without a request or user read when githubRepo has %s", async (_label, repo) => {
+    const res = await post(createBody({ githubRepo: repo }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(INVALID_NAME);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
     expect(mocks.projectCreate).not.toHaveBeenCalled();
   });
 
@@ -263,11 +280,35 @@ describe("POST /projects githubRepo access check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("refuses a team the actor does not belong to before the malformed name answers 400", async () => {
+    const res = await post(createBody({ githubRepo: "acme/wid%gets", teamId: TEAM_B }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ message: "Access denied to this team" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+  });
+
+  it("keeps refusing an agent before anything else when the name is malformed", async () => {
+    const res = await post(createBody({ githubRepo: "acme/wid%gets" }), AGENT);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ message: "Agents cannot create projects" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+    expect(mocks.teamMemberFindUnique).not.toHaveBeenCalled();
+  });
+
   it("checks the repository before the slug is checked", async () => {
     githubReadableBy({});
     mocks.projectFindUnique.mockResolvedValue({ id: "existing" });
     const res = await post(createBody({ githubRepo: "acme/widgets" }));
     expect(res.status).toBe(422);
+  });
+
+  it("answers the malformed name 400 before the slug is checked", async () => {
+    mocks.projectFindUnique.mockResolvedValue({ id: "existing" });
+    const res = await post(createBody({ githubRepo: "acme/wid%gets" }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(INVALID_NAME);
   });
 
   it("still answers 409 for a taken slug when the repository is readable", async () => {
@@ -364,6 +405,31 @@ describe("PATCH /projects/:id githubRepo access check", () => {
     expect(mocks.logAuditEvent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a percent sign", "acme/wid%gets"],
+    ["a trailing space", "acme/widgets "],
+    ["a parent segment", "acme/.."],
+  ])("answers 400 and writes nothing without a request or user read when the changed githubRepo has %s", async (_label, repo) => {
+    mocks.projectFindUnique.mockResolvedValue(stored("acme/old"));
+    const res = await patch({ githubRepo: repo, description: "also changed" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(INVALID_NAME);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.projectUpdate).not.toHaveBeenCalled();
+    expect(mocks.logAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("does not check a stored malformed value that stays unchanged", async () => {
+    mocks.projectFindUnique.mockResolvedValue(stored("acme/wid%gets"));
+    const res = await patch({ githubRepo: "acme/wid%gets" });
+    expect(res.status).toBe(200);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+    expect(mocks.projectUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it("answers 403 without a request when the actor has no token and githubRepo changes", async () => {
     mocks.userFindUnique.mockResolvedValue({ githubAccessToken: null });
     mocks.projectFindUnique.mockResolvedValue(stored("acme/old"));
@@ -407,6 +473,16 @@ describe("PATCH /projects/:id githubRepo access check", () => {
     expect(mocks.hasProjectRole).toHaveBeenCalledWith(USER_A, PROJECT_ID, "ADMIN");
   });
 
+  it("keeps the existing 403 for a non-admin ahead of the malformed name 400", async () => {
+    mocks.hasProjectRole.mockImplementation(async (_actor: unknown, _projectId: string, role: string) => role !== "ADMIN");
+    mocks.projectFindUnique.mockResolvedValue(stored("acme/old"));
+    const res = await patch({ githubRepo: "acme/wid%gets" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden", message: "Only team admins can update project settings" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+  });
+
   it("answers 404 for an unknown project and makes no request", async () => {
     mocks.projectFindUnique.mockResolvedValue(null);
     const res = await patch({ githubRepo: "acme/widgets" });
@@ -414,8 +490,23 @@ describe("PATCH /projects/:id githubRepo access check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("answers 404 for an unknown project ahead of the malformed name 400", async () => {
+    mocks.projectFindUnique.mockResolvedValue(null);
+    const res = await patch({ githubRepo: "acme/wid%gets" });
+    expect(res.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+  });
+
   it("keeps refusing an agent before anything else", async () => {
     const res = await patch({ githubRepo: "acme/widgets" }, AGENT);
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.projectFindUnique).not.toHaveBeenCalled();
+  });
+
+  it("keeps refusing an agent before anything else when the name is malformed", async () => {
+    const res = await patch({ githubRepo: "acme/wid%gets" }, AGENT);
     expect(res.status).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.projectFindUnique).not.toHaveBeenCalled();

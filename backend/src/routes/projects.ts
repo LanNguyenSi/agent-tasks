@@ -187,6 +187,8 @@ async function githubRepoRefusal(c: Context<{ Variables: AppVariables }>, userId
     case "not_connected":
     case "token_invalid":
       return c.json({ error: "github_not_connected", message: "Connect your GitHub account in settings before linking a repository" }, 403);
+    case "invalid_name":
+      return c.json({ error: "github_repo_invalid", message: "githubRepo must be owner/repo using letters, digits, '.', '-' or '_', and neither part may be . or .." }, 400);
     case "unreadable":
       return c.json({ error: "github_repo_unreadable", message: `Your GitHub account cannot read ${repo}` }, 422);
     case "unavailable":

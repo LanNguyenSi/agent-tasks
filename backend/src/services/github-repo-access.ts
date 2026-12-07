@@ -5,7 +5,8 @@
  * change can read that repository with their own stored OAuth token. There is
  * no fallback to a team delegate or any other token, no caching, and every
  * failure refuses the link: a missing token, a rejected token, an unreadable
- * repository and an unreachable GitHub each have their own answer.
+ * repository, an unreachable GitHub and a name that is not a valid
+ * `owner/repo` each have their own answer.
  *
  * The token goes only into the `Authorization` header of the request. It is
  * never part of a returned value, an error or a log line.
@@ -19,6 +20,8 @@ export type RepoReadability =
   | "readable"
   /** 404 or 403: the repository does not exist for this token or is not readable by it. */
   | "unreadable"
+  /** The name is not `owner/repo` made of the characters GitHub allows (or a part is `.` or `..`): refused before any user read or request. */
+  | "invalid_name"
   /** 401: GitHub rejected the token itself. */
   | "token_invalid"
   /** Timeout, network error, 5xx, 429, a rate-limited 403 or any other unexpected answer. */
@@ -46,7 +49,7 @@ function parseFullName(fullName: string): { owner: string; repo: string } | null
 /** Reads `GET /repos/{owner}/{repo}` with the given token and classifies the answer. */
 export async function checkRepoReadable(fullName: string, token: string): Promise<RepoReadability> {
   const parsed = parseFullName(fullName);
-  if (!parsed) return "unreadable";
+  if (!parsed) return "invalid_name";
   let res: Response;
   try {
     res = await fetch(`https://api.github.com/repos/${parsed.owner}/${parsed.repo}`, {
@@ -77,10 +80,12 @@ export async function checkRepoReadable(fullName: string, token: string): Promis
 
 /**
  * Resolves the acting user's own stored GitHub token and checks the repository
- * with it. A user without a token, or with one that cannot be decrypted, is
- * `not_connected` and no request is made.
+ * with it. A malformed name answers `invalid_name` before the user row is
+ * read; a user without a token, or with one that cannot be decrypted, is
+ * `not_connected`. Neither case makes a request.
  */
 export async function checkActorRepoAccess(userId: string, fullName: string): Promise<ActorRepoAccess> {
+  if (!parseFullName(fullName)) return "invalid_name";
   const user = await prisma.user.findUnique({ where: { id: userId } });
   const token = decryptGithubToken(user?.githubAccessToken);
   if (!token) return "not_connected";
