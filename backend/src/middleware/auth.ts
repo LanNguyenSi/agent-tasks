@@ -65,7 +65,7 @@ export async function authMiddleware(c: Context<{ Variables: AppVariables }>, ne
       return next();
     }
 
-    // Not an AgentToken — try as a session JWT (signature, expiry and the
+    // Not an AgentToken: try as a session JWT (signature, expiry and the
     // user's current session epoch; see services/session-resolve.ts).
     const session = await resolveSession(rawToken, config.SESSION_SECRET);
     if (session) {
