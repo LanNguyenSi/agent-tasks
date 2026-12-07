@@ -20,7 +20,7 @@ export type RepoReadability =
   | "readable"
   /** 404 or 403: the repository does not exist for this token or is not readable by it. */
   | "unreadable"
-  /** The name is not `owner/repo` made of the characters GitHub allows: refused before any user read or request. */
+  /** The name is not `owner/repo` made of the characters GitHub allows (or a part is `.` or `..`): refused before any user read or request. */
   | "invalid_name"
   /** 401: GitHub rejected the token itself. */
   | "token_invalid"

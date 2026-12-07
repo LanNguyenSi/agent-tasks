@@ -889,7 +889,7 @@ export const openApiSpec = {
             },
           },
           "400": {
-            description: "Validation error (for riskModifiers: unknown key, negative, non-integer or above 100 value, or a sum above 100), or error github_repo_invalid: a changed githubRepo is not owner/repo made of the characters GitHub allows (letters, digits, '.', '-' or '_'); answered before any GitHub request",
+            description: "Validation error (for riskModifiers: unknown key, negative, non-integer or above 100 value, or a sum above 100), or error github_repo_invalid: a changed githubRepo is not owner/repo made of the characters GitHub allows (letters, digits, '.', '-' or '_', and neither part . or ..); answered before any GitHub request",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },

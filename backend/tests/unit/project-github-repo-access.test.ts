@@ -151,7 +151,7 @@ const stored = (githubRepo: string | null) => ({
 
 const UNREADABLE = { error: "github_repo_unreadable", message: "Your GitHub account cannot read acme/widgets" };
 const NOT_CONNECTED = { error: "github_not_connected", message: "Connect your GitHub account in settings before linking a repository" };
-const INVALID_NAME = { error: "github_repo_invalid", message: "githubRepo must be owner/repo using letters, digits, '.', '-' or '_'" };
+const INVALID_NAME = { error: "github_repo_invalid", message: "githubRepo must be owner/repo using letters, digits, '.', '-' or '_', and neither part may be . or .." };
 
 beforeEach(() => {
   vi.clearAllMocks();
