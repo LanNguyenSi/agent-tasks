@@ -69,6 +69,11 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // Counts the failures that show the banner. It keys the AlertBanner: a
+  // screen reader announces an inserted role=alert node but not an existing
+  // one whose text stays the same, so a repeated identical failure after
+  // Retry needs a fresh node. A retry start does not change it.
+  const [failureCount, setFailureCount] = useState(0);
   // The picker's list. Empty until it loads or when it fails: the picker then
   // offers the current project alone (see `pickerProjects`).
   const [siblings, setSiblings] = useState<ProjectOption[]>([]);
@@ -107,6 +112,7 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
           router.replace(projectsHref());
         } else {
           setLoadError((err as Error).message || "Could not load the project");
+          setFailureCount((n) => n + 1);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -263,7 +269,7 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
     <PageShell header={hubBand}>
       {loadError ? (
         <>
-          <AlertBanner tone="danger" title="Could not load project">
+          <AlertBanner key={failureCount} tone="danger" title="Could not load project">
             {loadError}
           </AlertBanner>
           {/* While the retry is in flight the button is unavailable through

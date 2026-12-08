@@ -127,6 +127,30 @@ describe("hub Retry on a failed project load", () => {
     expect(mockGetProject).toHaveBeenCalledTimes(3);
   });
 
+  it("mounts a fresh alert node for a repeated identical failure and keeps Retry focused", async () => {
+    await renderFailingFirstLoad();
+    const firstAlert = screen.getByRole("alert");
+    const retry = screen.getByRole("button", { name: "Retry" });
+
+    const second = deferred();
+    mockGetProject.mockReturnValueOnce(second.promise);
+    await userEvent.click(retry);
+    // While retrying the banner node is the one from before the click.
+    expect(screen.getByRole("alert")).toBe(firstAlert);
+
+    await act(async () => {
+      second.reject(new ApiRequestError("internal", "Server exploded", 500));
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument());
+    // Same message, new node: a screen reader announces an inserted alert.
+    const secondAlert = screen.getByRole("alert");
+    expect(secondAlert).not.toBe(firstAlert);
+    expect(secondAlert).toHaveTextContent("Server exploded");
+    const retryAgain = screen.getByRole("button", { name: "Retry" });
+    expect(retryAgain).toBe(retry);
+    expect(retryAgain).toHaveFocus();
+  });
+
   it.each([
     [401, "unauthorized", "/auth?redirect=%2Fprojects%2Fp-1%2Fmembers"],
     [403, "forbidden", "/projects"],
