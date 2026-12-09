@@ -95,6 +95,28 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    // Single markdown entry point: every markdown string renders through
+    // components/Markdown.tsx, which adds remark-gfm and the rehype-sanitize
+    // schema. A direct react-markdown import skips both, so it is refused
+    // outside the wrapper itself (tests/unit/eslintMarkdownImportGuard.test.ts).
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/components/Markdown.tsx"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "react-markdown",
+              message:
+                "Render markdown through components/Markdown.tsx (GFM and sanitize)",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Tests: a tab title is written by a passive effect, so a bare
     // `expect(document.title)` read right after an await for other DOM races
     // that effect under load. It belongs in a waitFor callback, via
