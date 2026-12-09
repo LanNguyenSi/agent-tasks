@@ -460,8 +460,9 @@ export default function ProjectBoardPage() {
   const toolbar = (
     <div className="page-header db-toolbar">
       <div className="db-toolbar-main">
-        {/* Search with "/" shortcut */}
-        <div className="db-search">
+        {/* Search with "/" shortcut. The pill is a <label> so a tap anywhere
+            in it (icon, key hint, empty row space) focuses the input. */}
+        <label className="db-search">
           <Icon name="search" size={14} />
           <input
             ref={searchInputRef}
@@ -473,7 +474,7 @@ export default function ProjectBoardPage() {
             placeholder="Search tasks…"
           />
           <KeyHint>/</KeyHint>
-        </div>
+        </label>
 
         {/* Filter toggle */}
         <button

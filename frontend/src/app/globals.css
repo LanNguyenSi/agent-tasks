@@ -2209,6 +2209,8 @@ input[type="checkbox"] {
   background: none;
   border: none;
   padding: 0;
+  /* WCAG 2.5.8: the kicker text alone is about 14px tall. */
+  min-height: 24px;
   cursor: pointer;
   width: 100%;
   text-align: left;
@@ -3529,6 +3531,8 @@ html[data-theme="light"] {
   padding: 0;
   flex: 1;
   min-width: 0;
+  /* Fills the 28px pill so a tap on the row is a tap on the input. */
+  align-self: stretch;
   font-size: var(--text-sm);
   color: var(--text);
 }
@@ -7035,6 +7039,8 @@ a.proj-chip:hover {
   font-size: var(--text-base);
   transition: color var(--transition-fast), background var(--transition-fast);
   line-height: 1;
+  /* WCAG 2.5.8: the icon and gate count alone are about 21px tall. */
+  min-height: 24px;
 }
 
 .wf-arrow-btn:hover {
@@ -7076,6 +7082,8 @@ a.proj-chip:hover {
   font-size: var(--text-xs);
   transition: border-color var(--transition-fast), color var(--transition-fast);
   line-height: 1.5;
+  /* WCAG 2.5.8: the chip alone is 21-23px tall. */
+  min-height: 24px;
 }
 
 .wf-skip-arrow:hover {
