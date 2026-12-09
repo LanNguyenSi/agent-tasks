@@ -130,6 +130,14 @@ const VICTIM: UserRow = {
   avatarUrl: null,
 };
 
+/** What a verified, claimed email match on a user outside the team returns. */
+const NOT_A_MEMBER_REFUSAL = {
+  refused: "email_link_not_member",
+  userId: VICTIM.id,
+  teamId: TEAM,
+  connectionId: LOGIN.id,
+};
+
 function identityBoundTo(ssoConnectionId: string | null): IdentityRow {
   return { id: "identity-1", userId: VICTIM.id, ssoConnectionId };
 }
@@ -598,12 +606,23 @@ describe("upsertUserFromOidc: auto-provisioning off never adds a team member", (
     expectNothingWritten();
   });
 
-  it("refuses an outsider matched by verified, claimed email", async () => {
+  it("refuses an outsider matched by verified, claimed email, with the ids of the refusal", async () => {
     const result = await upsertUserFromOidc(LOGIN, CLAIMS);
 
     expect(mocks.userFindUnique).toHaveBeenCalledWith({ where: { email: "alice@example.com" } });
-    expect(result).toBeNull();
+    expect(result).toEqual(NOT_A_MEMBER_REFUSAL);
     expectNothingWritten();
+  });
+
+  it("signs in a member of the team found by verified, claimed email, no membership written", async () => {
+    db.members.add(`${TEAM}:${VICTIM.id}`);
+
+    const result = await upsertUserFromOidc(LOGIN, CLAIMS);
+
+    expect(result).toEqual({ id: VICTIM.id, login: VICTIM.login, email: VICTIM.email });
+    expect(mocks.identityCreate.mock.calls[0]![0].data).toMatchObject({ userId: VICTIM.id });
+    expect(mocks.userCreate).not.toHaveBeenCalled();
+    expect(mocks.teamMemberUpsert).not.toHaveBeenCalled();
   });
 
   it("signs in an existing member of the team and writes no membership", async () => {
@@ -744,14 +763,66 @@ describe("upsertUserFromOidc: no identity for the sub", () => {
     expect(result).toEqual({ id: "user-new", login: "alice-1", email: null });
   });
 
-  it("still links by verified, claimed email when no identity exists", async () => {
+  it("still links a member of the team by verified, claimed email when no identity exists", async () => {
+    db.members.add(`${TEAM}:${VICTIM.id}`);
+
     const result = await upsertUserFromOidc(LOGIN, CLAIMS);
 
     expect(mocks.userFindUnique).toHaveBeenCalledWith({ where: { email: "alice@example.com" } });
+    expect(mocks.teamMemberFindUnique).toHaveBeenCalledWith({
+      where: { teamId_userId: { teamId: TEAM, userId: VICTIM.id } },
+      select: { id: true },
+    });
     expect(result).toEqual({ id: VICTIM.id, login: VICTIM.login, email: VICTIM.email });
-    expect(mocks.identityCreate.mock.calls[0]![0].data).toMatchObject({ userId: VICTIM.id });
+    expect(mocks.identityCreate.mock.calls[0]![0].data).toMatchObject({
+      userId: VICTIM.id,
+      ssoConnectionId: LOGIN.id,
+    });
     expect(mocks.userCreate).not.toHaveBeenCalled();
+    // The existing membership is kept as it is: an upsert with an empty update.
     expectJoinedAsHumanMember(VICTIM.id);
+  });
+
+  // The takeover this check closes: a user outside the connection's team,
+  // found by a verified email on a claimed domain, with auto-provisioning on.
+  it("refuses an existing user outside the team found by verified, claimed email, nothing written", async () => {
+    const result = await upsertUserFromOidc(LOGIN, CLAIMS);
+
+    expect(mocks.userFindUnique).toHaveBeenCalledWith({ where: { email: "alice@example.com" } });
+    expect(result).toEqual(NOT_A_MEMBER_REFUSAL);
+    expectNothingWritten();
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it("refuses a user who is a member of another team only, with auto-provisioning on", async () => {
+    db.members.add(`team-other:${VICTIM.id}`);
+
+    const result = await upsertUserFromOidc(LOGIN, CLAIMS);
+
+    expect(result).toEqual(NOT_A_MEMBER_REFUSAL);
+    expectNothingWritten();
+  });
+
+  it("the team of the membership check is the locked connection's, whatever the caller passes", async () => {
+    db.members.add(`team-forged:${VICTIM.id}`);
+
+    const result = await upsertUserFromOidc(
+      { ...LOGIN, teamId: "team-forged" } as typeof LOGIN,
+      CLAIMS,
+    );
+
+    expect(result).toEqual(NOT_A_MEMBER_REFUSAL);
+    expect(mocks.teamMemberFindUnique).toHaveBeenCalledWith({
+      where: { teamId_userId: { teamId: TEAM, userId: VICTIM.id } },
+      select: { id: true },
+    });
+    expectNothingWritten();
+  });
+
+  it("a refused email match does not fall through to provisioning a second user with the email", async () => {
+    await upsertUserFromOidc(LOGIN, CLAIMS);
+
+    expect(mocks.userCreate).not.toHaveBeenCalled();
   });
 
   // The email-link guard: each input alone must not link to the existing user.
@@ -798,6 +869,7 @@ describe("upsertUserFromOidc: no identity for the sub", () => {
     const email = "alice@corp.example";
     const existing: UserRow = { id: "user-existing", login: "existing", email, name: "Existing", avatarUrl: null };
     db.users = [existing];
+    db.members.add(`${TEAM}:${existing.id}`);
     db.connections[LOGIN.id]!.emailDomains = ["other.example", "corp.example"];
 
     const result = await upsertUserFromOidc(LOGIN, { ...CLAIMS, email, email_verified: true });

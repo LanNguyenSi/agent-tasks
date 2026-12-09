@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => ({
   // session service
   createSessionToken: vi.fn(),
   buildSessionCookie: vi.fn(),
+  // audit service
+  logAuditEvent: vi.fn(),
 }));
 
 // ── Module mocks ───────────────────────────────────────────────────────────────
@@ -90,6 +92,10 @@ vi.mock("../../src/services/sso.js", () => ({
 vi.mock("../../src/services/session.js", () => ({
   createSessionToken: mocks.createSessionToken,
   buildSessionCookie: mocks.buildSessionCookie,
+}));
+
+vi.mock("../../src/services/audit.js", () => ({
+  logAuditEvent: mocks.logAuditEvent,
 }));
 
 vi.mock("../../src/lib/logger.js", () => ({
@@ -654,6 +660,67 @@ describe("GET /sso/:teamSlug/callback", () => {
     expect(mocks.createSessionToken).not.toHaveBeenCalled();
     expect(mocks.buildSessionCookie).not.toHaveBeenCalled();
     expect(res.headers.getSetCookie().some((c) => c.startsWith("session="))).toBe(false);
+  });
+
+  it("email match on a user outside the team → reason=not_provisioned, one audit event, no session", async () => {
+    mocks.getSsoConnectionByTeamSlug.mockResolvedValue({ connection: ENABLED_CONNECTION });
+    mocks.discover.mockResolvedValue(MOCK_DISCOVERY);
+    mocks.decryptClientSecret.mockResolvedValue("secret");
+    mocks.exchangeCode.mockResolvedValue({ id_token: "idtok" });
+    mocks.verifyIdToken.mockResolvedValue({ sub: "sub-secret-1", email: "victim@acme.example", email_verified: true });
+    mocks.upsertUserFromOidc.mockResolvedValue({
+      refused: "email_link_not_member",
+      userId: "user-victim",
+      teamId: "team-claiming",
+      connectionId: "conn-claiming",
+    });
+
+    const res = await ssoLoginRouter.request(
+      "/sso/acme/callback?code=C&state=STATE123",
+      { headers: { Cookie: `${GOOD_COOKIES}; sso_redirect=%2Finvite%2Fabc` } },
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(
+      "http://localhost:3000/auth/error?reason=not_provisioned",
+    );
+    expect(mocks.createSessionToken).not.toHaveBeenCalled();
+    expect(mocks.buildSessionCookie).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie().some((c) => c.startsWith("session="))).toBe(false);
+    expect(mocks.userFindUnique).not.toHaveBeenCalled();
+
+    expect(mocks.logAuditEvent).toHaveBeenCalledTimes(1);
+    const audit = mocks.logAuditEvent.mock.calls[0]![0];
+    expect(audit).toEqual({
+      action: "user.sso_email_link_refused",
+      payload: { userId: "user-victim", teamId: "team-claiming", connectionId: "conn-claiming" },
+    });
+    expect(audit.actorId).toBeUndefined();
+    expect(JSON.stringify(audit)).not.toContain("victim@acme.example");
+    expect(JSON.stringify(audit)).not.toContain("sub-secret-1");
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        component: "sso",
+        userId: "user-victim",
+        teamId: "team-claiming",
+        connectionId: "conn-claiming",
+      }),
+      expect.any(String),
+    );
+  });
+
+  it("the other outcomes write no sso_email_link_refused audit event", async () => {
+    mocks.getSsoConnectionByTeamSlug.mockResolvedValue({ connection: ENABLED_CONNECTION });
+    mocks.discover.mockResolvedValue(MOCK_DISCOVERY);
+    mocks.decryptClientSecret.mockResolvedValue("secret");
+    mocks.exchangeCode.mockResolvedValue({ id_token: "idtok" });
+    mocks.verifyIdToken.mockResolvedValue({ sub: "u1", email: "u@e.com" });
+
+    mocks.upsertUserFromOidc.mockResolvedValue(null);
+    await ssoLoginRouter.request("/sso/acme/callback?code=C&state=STATE123", { headers: { Cookie: GOOD_COOKIES } });
+    mocks.upsertUserFromOidc.mockResolvedValue({ refused: "identity_conflict" });
+    await ssoLoginRouter.request("/sso/acme/callback?code=C&state=STATE123", { headers: { Cookie: GOOD_COOKIES } });
+
+    expect(mocks.logAuditEvent).not.toHaveBeenCalled();
   });
 
   it("exchangeCode throws → reason=sso_failed; raw error text not leaked in Location", async () => {

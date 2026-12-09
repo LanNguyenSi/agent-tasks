@@ -78,10 +78,17 @@ Three checks protect against the most common IdP-linked-account attacks:
 
 1. **Email-verified requirement for linking.** `upsertUserFromOidc` will only
    link an SSO login to an existing local/GitHub user when the IdP asserts
-   `email_verified=true` **and** the email's domain is one the SSO connection
-   has explicitly claimed. A malicious IdP that allows users to self-set an
-   email cannot hijack an existing `alice@acme.com` account unless the
-   connection actually owns `acme.com`.
+   `email_verified=true`, the email's domain is one the SSO connection has
+   explicitly claimed **and** the user is already a member of the
+   connection's team (any role, with `autoProvision` on or off). A login
+   that matches an existing user by email but not by identity, and whose
+   user is not a member of the team, is refused with
+   `/auth/error?reason=not_provisioned`: no session, no identity row, no
+   profile update and no membership are written, and one
+   `user.sso_email_link_refused` audit event records the user, team and
+   connection ids (never the email or the `sub`). A malicious IdP, or a team
+   that claimed someone else's domain, therefore cannot hijack an existing
+   `alice@acme.com` account that lives outside the team.
 2. **Domain uniqueness across teams.** A domain can only be claimed by one
    SSO connection. Public free-mail domains (`gmail.com`, `outlook.com`, and
    a few others) are blocked outright. This prevents one team from silently
@@ -140,7 +147,14 @@ Three checks protect against the most common IdP-linked-account attacks:
    the one the callback read earlier. With `autoProvision=true` a user who
    is not yet a member joins as `HUMAN_MEMBER`; an existing role is kept.
 
-Residual: identities are keyed by `sub` alone. The first connection that
+Residual, domain claims: a domain claim carries no proof of DNS ownership
+(there is no TXT record check), so a team can still claim a domain it does
+not own as long as no other connection holds it. That team can route
+`GET /auth/sso/discover` for the domain to its own IdP, and, with
+`autoProvision` on, provision new users with an address on that domain. It
+can no longer link or sign in existing users of other teams by email.
+
+Residual, identities: identities are keyed by `sub` alone. The first connection that
 asserts a `sub` that has never been seen claims it, so an IdP of another
 issuer can pre-claim a `sub` before its real owner first signs in, and the
 real owner is then refused with `sso_identity_conflict`. Keying identities by
@@ -302,7 +316,7 @@ Login-flow endpoints are public:
 | PUT returns `400 Domain ... is a public mail provider` | `gmail.com`, `outlook.com`, etc. cannot be claimed. Use your company's own domain. |
 | Login redirect lands on `/auth/error?reason=sso_unavailable` | OIDC discovery failed at login time (network, IdP outage). Check backend logs for the sanitized error message. |
 | Login redirect lands on `/auth/error?reason=state_mismatch` | State/nonce cookies were dropped or tampered with. Usually means a cross-origin cookie issue — verify `BACKEND_URL` matches the origin serving the backend. |
-| Login redirect lands on `/auth/error?reason=not_provisioned` | The SSO connection has `autoProvision=false` and the user isn't already a member of the team (also when the user already has an SSO identity or a matching account). Add them via the normal team-member flow first. |
+| Login redirect lands on `/auth/error?reason=not_provisioned` | The SSO connection has `autoProvision=false` and the user isn't already a member of the team (also when the user already has an SSO identity or a matching account), or the login matched an existing account only by its verified, claimed email and that account is not a member of the team (with `autoProvision` on or off; a `user.sso_email_link_refused` audit event is written). Add them via the normal team-member flow first. |
 | Login redirect lands on `/auth/error?reason=sso_identity_conflict` | The IdP's `sub` already belongs to an identity minted by a connection with a different issuer, or the identity's connection is unset, was deleted (also deleted and recreated) or changed its issuer. The login is refused on purpose (see "What stops account takeover"); an operator rebinds the identity row by hand. |
 | Login redirect lands on `/auth/error?reason=sso_failed` | Generic fall-through; check backend logs. ID token verification failures (bad signature, wrong audience, expired, nonce mismatch) land here, and so does a login that was in flight while its connection's issuer was changed or the connection was deleted (`SSO connection changed during login`), and the second of two parallel first logins of one new user (unique constraint on the login name); the user starts the login again. |
 | Login redirect lands on `/auth/error?reason=bad_request` | The callback arrived without a `code`, or without the transient state/nonce/PKCE cookies. Usually a cookie that was blocked or expired (the cookies live 10 minutes), or the callback URL was opened directly. |

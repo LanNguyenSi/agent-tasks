@@ -34,6 +34,10 @@ export type AuditAction =
   | "user.login"
   | "user.logout"
   | "user.registered"
+  // Emitted by the SSO callback when a verified, claimed email matched an
+  // existing user who is not a member of the connection's team. Payload
+  // { userId, teamId, connectionId }; never the email or the sub.
+  | "user.sso_email_link_refused"
   | "github.pr_created"
   | "github.pr_merged"
   | "github.pr_merge_failed"

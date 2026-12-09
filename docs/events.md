@@ -13,6 +13,7 @@ Every action lands in `AuditLog` with a `payload: JSON` and an optional `actorId
 | `user.registered` | First-party registration |
 | `user.login` | Successful login (email+password, GitHub OAuth, OIDC) |
 | `user.logout` | Explicit logout |
+| `user.sso_email_link_refused` | An SSO login matched an existing user by verified, claimed email (no identity for the `sub`) but the user is not a member of the connection's team; no session was issued and nothing was written. No `actorId`; payload `{ userId, teamId, connectionId }`, never the email or the `sub` |
 | `token.created` / `token.revoked` | Declared in the union for agent token mint and revoke; no code path writes them |
 | `token.renamed` | Agent token display name changed via `PATCH /api/agent-tokens/:id` (payload `{ tokenId, from, to }`) |
 
