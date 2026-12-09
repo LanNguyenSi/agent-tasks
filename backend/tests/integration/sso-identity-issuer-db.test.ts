@@ -811,13 +811,64 @@ describe("email link for a sub without an identity (real Postgres)", () => {
     return { user, email, domain: email.split("@")[1]! };
   }
 
-  it("links a verified email on a claimed domain", async () => {
+  it.each([
+    ["autoProvision on", true],
+    ["autoProvision off", false],
+  ])("links a member of the connection's team by a verified email on a claimed domain, role kept (%s)", async (_label, autoProvision) => {
     const { user, email, domain } = await localUser();
-    const c = await connection(`https://idp-${U()}.example.com`, { emailDomains: [domain] });
+    const c = await connection(`https://idp-${U()}.example.com`, { emailDomains: [domain], autoProvision });
+    await db.teamMember.create({ data: { teamId: c.teamId, userId: user.id, role: "ADMIN" } });
     const sub = `link-${U()}`;
 
     expect(userId(await login(c, sub, { email, email_verified: true }))).toBe(user.id);
+
     expect((await identity(sub))?.userId).toBe(user.id);
+    expect(await db.teamMember.findMany({ where: { userId: user.id } })).toMatchObject([
+      { teamId: c.teamId, role: "ADMIN" },
+    ]);
+  });
+
+  it.each([
+    ["autoProvision on", true],
+    ["autoProvision off", false],
+  ])("refuses a user outside the connection's team found by a verified, claimed email, nothing written (%s)", async (_label, autoProvision) => {
+    const { user, email, domain } = await localUser();
+    const c = await connection(`https://idp-${U()}.example.com`, { emailDomains: [domain], autoProvision });
+    // A member of another team only.
+    const other = await team();
+    await db.teamMember.create({ data: { teamId: other, userId: user.id, role: "HUMAN_MEMBER" } });
+    const sub = `outsider-${U()}`;
+    const usersBefore = await db.user.count();
+
+    const result = await login(c, sub, { email, email_verified: true, name: "Mallory" });
+
+    expect(result).toEqual({
+      refused: "email_link_not_member",
+      userId: user.id,
+      teamId: c.teamId,
+      connectionId: c.id,
+    });
+    expect(await identity(sub)).toBeNull();
+    expect(await db.userIdentity.count({ where: { userId: user.id } })).toBe(0);
+    expect(await db.user.findUnique({ where: { id: user.id } })).toMatchObject({ email, name: "Alice" });
+    expect(await teamsOf(user.id)).toEqual([other]);
+    expect(await db.teamMember.count({ where: { teamId: c.teamId } })).toBe(0);
+    expect(await db.user.count()).toBe(usersBefore);
+  });
+
+  it("provisions a new user on a claimed domain as HUMAN_MEMBER when autoProvision is on", async () => {
+    const id = U();
+    const domain = `corp-${id}.example`;
+    const c = await connection(`https://idp-${U()}.example.com`, { emailDomains: [domain], autoProvision: true });
+    const sub = `new-${U()}`;
+
+    const created = userId(await login(c, sub, { email: `bob@${domain}`, email_verified: true }))!;
+
+    expect(created).not.toBeNull();
+    expect((await identity(sub))?.userId).toBe(created);
+    expect(await db.teamMember.findMany({ where: { userId: created } })).toMatchObject([
+      { teamId: c.teamId, role: "HUMAN_MEMBER" },
+    ]);
   });
 
   it.each([

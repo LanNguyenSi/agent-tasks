@@ -231,9 +231,19 @@ async function generateUniqueLogin(base: string, client: Prisma.TransactionClien
  * already exists but was minted by an issuer other than the one of the
  * connection the login came through (or its connection is unknown).
  */
-export interface OidcLoginRefusal {
-  refused: "identity_conflict";
-}
+export type OidcLoginRefusal =
+  | { refused: "identity_conflict" }
+  | {
+      /**
+       * No identity row for the sub, and the verified, claimed email belongs
+       * to an existing user who is not a member of the connection's team.
+       * Nothing was written. The ids come from the locked connection row.
+       */
+      refused: "email_link_not_member";
+      userId: string;
+      teamId: string;
+      connectionId: string;
+    };
 
 /**
  * The one issuer comparison of this module: exact string equality after
@@ -411,7 +421,27 @@ async function upsertUserFromOidcOnce(
     //    this SSO connection. Otherwise this path is an account-takeover
     //    vector.
     if (!user && email && emailIsTrustworthy) {
-      user = await tx.user.findUnique({ where: { email } });
+      const emailMatch = await tx.user.findUnique({ where: { email } });
+      if (emailMatch) {
+        // A claimed domain carries no ownership proof, so the claim alone
+        // never lets a connection take over an account that exists outside
+        // its team: only an existing member of the locked connection's team
+        // is linked, whatever autoProvision says. Returned before step 3,
+        // which would otherwise try to create a second user with this email.
+        const emailMatchMembership = await tx.teamMember.findUnique({
+          where: { teamId_userId: { teamId: current.teamId, userId: emailMatch.id } },
+          select: { id: true },
+        });
+        if (!emailMatchMembership) {
+          return {
+            refused: "email_link_not_member",
+            userId: emailMatch.id,
+            teamId: current.teamId,
+            connectionId: ssoConnection.id,
+          };
+        }
+        user = emailMatch;
+      }
     }
 
     // 2a. Without auto-provisioning, SSO only signs in users who are already

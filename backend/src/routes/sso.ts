@@ -41,6 +41,7 @@ import {
   upsertUserFromOidc,
 } from "../services/sso.js";
 import { createSessionToken, buildSessionCookie } from "../services/session.js";
+import { logAuditEvent } from "../services/audit.js";
 import { httpUrl } from "../lib/url-guard.js";
 import { safeAuthRedirect } from "../lib/auth-redirect.js";
 
@@ -235,6 +236,18 @@ ssoLoginRouter.get("/sso/:teamSlug/callback", async (c) => {
     // The sub is already bound to an identity of another issuer (or of an
     // unknown connection): no session, nothing was written.
     if ("refused" in user) {
+      if (user.refused === "email_link_not_member") {
+        // A verified, claimed email matched an existing user outside the
+        // connection's team: no session, nothing was written. The email and
+        // the sub stay out of the audit row and the log line.
+        const refusal = { userId: user.userId, teamId: user.teamId, connectionId: user.connectionId };
+        logger.warn({ component: "sso", phase: "email_link", ...refusal }, "SSO login refused: email matches a user outside the team");
+        void logAuditEvent({
+          action: "user.sso_email_link_refused",
+          payload: refusal,
+        });
+        return c.redirect(`${config.FRONTEND_URL}/auth/error?reason=not_provisioned`);
+      }
       return c.redirect(`${config.FRONTEND_URL}/auth/error?reason=sso_identity_conflict`);
     }
 
