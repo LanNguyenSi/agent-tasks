@@ -16,7 +16,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import ReactMarkdown from "react-markdown";
 import {
   updateTask,
   deleteTask,
@@ -1196,14 +1195,14 @@ export default function TaskDetail({
                 <div
                   ref={resultRef}
                   className={[
-                    "prose-markdown td-result-section",
+                    "td-result-section",
                     resultClamped ? "td-result--clamped" : "",
                     resultClamped && resultOverflows ? "td-result--masked" : "",
                   ]
                     .filter(Boolean)
                     .join(" ")}
                 >
-                  <ReactMarkdown>{task.result}</ReactMarkdown>
+                  <Markdown>{task.result}</Markdown>
                 </div>
                 {showResultToggle && (
                   <button
