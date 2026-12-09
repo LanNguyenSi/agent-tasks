@@ -517,7 +517,8 @@ require a PR, but the cross-repo PR guard rejects any PR that isn't in
 When set, every place that would otherwise compare against
 `project.githubRepo` compares against the **effective deliverable repo**
 instead: `task.deliverableRepo ?? project.githubRepo`. A value equal to the
-project's own repo is a harmless no-op.
+project's own repo changes nothing about the comparison, but it is still a
+`deliverableRepo` write and needs the same permission as any other value.
 
 **When to use it**: a task whose PR genuinely belongs in another repo (the
 task itself still lives in this project). Do not use it to route around the
@@ -565,13 +566,19 @@ at an enforced repository). The other write paths
   — refuses with `409 foreign_deliverable_merge_refused` whenever the
   effective deliverable repo diverges from `project.githubRepo`. The foreign
   repo owns its own merge lifecycle; merge it there directly.
-- **Agents cannot set or change it.** `deliverableRepo` may be supplied at
-  `task_create` time by either a human or an agent (safe, because the
-  point above already blocks the abuse case). Once the task exists, only a
-  human **project admin** may set, change, or clear it via
-  `PATCH /api/tasks/:id`. An agent PATCH body naming `deliverableRepo` is
-  rejected with `403`, even if the value is unchanged — this prevents
-  mid-flight retargeting of a task's merge-automation ownership.
+- **Agents and non-admins cannot set or change it.** Only a human **project
+  admin** (a team `ADMIN` or a per-project `PROJECT_ADMIN`) may set it, at
+  creation (`POST /api/projects/:id/tasks`, `POST /api/projects/:id/tasks/import`,
+  and `task_create`, which uses the first route) or later through
+  `PATCH /api/tasks/:id`, where the same human may also change or clear it.
+  An agent token, a team `HUMAN_MEMBER` or `REVIEWER` and a
+  `PROJECT_CONTRIBUTOR` get `403` on every one of these, even when the
+  value equals the project's own repo, and nothing is created or changed;
+  one import item naming it refuses the whole batch. The same rule holds
+  on the Grounding creation route. Without it, a caller could create a
+  task whose foreign `deliverableRepo` makes `ciGreen` and `prMerged` count
+  as satisfied (see below). An agent that needs a cross-repo task asks the
+  operator to create it or to set the field.
 
 **`ciGreen` / `prMerged` on a foreign deliverable (v1 semantics)**: this
 project's GitHub delegation token has no standing on a foreign repo, so
@@ -591,7 +598,7 @@ case-insensitive foreign-vs-home decision every enforcement point uses
 (GitHub repo names are case-insensitive, so an override that differs from
 the project repo only by case counts as home).
 
-**Audit trail**: `task.deliverable_repo_set` (create, non-null only),
+**Audit trail**: `task.deliverable_repo_set` (create or batch import by a project admin, non-null only),
 `task.deliverable_repo_changed` (PATCH, set/changed/cleared), and
 `task.foreign_pr_linked` (any write path that links a `prUrl` under an
 active override) are all logged via the standard audit-event pipeline. A

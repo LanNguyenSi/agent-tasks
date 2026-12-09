@@ -726,7 +726,7 @@ export const openApiSpec = {
             minLength: 3,
             maxLength: 255,
             pattern: "^[^/\\s]+/[^/\\s]+$",
-            description: "Cross-repo deliverable override ('owner/repo'). For tasks whose legitimate deliverable is a PR in a different GitHub repo than the project's linked githubRepo. Post-create changes are project-admin-only.",
+            description: "Cross-repo deliverable override ('owner/repo'). For tasks whose legitimate deliverable is a PR in a different GitHub repo than the project's linked githubRepo. Only a human project admin may set it, at create or later; any other caller that passes it gets 403 and nothing is created.",
           },
         },
         required: ["title"],

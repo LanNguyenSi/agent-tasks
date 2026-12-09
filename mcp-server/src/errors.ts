@@ -724,7 +724,7 @@ function crossRepoRejectedError(message: string, verbContext: string | undefined
     code: "cross_repo_pr_rejected",
     message,
     recipe:
-      "call task_submit_pr again with a prUrl on this project's own repo, or set deliverableRepo at create time when the deliverable is intentionally a different repo",
+      "call task_submit_pr again with a prUrl on this project's own repo; when the deliverable is intentionally a different repo, ask the operator (a human project admin) to set deliverableRepo on the task, since agents cannot set it at create or later",
     allowedNext: ["task_submit_pr"],
   });
 }

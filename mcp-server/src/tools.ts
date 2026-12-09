@@ -566,7 +566,7 @@ export function buildTools(
           .regex(/^[^/\s]+\/[^/\s]+$/, "Expected 'owner/repo'")
           .optional()
           .describe(
-            "Cross-repo deliverable override ('owner/repo'). Set only when this task's legitimate deliverable is a PR in a DIFFERENT GitHub repo than the project's linked githubRepo (benchmark/measurement/docs tasks) — the cross-repo PR guard and merge automation then key off this repo instead. Post-create changes are project-admin-only (human, PATCH); agents cannot retarget it later.",
+            "Cross-repo deliverable override ('owner/repo'). Set only when this task's legitimate deliverable is a PR in a DIFFERENT GitHub repo than the project's linked githubRepo (benchmark/measurement/docs tasks) — the cross-repo PR guard and merge automation then key off this repo instead. Only a human project admin may set it, at create or later (PATCH): an agent token or a non-admin caller that passes it gets 403 and nothing is created, so ask the operator to set it.",
           ),
         include: includeSchema,
       },

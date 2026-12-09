@@ -340,6 +340,49 @@ it("selected initial creation retains signals, override audit, confidence settin
   expect(imported.status).toBe(201); expect(await imported.json()).toMatchObject({ created: 1, skipped: 1, failed: 0, ids: [{ index: 0 }], skippedRefs: ["same"], errors: [] });
 });
 
+// deliverableRepo at create is human-project-admin-only on the grounding creation router too (single and import).
+type CreateCaller = "agent token" | "team HUMAN_MEMBER" | "PROJECT_CONTRIBUTOR" | "team ADMIN" | "PROJECT_ADMIN";
+async function asCaller(caller: CreateCaller) {
+  if (caller === "agent token") return token;
+  if (caller === "team HUMAN_MEMBER") await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: "HUMAN_MEMBER" } });
+  if (caller === "PROJECT_CONTRIBUTOR" || caller === "PROJECT_ADMIN") {
+    await store.db.teamMember.delete({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } } });
+    await store.db.projectMember.create({ data: { projectId: f.projectId, userId: ids.user, invitedById: ids.user, role: caller === "PROJECT_ADMIN" ? "PROJECT_ADMIN" : "PROJECT_CONTRIBUTOR" } });
+  }
+  return human;
+}
+const deliverableAudits = () => store.db.auditLog.count({ where: { action: "task.deliverable_repo_set" } });
+it.each(["agent token", "team HUMAN_MEMBER", "PROJECT_CONTRIBUTOR"] as const)("selected creation naming deliverableRepo is refused for %s, single and import, with nothing created", async caller => {
+  await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: "acme/home" } });
+  const auth = await asCaller(caller); const count = await store.db.task.count(); const audits = await store.db.auditLog.count();
+  for (const repo of ["acme/other", "acme/home"]) {
+    const single = await app(selected()).fetch(createRequest({ title: "Refused", deliverableRepo: repo }, false, auth));
+    expect(single.status).toBe(403); expect(await single.json()).toMatchObject({ error: "forbidden", message: "Only project admins may set deliverableRepo" });
+    const imported = await app(selected()).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: repo }] }, true, auth));
+    expect(imported.status).toBe(403); expect(await imported.json()).toMatchObject({ error: "forbidden" });
+  }
+  expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
+});
+it.each(["team ADMIN", "PROJECT_ADMIN"] as const)("selected creation naming deliverableRepo succeeds for %s, single and import, with the override audited", async caller => {
+  const auth = await asCaller(caller);
+  const single = await app(selected()).fetch(createRequest({ title: "Allowed", deliverableRepo: "acme/other" }, false, auth)); expect(single.status).toBe(201);
+  const created = await single.json() as { task: { id: string } };
+  expect(await store.db.task.findUniqueOrThrow({ where: { id: created.task.id } })).toMatchObject({ deliverableRepo: "acme/other" });
+  const imported = await app(selected()).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/imported" }] }, true, auth));
+  expect(imported.status).toBe(201); const importedBody = await imported.json() as { created: number; failed: number; ids: { id: string }[] }; expect(importedBody).toMatchObject({ created: 2, failed: 0 });
+  const rows = await store.db.auditLog.findMany({ where: { action: "task.deliverable_repo_set", taskId: { in: [created.task.id, ...importedBody.ids.map(row => row.id)] } }, orderBy: { createdAt: "asc" } });
+  expect(rows).toMatchObject([{ payload: { deliverableRepo: "acme/other", via: "create" } }, { payload: { deliverableRepo: "acme/imported", via: "batch_import" } }]);
+});
+it("selected creation without deliverableRepo is unchanged for the agent token and a plain member", async () => {
+  const audits = await deliverableAudits();
+  for (const caller of ["agent token", "team HUMAN_MEMBER"] as const) {
+    const auth = await asCaller(caller);
+    expect((await app(selected()).fetch(createRequest({ title: `Plain ${caller}` }, false, auth))).status).toBe(201);
+    expect((await app(selected()).fetch(createRequest({ tasks: [{ title: `Plain import ${caller}` }] }, true, auth))).status).toBe(201);
+  }
+  expect(await deliverableAudits()).toBe(audits);
+});
+
 it("N-07 agent reclassify changes display metadata without removing stored protection", async () => {
   await store.db.project.update({ where: { id: f.projectId }, data: { enforcementMode: "OFF" } });
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, metadata: { debugFlavor: true } } });
@@ -400,7 +443,7 @@ it("nonpositive PATCH cannot link a foreign PR alongside a status disposition", 
 
 // Observe a real PostgreSQL parent-lock wait inside the intended transaction,
 // after its Serializable snapshot exists. The proxy only schedules that wait.
-async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" | "create" | "release", revocation: "team-remove" | "project-demote" | "token-scopes" | "token-revoke" | "token-expire") {
+async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" | "create" | "create-deliverable" | "release", revocation: "team-remove" | "team-demote" | "project-demote" | "token-scopes" | "token-revoke" | "token-expire") {
   const isAgent = revocation.startsWith("token"); const auth = isAgent ? token : human;
   if (revocation === "project-demote") {
     await store.db.teamMember.delete({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } } });
@@ -410,7 +453,7 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
   const waiting = store.connect(); const blocker = store.connect(); const observer = store.connect();
   const { barrier } = await import("../helpers/grounding-postgres.js");
   const entered = barrier(); const held = barrier(); let txCount = 0; let waitingPid = 0; let blockingPid = 0;
-  const target = kind === "complete" ? 3 : kind === "create" || kind === "release" ? 1 : 2;
+  const target = kind === "complete" ? 3 : kind === "create" || kind === "create-deliverable" || kind === "release" ? 1 : 2;
   const scheduled = new Proxy(waiting, { get(client, property) {
     if (property === "$transaction") return (run: (db: import("@prisma/client").Prisma.TransactionClient) => Promise<unknown>, options: unknown) => client.$transaction(async tx => {
       txCount++;
@@ -425,12 +468,12 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
   const { GroundingAttemptsService } = await import("../../src/services/grounding-attempts.js");
   const attempts = new GroundingAttemptsService({ db: scheduled, config: { audience: "consumer.test", trust: () => f.issuer.trust }, now: () => f.now, headProvider: f.headProvider });
   const scope = { projectIds: new Set([f.projectId]), repos: new Set<string>() };
-  const a = createApp("", attempts, { db: scheduled, service: f.make(scheduled), scope, remoteGuard: createGroundingRemoteTargetGuard({ db: scheduled, scope }), ...(kind === "create" ? { creationPolicy: selected() } : {}) });
+  const a = createApp("", attempts, { db: scheduled, service: f.make(scheduled), scope, remoteGuard: createGroundingRemoteTargetGuard({ db: scheduled, scope }), ...(kind === "create" || kind === "create-deliverable" ? { creationPolicy: selected() } : {}) });
   const before = await snapshot(); const count = await store.db.task.count();
   const req = kind === "release" ? request({}, "release", token, null) : kind === "issue" ? request({ version: 1, endpoint: "transition", target: "review" }, "grounding-attempts/direct", auth, null)
     : kind === "upload" ? request({ session, receipt: prepared!.receipt }, `grounding-attempts/${prepared!.challenge.attemptId}/receipt`, auth, null)
       : kind === "patch" ? request(isAgent ? { branchName: "after revoke" } : { description: "after revoke" }, "patch", auth, null)
-        : kind === "create" ? createRequest({ title: "After revoke" }, false, auth) : request({ status: "review" }, "transition", auth);
+        : kind === "create" ? createRequest({ title: "After revoke" }, false, auth) : kind === "create-deliverable" ? createRequest({ title: "After revoke", deliverableRepo: "acme/other" }, false, auth) : request({ status: "review" }, "transition", auth);
   if (kind === "release") harness.db = scheduled;
   const pending = Promise.resolve(a.fetch(req));
   await Promise.race([entered.reached, pending.then(async response => { throw new Error(`Request returned before the scheduled transaction: ${response.status} ${await response.clone().text()}`); })]);
@@ -443,6 +486,7 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
     do { const [row] = await observer.$queryRaw<{ blocked: boolean }[]>`SELECT ${blockingPid}::int = ANY(pg_blocking_pids(${waitingPid}::int)) AS blocked`; blocked = row?.blocked ?? false; if (blocked) break; } while (Date.now() < deadline);
     expect(blocked).toBe(true);
     if (revocation === "team-remove") await observer.teamMember.delete({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } } });
+    else if (revocation === "team-demote") await observer.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: "HUMAN_MEMBER" } });
     else if (revocation === "project-demote") await observer.projectMember.update({ where: { projectId_userId: { projectId: f.projectId, userId: ids.user } }, data: { role: "PROJECT_VIEWER" } });
     else await observer.agentToken.update({ where: { id: ids.agent }, data: revocation === "token-scopes" ? { scopes: [] } : revocation === "token-revoke" ? { revokedAt: new Date() } : { expiresAt: new Date(Date.now() - 1000) } });
   } finally { held.release(); await holding; }
@@ -451,6 +495,9 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
   expect(response.status, JSON.stringify(await response.clone().json())).toBe(403);
   expect(await snapshot()).toEqual(before); expect(await store.db.task.count()).toBe(count);
 }
+// The admin check on deliverableRepo is a separate read under the lock: demoting the team ADMIN to a member while the
+// create waits keeps the write grant, so only that check can refuse it.
+it("queued create naming deliverableRepo rechecks a demoted admin under the lock", async () => { await queuedAuthority("create-deliverable", "team-demote"); }, 20000);
 it.each(["issue", "upload", "complete", "patch", "create"] as const)("queued %s rechecks a removed human grant", async kind => { await queuedAuthority(kind, "team-remove"); }, 20000);
 it.each(["token-scopes", "token-revoke", "token-expire", "project-demote"] as const)("queued completion rechecks %s", async revoke => { await queuedAuthority("complete", revoke); }, 20000);
 

@@ -230,27 +230,52 @@ describe("POST /projects/:projectId/tasks — deliverableRepo", () => {
     },
   );
 
-  it("accepts a well-formed deliverableRepo and persists it + audits task.deliverable_repo_set", async () => {
-    const res = await postCreate({ title: "T", deliverableRepo: FOREIGN_REPO });
-    expect(res.status).toBe(201);
-    expect(prismaMocks.taskCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ deliverableRepo: FOREIGN_REPO }) }),
-    );
-    expect(logAuditEventMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: "task.deliverable_repo_set",
-        payload: expect.objectContaining({ deliverableRepo: FOREIGN_REPO }),
-      }),
-    );
-  });
-
-  it("accepts deliverableRepo from a human caller too", async () => {
+  it("lets a project admin create with a well-formed deliverableRepo, persists it and audits task.deliverable_repo_set", async () => {
     const res = await makeApp(HUMAN).request(`/projects/${PROJECT_ID}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: "T", deliverableRepo: FOREIGN_REPO }),
     });
     expect(res.status).toBe(201);
+    expect(accessMocks.isProjectAdmin).toHaveBeenCalledWith(HUMAN, PROJECT_ID);
+    expect(prismaMocks.taskCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ deliverableRepo: FOREIGN_REPO }) }),
+    );
+    expect(logAuditEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "task.deliverable_repo_set",
+        payload: expect.objectContaining({ deliverableRepo: FOREIGN_REPO, via: "create" }),
+      }),
+    );
+  });
+
+  it("refuses an agent token naming deliverableRepo with 403 and creates nothing", async () => {
+    // isProjectAdmin is false for every agent in production (hasProjectRole
+    // returns false for a non-human actor); the mock mirrors that here.
+    accessMocks.isProjectAdmin.mockResolvedValue(false);
+    const res = await postCreate({ title: "T", deliverableRepo: FOREIGN_REPO });
+    expect(res.status).toBe(403);
+    expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+    expect(logAuditEventMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a non-admin human naming deliverableRepo with 403 and creates nothing", async () => {
+    accessMocks.isProjectAdmin.mockResolvedValue(false);
+    const res = await makeApp(HUMAN).request(`/projects/${PROJECT_ID}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "T", deliverableRepo: FOREIGN_REPO }),
+    });
+    expect(res.status).toBe(403);
+    expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+    expect(logAuditEventMock).not.toHaveBeenCalled();
+  });
+
+  it("does not consult the admin rule when deliverableRepo is omitted", async () => {
+    accessMocks.isProjectAdmin.mockResolvedValue(false);
+    const res = await postCreate({ title: "T" });
+    expect(res.status).toBe(201);
+    expect(accessMocks.isProjectAdmin).not.toHaveBeenCalled();
   });
 
   it("does not audit task.deliverable_repo_set when deliverableRepo is omitted", async () => {
