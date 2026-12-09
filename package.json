@@ -36,15 +36,6 @@
     "next": {
       "postcss": "^8.5.18"
     },
-    "sharp": "^0.35.4",
-    "eslint": {
-      "minimatch": "^11.0.8"
-    },
-    "@eslint/config-array": {
-      "minimatch": "^11.0.8"
-    },
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.8"
-    }
+    "sharp": "^0.35.4"
   }
 }
