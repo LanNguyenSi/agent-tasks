@@ -129,6 +129,52 @@ describe("TaskDetail: result renders through the Markdown wrapper", () => {
     expect(section.textContent).toContain("raw html stays text");
   });
 
+  describe("task-list checkbox names (shared wrapper)", () => {
+    const LIST = [
+      "- [x] Index **applied**",
+      "- [ ] Replica follow-up",
+      "  - [x] nested child",
+      "- [ ] ![](https://example.test/a.png)",
+      "- [ ] two",
+      "  lines",
+    ].join("\n");
+
+    function labels(root: HTMLElement): Array<[string | null, boolean]> {
+      return Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).map(
+        (b) => [b.getAttribute("aria-label"), b.checked],
+      );
+    }
+
+    it("names each result checkbox from its own item text and keeps the checked state", () => {
+      const { container } = render(
+        <TaskDetail task={makeTask({ result: LIST })} {...baseProps} />,
+      );
+      expect(labels(resultSection(container))).toEqual([
+        ["Index applied", true],
+        ["Replica follow-up", false],
+        ["nested child", true],
+        ["Task item", false],
+        ["two lines", false],
+      ]);
+      expect(screen.getByRole("checkbox", { name: "Index applied" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Replica follow-up" })).not.toBeChecked();
+    });
+
+    it("names description checkboxes the same way and leaves other inputs and list items alone", () => {
+      const { container } = render(
+        <TaskDetail
+          task={makeTask({ description: "- [x] Ship it\n- [ ] Verify it\n\n- plain item", status: "open" })}
+          {...baseProps}
+        />,
+      );
+      const boxes = container.querySelectorAll<HTMLInputElement>(".prose-markdown input[type=checkbox]");
+      expect(Array.from(boxes).map((b) => b.getAttribute("aria-label"))).toEqual(["Ship it", "Verify it"]);
+      for (const li of container.querySelectorAll(".prose-markdown li:not(.task-list-item)")) {
+        expect(li.querySelector("input")).toBeNull();
+      }
+    });
+  });
+
   describe("clamp and Show more", () => {
     const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
     beforeEach(() => {
