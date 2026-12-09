@@ -193,6 +193,16 @@ describe("PATCH /projects/:id — requireGroundingForDebug deployment-limit warn
     expect(prismaMocks.projectUpdate.mock.calls[0]![0]).not.toHaveProperty("requireGroundingForDebug");
   });
 
+  it("answers with no warnings key when an already opted-in project is patched without the field", async () => {
+    prismaMocks.projectFindUnique.mockResolvedValue({ ...baseProject, requireGroundingForDebug: true });
+    prismaMocks.projectUpdate.mockResolvedValue({ ...baseProject, requireGroundingForDebug: true, description: "x" });
+
+    const { res, body } = await patch({ description: "x" });
+
+    expect(res.status).toBe(200);
+    expect(body).not.toHaveProperty("warnings");
+  });
+
   it("stores the flag and audits the change unchanged: project.updated carries requireGroundingForDebug from/to", async () => {
     prismaMocks.projectFindUnique.mockResolvedValue(baseProject);
     prismaMocks.projectUpdate.mockResolvedValue({ ...baseProject, requireGroundingForDebug: true });
