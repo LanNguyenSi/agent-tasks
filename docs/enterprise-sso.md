@@ -6,9 +6,9 @@ own identity provider (Okta, Azure AD, Google Workspace, Auth0, Keycloak, and
 others). Users whose email domain matches the team's SSO connection are offered
 a one-click login on the auth page and auto-provisioned into the team on first
 login. A person who already has an agent-tasks account (GitHub or password
-login) is not joined by SSO: a team admin must add that account to the team
-before its first SSO login, otherwise the login is refused with
-`not_provisioned`.
+login) and is matched only by email is not joined by SSO: a team admin must
+add that account to the team before its first SSO login, otherwise the login
+is refused with `not_provisioned` (rules 1 and 4 below give the full rule).
 
 SSO is additive — existing email/password and GitHub login paths continue to
 work, and a user can log in to the same underlying account via any configured
