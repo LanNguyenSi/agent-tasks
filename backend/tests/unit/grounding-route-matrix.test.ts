@@ -341,10 +341,10 @@ it("selected initial creation retains signals, override audit, confidence settin
 });
 
 // deliverableRepo at create is human-project-admin-only on the grounding creation router too (single and import).
-type CreateCaller = "agent token" | "team HUMAN_MEMBER" | "PROJECT_CONTRIBUTOR" | "team ADMIN" | "PROJECT_ADMIN";
+type CreateCaller = "agent token" | "team HUMAN_MEMBER" | "team REVIEWER" | "PROJECT_CONTRIBUTOR" | "team ADMIN" | "PROJECT_ADMIN";
 async function asCaller(caller: CreateCaller) {
   if (caller === "agent token") return token;
-  if (caller === "team HUMAN_MEMBER") await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: "HUMAN_MEMBER" } });
+  if (caller === "team HUMAN_MEMBER" || caller === "team REVIEWER") await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: caller === "team REVIEWER" ? "REVIEWER" : "HUMAN_MEMBER" } });
   if (caller === "PROJECT_CONTRIBUTOR" || caller === "PROJECT_ADMIN") {
     await store.db.teamMember.delete({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } } });
     await store.db.projectMember.create({ data: { projectId: f.projectId, userId: ids.user, invitedById: ids.user, role: caller === "PROJECT_ADMIN" ? "PROJECT_ADMIN" : "PROJECT_CONTRIBUTOR" } });
@@ -352,7 +352,7 @@ async function asCaller(caller: CreateCaller) {
   return human;
 }
 const deliverableAudits = () => store.db.auditLog.count({ where: { action: "task.deliverable_repo_set" } });
-it.each(["agent token", "team HUMAN_MEMBER", "PROJECT_CONTRIBUTOR"] as const)("selected creation naming deliverableRepo is refused for %s, single and import, with nothing created", async caller => {
+it.each(["agent token", "team HUMAN_MEMBER", "team REVIEWER", "PROJECT_CONTRIBUTOR"] as const)("selected creation naming deliverableRepo is refused for %s, single and import, with nothing created", async caller => {
   await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: "acme/home" } });
   const auth = await asCaller(caller); const count = await store.db.task.count(); const audits = await store.db.auditLog.count();
   for (const repo of ["acme/other", "acme/home"]) {
@@ -361,6 +361,13 @@ it.each(["agent token", "team HUMAN_MEMBER", "PROJECT_CONTRIBUTOR"] as const)("s
     const imported = await app(selected()).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: repo }] }, true, auth));
     expect(imported.status).toBe(403); expect(await imported.json()).toMatchObject({ error: "forbidden" });
   }
+  expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
+});
+it.each(["team HUMAN_MEMBER", "team ADMIN"] as const)("selected creation with a malformed deliverableRepo is a 400 for %s (body validation runs before the admin rule), single and import, with nothing created", async caller => {
+  const auth = await asCaller(caller); const count = await store.db.task.count(); const audits = await store.db.auditLog.count();
+  const single = await app(selected()).fetch(createRequest({ title: "Malformed", deliverableRepo: "not-a-repo" }, false, auth)); expect(single.status).toBe(400);
+  expect(await single.json()).toMatchObject({ error: "validation_error" });
+  const imported = await app(selected()).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "not-a-repo" }] }, true, auth)); expect(imported.status).toBe(400);
   expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
 });
 it.each(["team ADMIN", "PROJECT_ADMIN"] as const)("selected creation naming deliverableRepo succeeds for %s, single and import, with the override audited", async caller => {
@@ -494,10 +501,14 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
   harness.db = store.db;
   expect(response.status, JSON.stringify(await response.clone().json())).toBe(403);
   expect(await snapshot()).toEqual(before); expect(await store.db.task.count()).toBe(count);
+  return response;
 }
 // The admin check on deliverableRepo is a separate read under the lock: demoting the team ADMIN to a member while the
 // create waits keeps the write grant, so only that check can refuse it.
-it("queued create naming deliverableRepo rechecks a demoted admin under the lock", async () => { await queuedAuthority("create-deliverable", "team-demote"); }, 20000);
+it("queued create naming deliverableRepo rechecks a demoted admin under the lock and keeps the refusal text", async () => {
+  const response = await queuedAuthority("create-deliverable", "team-demote");
+  expect(await response.json()).toEqual({ error: "forbidden", message: "Only project admins may set deliverableRepo" });
+}, 20000);
 it.each(["issue", "upload", "complete", "patch", "create"] as const)("queued %s rechecks a removed human grant", async kind => { await queuedAuthority(kind, "team-remove"); }, 20000);
 it.each(["token-scopes", "token-revoke", "token-expire", "project-demote"] as const)("queued completion rechecks %s", async revoke => { await queuedAuthority("complete", revoke); }, 20000);
 

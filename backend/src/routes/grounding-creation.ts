@@ -123,7 +123,7 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
         return c.json({ created: created.length, skipped: skipped.length, failed: errors.length, ids: created, skippedRefs: skipped, errors }, created.length > 0 ? 201 : errors.length > 0 ? 422 : 200);
       } catch (error) {
         if (error instanceof z.ZodError) return c.json({ error: "validation_error", details: error.issues }, 400);
-        if (error instanceof GroundingAccessError) return c.json({ error: error.code }, error.status);
+        if (error instanceof GroundingAccessError) return c.json({ error: error.code, ...(error.detail ? { message: error.detail } : {}) }, error.status);
         if (error instanceof GroundingReceiptVerificationError && error.code === "grounding_required") return c.json({ error: error.code, message: "Create an initial task first, then obtain a fresh direct attempt and complete it." }, 409);
         return c.json({ error: "grounding_verification_unavailable" }, 503);
       }

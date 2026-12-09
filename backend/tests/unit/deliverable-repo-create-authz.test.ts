@@ -103,6 +103,8 @@ type Caller = {
 
 const CALLERS: Caller[] = [
   { name: "agent token (team member)", actor: AGENT, teamRole: null, projectRole: null, admin: false },
+  // Tokens are minted by team admins: every membership lookup for the token's owner answers ADMIN, so only the actor type separates it from an admin.
+  { name: "agent token owned by a team ADMIN", actor: AGENT, teamRole: "ADMIN", projectRole: null, admin: false },
   { name: "team HUMAN_MEMBER", actor: HUMAN, teamRole: "HUMAN_MEMBER", projectRole: null, admin: false },
   { name: "team REVIEWER", actor: HUMAN, teamRole: "REVIEWER", projectRole: null, admin: false },
   { name: "PROJECT_CONTRIBUTOR", actor: HUMAN, teamRole: null, projectRole: "PROJECT_CONTRIBUTOR", admin: false },
