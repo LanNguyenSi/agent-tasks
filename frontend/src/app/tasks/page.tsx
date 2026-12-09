@@ -889,8 +889,9 @@ function TasksPageInner() {
           ) : undefined
         }
       >
-        {/* Search with "/" shortcut */}
-        <div className="db-search">
+        {/* Search with "/" shortcut. The pill is a <label> so a tap anywhere
+            in it (icon, key hint, empty row space) focuses the input. */}
+        <label className="db-search">
           <Icon name="search" size={14} />
           <input
             ref={searchInputRef}
@@ -902,7 +903,7 @@ function TasksPageInner() {
             onChange={(e) => setSearchInput(e.target.value)}
           />
           <KeyHint>/</KeyHint>
-        </div>
+        </label>
 
         {/* No "Mine" toggle: "my tasks" is the My Tasks scope tab (scope=mine).
             The `mine` URL param is still parsed (bookmarks, Home's My Tasks
