@@ -5,7 +5,10 @@ as an alternative to email/password or GitHub login. Each team can connect its
 own identity provider (Okta, Azure AD, Google Workspace, Auth0, Keycloak, and
 others). Users whose email domain matches the team's SSO connection are offered
 a one-click login on the auth page and auto-provisioned into the team on first
-login.
+login. A person who already has an agent-tasks account (GitHub or password
+login) is not joined by SSO: a team admin must add that account to the team
+before its first SSO login, otherwise the login is refused with
+`not_provisioned`.
 
 SSO is additive — existing email/password and GitHub login paths continue to
 work, and a user can log in to the same underlying account via any configured
@@ -86,9 +89,14 @@ Three checks protect against the most common IdP-linked-account attacks:
    `/auth/error?reason=not_provisioned`: no session, no identity row, no
    profile update and no membership are written, and one
    `user.sso_email_link_refused` audit event records the user, team and
-   connection ids (never the email or the `sub`). A malicious IdP, or a team
-   that claimed someone else's domain, therefore cannot hijack an existing
-   `alice@acme.com` account that lives outside the team.
+   connection ids (never the email or the `sub`). This stops a team that
+   claimed a domain from linking users it has not added to the team. It is
+   not a proof of ownership of the account: a team `ADMIN` can add any
+   existing user to the team by id (`POST /api/teams/:id/members`, which
+   needs no consent from that user) and can then link that user by email on
+   a domain the team claimed, so the check does not protect against an
+   admin of a team that controls the IdP and the domain claim (see the
+   residual below).
 2. **Domain uniqueness across teams.** A domain can only be claimed by one
    SSO connection. Public free-mail domains (`gmail.com`, `outlook.com`, and
    a few others) are blocked outright. This prevents one team from silently
@@ -142,17 +150,31 @@ Three checks protect against the most common IdP-linked-account attacks:
    connection's team, also when the identity or a verified email matches;
    anyone else gets `not_provisioned` (no session, no membership, the
    identity is not rebound). Such a login never writes a membership row, so
-   a member who is removed while their login runs is not added back, and
-   `autoProvision` is the value stored when the login takes its lock, not
-   the one the callback read earlier. With `autoProvision=true` a user who
-   is not yet a member joins as `HUMAN_MEMBER`; an existing role is kept.
+   a member who is removed while their login runs is not added back (this
+   holds only with `autoProvision` off: with `autoProvision` on, a login
+   that matched the user by email or identity upserts the membership at the
+   end, so a member removed in that window comes back as `HUMAN_MEMBER`),
+   and `autoProvision` is the value stored when the login takes its lock,
+   not the one the callback read earlier. With `autoProvision=true` a user
+   who is not yet a member joins as `HUMAN_MEMBER`, unless an existing
+   account is matched only by its email (rule 1: that account must already
+   be a member); an existing role is kept.
 
 Residual, domain claims: a domain claim carries no proof of DNS ownership
 (there is no TXT record check), so a team can still claim a domain it does
 not own as long as no other connection holds it. That team can route
 `GET /auth/sso/discover` for the domain to its own IdP, and, with
-`autoProvision` on, provision new users with an address on that domain. It
-can no longer link or sign in existing users of other teams by email.
+`autoProvision` on, provision new users with an address on that domain.
+
+Residual, membership without consent: a team `ADMIN` can add any existing
+user to the team by id with `POST /api/teams/:id/members`; the user is not
+asked. Together with the missing DNS proof this leaves a known risk: an admin
+who claims a domain nobody else holds, adds an existing user by id and then
+signs in through their own IdP with that user's verified email is linked to
+that user's account (and reaches everything the user can reach). The
+membership check only stops a team from linking users it has not added.
+Closing this needs consent-based membership for existing users or DNS
+ownership proof for claimed domains.
 
 Residual, identities: identities are keyed by `sub` alone. The first connection that
 asserts a `sub` that has never been seen claims it, so an IdP of another
