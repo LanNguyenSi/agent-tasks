@@ -128,8 +128,9 @@ See [`mcp-server/README.md`](../mcp-server/README.md) for the full reference.
 
 > **Cross-repo PR guard.** `task_finish` and `task_submit_pr` reject a
 > `prUrl` whose owner/repo does not match the task's deliverable repo
-> (`deliverableRepo` when set, at create time or later by a project admin
-> through `PATCH /api/tasks/:id`, otherwise `project.githubRepo`).
+> (`deliverableRepo` when set, otherwise `project.githubRepo`). Only a human
+> project admin may set `deliverableRepo`, at create time or later through
+> `PATCH /api/tasks/:id`; an agent token or a non-admin caller gets `403`.
 > Bind the task to the right project before opening the PR.
 
 > **Merge endpoint and task status.** `task_merge` (`POST /api/tasks/:id/merge`)

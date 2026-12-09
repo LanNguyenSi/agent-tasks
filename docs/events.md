@@ -55,7 +55,7 @@ Every action lands in `AuditLog` with a `payload: JSON` and an optional `actorId
 | `task.unabandoned` | A project admin moved an `abandoned` task back to the workflow's initial state (`PATCH /tasks/:id`) |
 | `task.backlog_promoted` / `task.backlog_discarded` | Human `PATCH /tasks/:id` moved a `backlog` task to `open` (promote) or to `abandoned` (discard) |
 | `task.backlog_demoted` | Human `PATCH /tasks/:id` moved an unclaimed `open` task back to `backlog`; its pending signals are acknowledged |
-| `task.deliverable_repo_set` | Task created with a non-null `deliverableRepo` |
+| `task.deliverable_repo_set` | Task created (single create or batch import) with a non-null `deliverableRepo`; only a human project admin can create with it |
 | `task.deliverable_repo_changed` | `deliverableRepo` set, changed or cleared via `PATCH /tasks/:id` |
 | `task.foreign_pr_linked` | A write path linked a `prUrl` while the task's effective deliverable repo differs from `project.githubRepo` |
 | `task.debugFlavor.reclassified` | `reclassify=true` on `task_pickup` or `task_start` produced a different `debugFlavor` than the stored value |

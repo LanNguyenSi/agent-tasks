@@ -546,6 +546,9 @@ const deliverableRepoSchema = z
   .max(255)
   .regex(/^[^/\s]+\/[^/\s]+$/, "deliverableRepo must be in 'owner/repo' format");
 
+/** 403 message of the create routes (single, batch import, grounding router) when a caller that is not a human project admin names deliverableRepo. */
+export const DELIVERABLE_REPO_CREATE_REFUSAL = "Only project admins may set deliverableRepo";
+
 // A task status name as it arrives on a write. Deliberately unchecked here: the routes judge it against
 // the workflow (statusInputError), and a value of any kind (empty, over-long, not a string) still gets the
 // single invalid_value issue the old fixed list gave; that issue does not echo the value.
@@ -577,11 +580,12 @@ export const createTaskSchema = z.object({
   // pickup-time heuristic is skipped — `true` forces the grounding hint,
   // `false` suppresses it deterministically.
   debugFlavor: z.boolean().optional(),
-  // Cross-repo deliverable override (ADR-0010 §5c). Accepted from both
-  // agents and humans at create time — safe because post-create changes are
-  // human-project-admin-only (see updateTaskSchema / agentUpdateTaskSchema
-  // below). A value equal to the project's own githubRepo is a harmless
-  // no-op and is NOT rejected.
+  // Cross-repo deliverable override (ADR-0010 §5c). Create-time and
+  // post-create writes are both human-project-admin-only (the create routes
+  // check it before any insert, see DELIVERABLE_REPO_CREATE_REFUSAL; the
+  // PATCH lanes see updateTaskSchema / agentUpdateTaskSchema below). A value
+  // equal to the project's own githubRepo is refused for any other caller
+  // too, the check does not look at the value.
   deliverableRepo: deliverableRepoSchema.optional(),
 });
 
@@ -1198,6 +1202,15 @@ taskRouter.post(
       return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
     }
 
+    // deliverableRepo re-points where ciGreen/prMerged are measured, so a
+    // task created with it must come from a human project admin, the same
+    // rule the PATCH lanes apply after create (an agent never names it, a
+    // human needs the admin role). Any value counts, including the
+    // project's own repo, and nothing is created on refusal.
+    if (body.deliverableRepo !== undefined && !(await isProjectAdmin(actor, projectId))) {
+      return forbidden(c, DELIVERABLE_REPO_CREATE_REFUSAL);
+    }
+
     // An explicit status must be a state of the workflow the task will
     // follow (the pinned workflow, else the project default) or "backlog";
     // an unknown name is a 400 in the shape of a failed body validation.
@@ -1486,6 +1499,16 @@ taskRouter.post(
     // must not import tasks. Agents are scope-gated above (tasks:create).
     if (!(await requireProjectWrite(actor, projectId))) {
       return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+    }
+
+    // Same rule as single create: one item naming deliverableRepo from a
+    // caller who is not a human project admin refuses the whole batch, with
+    // nothing imported.
+    if (
+      body.tasks.some((item) => item.deliverableRepo !== undefined) &&
+      !(await isProjectAdmin(actor, projectId))
+    ) {
+      return forbidden(c, DELIVERABLE_REPO_CREATE_REFUSAL);
     }
 
     // Every explicit status must be a state of the project's workflow (or

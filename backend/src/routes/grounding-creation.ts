@@ -4,8 +4,8 @@ import { zValidate } from "../lib/z-validate.js";
 import { type Signal, type PrismaClient } from "@prisma/client";
 import type { AppVariables } from "../types/hono.js";
 import { maybeDeliverSignalWebhooks } from "../services/signal.js";
-import { batchImportSchema, createTaskSchema, importTaskSchema } from "./tasks.js";
-import { hasProjectAccess } from "../services/team-access.js";
+import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, importTaskSchema } from "./tasks.js";
+import { hasProjectAccess, hasProjectRole } from "../services/team-access.js";
 import { forbidden } from "../middleware/error.js";
 import { GroundingAccessError, groundingAuthority, groundingWorkflow, unavailable } from "../services/grounding-context.js";
 import { groundingTransaction, lockGroundingProjects } from "../services/grounding-transaction.js";
@@ -46,6 +46,11 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
         if ((actor.type === "agent" && !actor.scopes.includes("tasks:create")) || !await groundingAuthority.canWrite(actor, selection.projectId, db)) throw new GroundingAccessError("forbidden", 403);
         const raw: unknown = await c.req.json().catch(() => null);
         const items = batch ? z.object({ tasks: z.array(importTaskSchema).min(1).max(200) }).parse(raw).tasks : [createTaskSchema.parse(raw)];
+        // deliverableRepo is a human-project-admin field (the legacy creator's rule): one item naming it from any
+        // other caller refuses the whole batch before any transaction, whatever the value. Checked again under the
+        // lock below, next to the write check, so authority revoked in between is not honoured.
+        const namesDeliverableRepo = items.some(item => item.deliverableRepo !== undefined);
+        if (namesDeliverableRepo && !await hasProjectRole(actor, selection.projectId, "ADMIN", db)) return forbidden(c, DELIVERABLE_REPO_CREATE_REFUSAL);
         // The status vocabulary is the workflow's, so the body schema cannot judge it: check every item
         // here, before any transaction, so one unknown name refuses the whole batch with nothing created.
         // The legacy creator answers the same way (its body-validation 400, in this router's own 400 shape).
@@ -65,6 +70,7 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           const committed = await groundingTransaction(db, async tx => {
           await lockGroundingProjects(tx, [selection.projectId]);
           if (!await groundingAuthority.canWrite(actor, selection.projectId, tx)) throw new GroundingAccessError("forbidden", 403);
+          if (body.deliverableRepo !== undefined && !await hasProjectRole(actor, selection.projectId, "ADMIN", tx)) throw new GroundingAccessError("forbidden", 403, DELIVERABLE_REPO_CREATE_REFUSAL);
           const project = await tx.project.findUniqueOrThrow({ where: { id: selection.projectId } });
           // A transaction-local provisional row supplies the exact same workflow resolver as completion.
           // Rejection rolls it back, including dependencies and the externalRef key.
@@ -117,7 +123,7 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
         return c.json({ created: created.length, skipped: skipped.length, failed: errors.length, ids: created, skippedRefs: skipped, errors }, created.length > 0 ? 201 : errors.length > 0 ? 422 : 200);
       } catch (error) {
         if (error instanceof z.ZodError) return c.json({ error: "validation_error", details: error.issues }, 400);
-        if (error instanceof GroundingAccessError) return c.json({ error: error.code }, error.status);
+        if (error instanceof GroundingAccessError) return c.json({ error: error.code, ...(error.detail ? { message: error.detail } : {}) }, error.status);
         if (error instanceof GroundingReceiptVerificationError && error.code === "grounding_required") return c.json({ error: error.code, message: "Create an initial task first, then obtain a fresh direct attempt and complete it." }, 409);
         return c.json({ error: "grounding_verification_unavailable" }, 503);
       }

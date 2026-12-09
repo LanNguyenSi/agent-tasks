@@ -724,7 +724,7 @@ function crossRepoRejectedError(message: string, verbContext: string | undefined
     code: "cross_repo_pr_rejected",
     message,
     recipe:
-      "call task_submit_pr again with a prUrl on this project's own repo, or set deliverableRepo at create time when the deliverable is intentionally a different repo",
+      "call task_submit_pr again with a prUrl on this project's own repo; if the deliverable really is another repo, ask the operator (a human project admin) to set deliverableRepo, which agents cannot set",
     allowedNext: ["task_submit_pr"],
   });
 }
@@ -738,14 +738,14 @@ function crossRepoRejectedError(message: string, verbContext: string | undefined
 // route; backend/src/services/gates/pr-repo-matches-project.ts builds the
 // message). Backend code kept verbatim. No self-service fix exists for the
 // agent (setting deliverableRepo/githubRepo is a human write), so the recipe
-// sends the agent to ask the task creator or a team admin, and the only
+// sends the agent to ask a project admin, and the only
 // immediately callable verb is task_note.
 function noEffectiveRepoError(message: string): TeachingError {
   return buildTeachingError({
     code: "no_effective_repo",
     message,
     recipe:
-      "ask the task creator or a team admin to set the task's deliverableRepo or the project's githubRepo to an owner/repo value, then retry; until then leave the note on the task with task_note",
+      "ask a project admin (team ADMIN or PROJECT_ADMIN) to set the task's deliverableRepo or the project's githubRepo to an owner/repo value, then retry; until then leave the note on the task with task_note",
     allowedNext: ["task_note"],
   });
 }

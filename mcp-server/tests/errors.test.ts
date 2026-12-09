@@ -534,6 +534,23 @@ describe("mapBackendError catalog", () => {
     assertAllowedNextRegistered(err, registered);
   });
 
+  it("cross_repo_pr_rejected: the default recipe states the admin-only restriction and fits the recipe budget untruncated", () => {
+    const err = mapBackendError(400, {
+      error: "cross_repo_pr_rejected",
+      message: "PR points at other/repo, expected acme/agent-tasks.",
+    });
+    expect(err.error.recipe.length).toBeLessThanOrEqual(240);
+    expect(err.error.recipe.endsWith("...")).toBe(false);
+    expect(err.error.recipe).toContain("a human project admin");
+    expect(err.error.recipe).toContain("which agents cannot set");
+  });
+
+  it("no_effective_repo: the recipe fits the recipe budget untruncated", () => {
+    const err = mapBackendError(400, { error: "no_effective_repo", message: NO_EFFECTIVE_REPO_MESSAGE });
+    expect(err.error.recipe.length).toBeLessThanOrEqual(240);
+    expect(err.error.recipe.endsWith("...")).toBe(false);
+  });
+
   it("cross_repo_pr_rejected: verbContext 'pull_requests_create' names pull_requests_create instead of task_submit_pr, since that caller sent owner/repo, not a prUrl", () => {
     // rc-v1-C005 review round 1, finding #7: the default recipe/allowedNext
     // (task_submit_pr, talking about `prUrl`) misdirects a caller who hit
@@ -599,15 +616,15 @@ describe("mapBackendError catalog", () => {
     assertAllowedNextRegistered(err, registered);
   });
 
-  it("no_effective_repo: the recipe names both writable fields, sends the agent to ask the task creator or a team admin, and offers task_note (no self-service fix exists)", () => {
+  it("no_effective_repo: the recipe names both writable fields, sends the agent to ask a project admin (team ADMIN or PROJECT_ADMIN), and offers task_note (no self-service fix exists)", () => {
     const err = mapBackendError(400, {
       error: "no_effective_repo",
       message: NO_EFFECTIVE_REPO_MESSAGE,
     });
     expect(err.error.recipe).toContain("deliverableRepo");
     expect(err.error.recipe).toContain("githubRepo");
-    expect(err.error.recipe).toContain("task creator");
-    expect(err.error.recipe).toContain("team admin");
+    expect(err.error.recipe).toContain("project admin (team ADMIN or PROJECT_ADMIN)");
+    expect(err.error.recipe).not.toContain("task creator");
     expect(err.error.allowedNext).toEqual(["task_note"]);
     assertAllowedNextRegistered(err, registered);
   });

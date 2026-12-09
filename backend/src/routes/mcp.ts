@@ -506,7 +506,7 @@ function buildServer(token: string): McpServer {
           .max(255)
           .optional()
           .describe(
-            "Cross-repo deliverable override ('owner/repo'). Set only when this task's legitimate output is a PR in a DIFFERENT repo than the project's linked githubRepo (benchmark/measurement/docs tasks). Post-create changes are project-admin-only.",
+            "Cross-repo deliverable override ('owner/repo'). Set only when this task's legitimate output is a PR in a DIFFERENT repo than the project's linked githubRepo (benchmark/measurement/docs tasks). Only a human project admin may set it, at create or later: an agent token or a non-admin caller that passes it gets 403 and nothing is created, so ask the operator to set it.",
           ),
       },
     },

@@ -137,8 +137,11 @@ server-side `pull_requests_create` and PR comment calls also refuse with
 `deliverableRepo` is set (or the value is not `owner/repo`): set one of them
 first. Tasks
 whose legitimate deliverable is a PR in a *different* repo (benchmark/
-measurement/docs tasks) can set `deliverableRepo` at `task_create` time —
-the guard then compares against that repo instead. Merge automation still
+measurement/docs tasks) carry a `deliverableRepo` — the guard then compares
+against that repo instead. Only a human project admin may set it, at
+`task_create` time or later through `PATCH /api/tasks/:id`; an agent token (or
+any non-admin caller) that passes it gets `403` and no task is created, so
+ask the operator. Merge automation still
 refuses to merge a foreign deliverable; see
 [workflow-preconditions.md](workflow-preconditions.md#cross-repo-deliverable-override-deliverablerepo).
 
