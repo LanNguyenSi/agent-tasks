@@ -93,11 +93,11 @@ const updateProjectSchema = createProjectSchema.partial().omit({ teamId: true, s
   requireDistinctReviewer: z.boolean().optional(),
   /** @deprecated prefer `governanceMode`. Kept for backward compatibility. */
   soloMode: z.boolean().optional(),
-  // Phase 3 of the grounding-hint integration. Default false because the
-  // evidence ledger lives on a single host's filesystem; in multi-host
-  // deployments the backend cannot read what the agent wrote. Power users
-  // in single-host setups can flip it on per-project.
-  // See docs/adr/0013-grounding-finish-gate.md.
+  // Phase 3 of the grounding-hint integration. Default false: the gate
+  // reads the evidence ledger from the backend host's filesystem, so it
+  // works only when agents share that host; the Docker deployment always
+  // sees an empty ledger. A PATCH setting this true answers a warning
+  // (grounding_ledger_single_host). See ADR 0013.
   requireGroundingForDebug: z.boolean().optional(),
   // Respec verb (POST /api/tasks/:id/respec). Default false: only the
   // task's own creator may respec it. True relaxes that to any agent with
@@ -633,6 +633,14 @@ async function lockProjectAdminGrants(db: Prisma.TransactionClient, actor: Extra
   await db.$queryRaw`SELECT id FROM project_members WHERE "projectId" = ${project.id} AND "userId" = ${actor.userId} FOR SHARE`;
 }
 
+// ADR 0013 deployment limit, stated in the PATCH answer so an operator who
+// flips the flag on the wrong deployment learns it from the response.
+const GROUNDING_LEDGER_SINGLE_HOST_WARNING = {
+  code: "grounding_ledger_single_host",
+  message:
+    "The grounding finish gate reads the evidence ledger from the backend host's filesystem, so it works only when the agents run on that same host. The Docker deployment mounts no ledger volume: the backend always sees an empty ledger, and every debug-flavored finish there answers 409 grounding_required. See docs/adr/0013-grounding-finish-gate.md.",
+};
+
 projectRouter.patch("/projects/:id", zValidate("json", updateProjectSchema), async (c) => {
   const actor = c.get("actor");
   if (actor.type === "agent") return forbidden(c, "Agents cannot update projects");
@@ -685,6 +693,11 @@ projectRouter.patch("/projects/:id", zValidate("json", updateProjectSchema), asy
   }
   if (Object.keys(result.changes).length > 0) {
     void logAuditEvent({ action: "project.updated", actorId: actor.userId, projectId, payload: { changes: result.changes } });
+  }
+  // Computed from the request body, not the stored value: the flag was
+  // already persisted above, and a refused PATCH never reaches this point.
+  if (body.requireGroundingForDebug === true) {
+    return c.json({ project: redactProject(result.updated), warnings: [GROUNDING_LEDGER_SINGLE_HOST_WARNING] });
   }
   return c.json({ project: redactProject(result.updated) });
 });

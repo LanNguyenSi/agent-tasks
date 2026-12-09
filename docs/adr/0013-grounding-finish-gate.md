@@ -90,6 +90,22 @@ additive and has no caller in this decision's legacy gate.
   session ids exists. That bridge is a separate follow-up and is not part of
   this decision.
 
+### Deployment limit
+
+The finish gate reads the evidence ledger from the backend host's
+filesystem (`getLedgerSummary` opens the SQLite file under the backend
+process's `$HOME`), so the flag can only have its intended effect when the
+backend and the agents run on one host's filesystem. The production Docker
+deployment (`docker-compose.prod.yml`) mounts only the postgres and uploads
+volumes: by decision there is no ledger volume, the backend image never
+sees agent ledgers, its ledger is always empty, and every debug-flavored
+finish on an opted-in project there answers `409 grounding_required`.
+Because the flag is stored and accepted unchanged, a
+`PATCH /api/projects/:id` whose body sets `requireGroundingForDebug: true`
+answers an additive `warnings` entry (`code:
+"grounding_ledger_single_host"`) naming this limit; refused PATCHes carry
+no warning, and the flag itself is unaffected by the warning.
+
 ## Amendment: the finish route drops the session-phase requirement
 
 Decided 2026-10-17 (option b of three considered).

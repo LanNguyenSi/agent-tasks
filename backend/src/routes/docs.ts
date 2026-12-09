@@ -854,7 +854,7 @@ export const openApiSpec = {
         tags: ["Projects"],
         summary: "Update project settings",
         description:
-          "Humans with project ADMIN only. Partial update: only the fields present are changed. The body is documented here only for riskModifiers. The other updatable fields are defined by updateProjectSchema in backend/src/routes/projects.ts and are not described here yet; the Project schema is the response shape, not the update body, and non-updatable fields such as slug or teamId are ignored. Changing githubRepo additionally requires the acting user's own GitHub connection to be able to read the new repository (checked only when the value changes; existing links are not re-checked).",
+          "Humans with project ADMIN only. Partial update: only the fields present are changed. The body is documented here only for riskModifiers. The other updatable fields are defined by updateProjectSchema in backend/src/routes/projects.ts and are not described here yet; the Project schema is the response shape, not the update body, and non-updatable fields such as slug or teamId are ignored. Changing githubRepo additionally requires the acting user's own GitHub connection to be able to read the new repository (checked only when the value changes; existing links are not re-checked). A successful PATCH whose body carries requireGroundingForDebug: true answers one extra key, warnings: [{ code, message }] with the code grounding_ledger_single_host, naming that the grounding finish gate reads the evidence ledger from the backend host's filesystem (so it works only when agents run on that host) and that the Docker deployment always sees an empty ledger; every other answer, including a refused one, has no warnings key.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -882,7 +882,7 @@ export const openApiSpec = {
               "application/json": {
                 schema: {
                   type: "object",
-                  properties: { project: { $ref: "#/components/schemas/Project" } },
+                  properties: { project: { $ref: "#/components/schemas/Project" }, warnings: { type: "array", description: "Present only when the body set requireGroundingForDebug to true; one entry, code grounding_ledger_single_host: the grounding finish gate reads the evidence ledger from the backend host's filesystem only, and the Docker deployment always sees an empty ledger", items: { type: "object", properties: { code: { type: "string", enum: ["grounding_ledger_single_host"] }, message: { type: "string" } }, required: ["code", "message"] } } },
                   required: ["project"],
                 },
               },
