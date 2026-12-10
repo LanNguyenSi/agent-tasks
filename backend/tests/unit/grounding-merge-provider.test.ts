@@ -63,6 +63,7 @@ it.each([
   { status: 500, body: mergedBody },
   { status: 302, body: mergedBody },
   { status: 200, body: { merged: false, sha: "b".repeat(40) } },
+  { status: 200, body: { merged: true, sha: "not-a-commit-sha" } },
 ])("merge never succeeds on $status with a $body response", async ({ status, body }) => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(body, { status })));
   await expect(provider.merge(input, "token")).rejects.toBeInstanceOf(Error);
