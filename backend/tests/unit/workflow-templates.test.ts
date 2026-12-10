@@ -374,6 +374,17 @@ describe("coding-agent template", () => {
     expect(forward.sort()).toEqual(["implement->test", "open->spec", "plan->implement", "review->done", "spec->plan", "test->review"]);
   });
 
+  it.each([
+    ["implement", "plan", "Revisit plan"],
+    ["test", "implement", "Fix failures"],
+  ])("its backward edge %s -> %s exists as an ungated edge", (from, to, label) => {
+    const edge = transition(def, from, to);
+    expect(edge, `${from}->${to}`).toBeDefined();
+    expect(edge?.label).toBe(label);
+    expect(edge?.requires).toBeUndefined();
+    expect(isForwardMove(def, from, to)).toBe(false);
+  });
+
   it("lists its stages in pipeline order, so task_advance walks spec -> plan -> implement -> test one forward edge at a time", () => {
     expect(advanceTargetsFrom(def, "spec")).toEqual(["plan"]);
     expect(advanceTargetsFrom(def, "plan")).toEqual(["implement"]);

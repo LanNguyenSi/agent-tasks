@@ -57,8 +57,14 @@ it("rejects oversized streamed bodies and unsafe paths before network", async ()
   for (const repo of ["../repo", "acme/..", "acme/repo?evil", "https://evil.test/a"]) await expect(provider.merge({ ...input, repo }, "token")).rejects.toBeInstanceOf(Error);
   expect(fetcher).not.toHaveBeenCalled();
 });
-it.each([409, 500, 302])("provider %s response never becomes merge success", async status => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("rejected", { status })));
+const mergedBody = { merged: true, sha: "b".repeat(40) };
+it.each([
+  { status: 409, body: mergedBody },
+  { status: 500, body: mergedBody },
+  { status: 302, body: mergedBody },
+  { status: 200, body: { merged: false, sha: "b".repeat(40) } },
+])("merge never succeeds on $status with a $body response", async ({ status, body }) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(body, { status })));
   await expect(provider.merge(input, "token")).rejects.toBeInstanceOf(Error);
 });
 it("transport timeouts propagate without an internal redispatch", async () => {
