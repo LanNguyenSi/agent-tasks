@@ -48,8 +48,10 @@
 # `CMD ["node", "dist/does-not-exist.js"]`) or a missing runtime COPY MUST
 # turn this script red via the container-exit gate or the health-poll
 # timeout; a failing migrate CMD MUST turn it red via the migrate gate;
-# dropping the engine download from Dockerfile.migrate MUST turn it red at the
-# offline step; removing `USER node` from the backend prod stage (or from
+# a migrate image that goes back to downloading the Prisma engines when it
+# starts MUST turn it red at the offline step (an image that lacks them
+# altogether already fails the online migrate gate, the engines directory
+# being unwritable for the non-root user); removing `USER node` from the backend prod stage (or from
 # Dockerfile.migrate),
 # or writing the migrate user as `USER 0000`, MUST turn it red at the non-root
 # steps.
@@ -118,7 +120,7 @@ cleanup() {
   CLEANED_UP=1
   echo "--- cleanup: compose down (project ${COMPOSE_PROJECT}) ---"
   compose_cmd down -v --remove-orphans >/dev/null 2>&1 || true
-  docker rm -f "${COMPOSE_PROJECT}-offline-migrate" "${COMPOSE_PROJECT}-offline-db" >/dev/null 2>&1 || true
+  docker rm -fv "${COMPOSE_PROJECT}-offline-migrate" "${COMPOSE_PROJECT}-offline-db" >/dev/null 2>&1 || true
   docker network rm "${COMPOSE_PROJECT}-offline" >/dev/null 2>&1 || true
   docker rmi -f "${COMPOSE_PROJECT}-backend:latest" "${COMPOSE_PROJECT}-migrate:latest" >/dev/null 2>&1 || true
 }
@@ -209,10 +211,11 @@ echo "migrate image runs as uid ${migrate_uid} (not root)"
 # Egress is for the build, not for the start: the engines are baked into the
 # image. Run its own CMD where nothing can leave the host: an --internal
 # network holding only a throwaway Postgres (the image compose runs as `db`).
-# A schema engine or query engine that is missing makes `prisma db push` try the
-# Prisma CDN, which cannot be reached here, so the run fails. The probe first
-# proves the network really has no way out, so the check cannot pass for a
-# reason other than the baked engines.
+# A migrate image that downloads the engines when it starts (the state before
+# they were baked in) cannot reach the Prisma CDN here, so the run fails. The
+# probe first proves the network really has no way out: it must run and report
+# that its fetch was rejected, any other result fails the run, so the check
+# cannot pass for a reason other than the baked engines.
 echo "--- migrate-offline: full CMD on a network without internet (timeout ${MIGRATE_TIMEOUT_SECS}s) ---"
 offline_start=$(date +%s)
 offline_net="${COMPOSE_PROJECT}-offline"
@@ -235,14 +238,23 @@ if ! docker run -d --name "${offline_db}" --network "${offline_net}" \
   fail "could not start the throwaway Postgres for the offline migrate run" migrate
 fi
 until docker exec "${offline_db}" pg_isready -h 127.0.0.1 -U agent_tasks -d agent_tasks >/dev/null 2>&1; do
+  if [ "$(docker inspect -f '{{.State.Running}}' "${offline_db}" 2>/dev/null)" != "true" ]; then
+    docker logs "${offline_db}" >&2 || true
+    fail "the throwaway Postgres for the offline migrate run exited before it became ready" migrate
+  fi
   if [ "$(($(date +%s) - offline_start))" -ge "${MIGRATE_TIMEOUT_SECS}" ]; then
     fail "the throwaway Postgres for the offline migrate run did not become ready" migrate
   fi
   sleep "${POLL_INTERVAL_SECS}"
 done
-if docker run --rm --network "${offline_net}" --entrypoint node "${migrate_image}" \
-  -e "fetch('https://binaries.prisma.sh/', { signal: AbortSignal.timeout(8000) }).then(() => process.exit(0), () => process.exit(1))" >/dev/null 2>&1; then
-  fail "the offline network can reach the internet, so the offline migrate run would prove nothing" migrate
+probe_js="fetch('https://binaries.prisma.sh/', { signal: AbortSignal.timeout(8000) }).then(() => console.log('PROBE_REACHED'), (e) => console.log(e && e.name === 'TimeoutError' ? 'PROBE_TIMEOUT' : 'PROBE_REJECTED'))"
+if ! probe_out=$(docker run --rm --network "${offline_net}" --entrypoint node "${migrate_image}" -e "${probe_js}" 2>&1); then
+  echo "${probe_out}" >&2
+  fail "the egress probe container did not run, so the offline network is unproven" migrate
+fi
+if [ "${probe_out}" != "PROBE_REJECTED" ]; then
+  echo "${probe_out}" >&2
+  fail "the offline network is not proven to be cut off (probe said '${probe_out}'), so the offline migrate run would prove nothing" migrate
 fi
 if ! docker run -d --name "${offline_mig}" --network "${offline_net}" \
   -e "DATABASE_URL=postgresql://agent_tasks:${POSTGRES_PASSWORD}@${offline_db}:5432/agent_tasks" \
@@ -263,7 +275,7 @@ done
 offline_code=$(docker inspect -f '{{.State.ExitCode}}' "${offline_mig}")
 if [ "${offline_code}" != "0" ]; then
   docker logs "${offline_mig}" >&2 || true
-  fail "migrate exited with code ${offline_code} on a network without internet (is a Prisma engine missing from the image, so prisma db push downloads it at start?)" migrate
+  fail "migrate exited with code ${offline_code} on a network without internet (does prisma db push download the Prisma engines at start instead of finding them in the image?)" migrate
 fi
 echo "migrate completed offline (exit 0) after $(($(date +%s) - offline_start))s"
 

@@ -12,9 +12,12 @@ COPY backend/prisma backend/prisma
 # no outbound traffic would fail the push (and a rollback with it). Run only
 # the @prisma/engines download script, not the install scripts of every
 # package, so the build needs egress and the container start does not. The
-# check fails the build when the schema engine is missing afterwards.
+# script logs a failed download and still exits 0, so the check after it fails
+# the build when either the schema engine or the query engine is missing. The
+# download cache under /root is removed in the same layer.
 RUN node node_modules/@prisma/engines/scripts/postinstall.js \
- && ls node_modules/@prisma/engines/schema-engine-* >/dev/null
+ && ls node_modules/@prisma/engines/schema-engine-* node_modules/@prisma/engines/libquery_engine-* >/dev/null \
+ && rm -rf /root/.cache/prisma
 USER node
 # No --accept-data-loss: a schema change Prisma judges destructive makes the
 # push exit non-zero, so this one-shot fails and the backend (which waits on

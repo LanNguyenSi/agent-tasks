@@ -97,7 +97,7 @@ jobs:
     name: Backend prod images
     runs-on: ubuntu-latest
     # Backstop, not a measured budget: the script bounds its own phases
-    # (migrate 120s, ready-poll 60s, health-poll 60s) around the image builds.
+    # (migrate 120s, offline migrate run 120s, ready-poll 60s, health-poll 60s) around the image builds.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
