@@ -23,8 +23,10 @@ export class RegistrationClosedError extends Error {
  * closes it, so an unset switch (and a partial config in a test) is open.
  * Every function here that inserts a `User` row checks this first, inside
  * itself; routes may also ask it up front to answer before doing any work.
- * SSO auto-provisioning (services/sso.ts) deliberately does not: a team
- * admin turned it on for that team.
+ * SSO auto-provisioning (services/sso.ts) does not ask: its autoProvision
+ * flag defaults to on and any signed-in user can set up a connection while
+ * SSO_ENCRYPTION_KEY is set, so a closed instance still has to deal with
+ * SSO separately (docs/self-hosting.md).
  */
 export function isRegistrationOpen(): boolean {
   return config.ALLOW_REGISTRATION !== false;

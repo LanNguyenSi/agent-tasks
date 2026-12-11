@@ -14,6 +14,12 @@ SSO is additive — existing email/password and GitHub login paths continue to
 work, and a user can log in to the same underlying account via any configured
 method.
 
+`ALLOW_REGISTRATION=false` does not stop SSO from creating users: a login
+through a connection with `autoProvision` on (the default) creates the user.
+Instances that closed registration should leave `SSO_ENCRYPTION_KEY` unset or
+switch `autoProvision` off on every connection, see
+[self-hosting.md](self-hosting.md#closing-registration).
+
 ## How it works
 
 ```

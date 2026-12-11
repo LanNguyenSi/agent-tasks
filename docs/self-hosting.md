@@ -223,6 +223,16 @@ would let you in, so start open:
 3. Set `ALLOW_REGISTRATION=false` in `.env` and recreate the backend
    (`docker compose -f docker-compose.prod.yml up -d backend`). The variable
    is read at start, so it takes effect with the restart.
+4. Check the result: `GET /api/auth/registration` must answer
+   `{"open":false}`. A misspelled variable name is not an error, it is simply
+   ignored and the instance stays open, so look at that answer once.
+
+While registration was open, anyone who could reach the instance may have
+created an account; review the user list before you close it.
+
+To admit a new person later, reopen briefly: remove the variable (or set it
+to `true`), restart the backend, let them register or sign in with GitHub,
+then close it again the same way.
 
 **What closed means.**
 
@@ -242,10 +252,24 @@ would let you in, so start open:
   one" when it says closed. If that request fails, the page behaves as on an
   open instance; the backend refuses regardless.
 
-**SSO is not covered.** A team admin who turned on `autoProvision` for the
-team's SSO connection (`docs/enterprise-sso.md`) did so on purpose: a login
-through that team's identity provider still creates the user, closed or not.
-To stop that too, switch `autoProvision` off on the connection.
+**SSO is not covered, and it can still create accounts on a closed
+instance.** `autoProvision` on a team's SSO connection (`docs/enterprise-sso.md`)
+is on by default: the schema default, the checkbox on the settings page, and
+a PUT that leaves the field out all set it to on. A login through such a
+connection creates a user whatever `ALLOW_REGISTRATION` says. Who can set
+one up: any signed-in user can create a team and becomes its admin, a team
+admin can create an agent token with the `sso:admin` scope, and while
+`SSO_ENCRYPTION_KEY` is set that token can connect an identity provider the
+person controls. So on an instance with `SSO_ENCRYPTION_KEY` set, closing
+registration alone does not keep outsiders out. What to do:
+
+- If you do not use SSO, leave `SSO_ENCRYPTION_KEY` unset. A new connection
+  cannot be created then (the endpoint answers `503`). It also stops sign-ins
+  through connections that already exist, because their client secret can no
+  longer be decrypted and the sign-in ends on the SSO failure error page.
+- If you use SSO, switch `autoProvision` off on every existing connection,
+  and send `autoProvision: false` again on every later PUT, since an omitted
+  field sets it back to on. A team admin can switch it back on.
 
 ## Outbound traffic: build time, not start time
 

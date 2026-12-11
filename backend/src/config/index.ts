@@ -70,8 +70,10 @@ const configSchema = z.object({
   // (the long-standing behaviour); "false" closes the three account-creating
   // paths (POST /api/auth/register, the first GitHub sign-in, POST
   // /api/auth/register-from-project-pilot). Existing users keep signing in on
-  // every path. SSO auto-provisioning of a team (autoProvision on its SSO
-  // connection, switched on deliberately by a team admin) is not affected.
+  // every path. SSO auto-provisioning (services/sso.ts) is not covered: the
+  // autoProvision flag of a team's SSO connection defaults to on, and any
+  // signed-in user can create a team and, while SSO_ENCRYPTION_KEY is set,
+  // connect an identity provider. See docs/self-hosting.md.
   ALLOW_REGISTRATION: registrationSwitch,
   // Number of trusted reverse-proxy hops in front of the backend (e.g. 1
   // for a single Traefik instance). X-Forwarded-For is appended-to by each

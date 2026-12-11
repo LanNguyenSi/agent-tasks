@@ -21,6 +21,9 @@ const h = vi.hoisted(() => ({
   users: [] as Array<Record<string, unknown>>,
   created: [] as Array<Record<string, unknown>>,
   lookups: { count: 0 },
+  // The e-mail GitHub reports for the signed-in account; null is an account
+  // without a public e-mail address.
+  githubEmail: "octo@example.com" as string | null,
 }));
 
 vi.mock("../../src/config/index.js", () => ({
@@ -69,7 +72,7 @@ vi.mock("../../src/services/github-oauth.js", () => ({
     login: "octocat",
     name: "Octo",
     avatar_url: "https://gh/u",
-    email: "octo@example.com",
+    email: h.githubEmail,
   })),
 }));
 
@@ -109,6 +112,7 @@ beforeEach(() => {
   h.created.length = 0;
   h.lookups.count = 0;
   h.allowlist.length = 0;
+  h.githubEmail = "octo@example.com";
   h.cfg.ALLOW_REGISTRATION = true;
 });
 
@@ -176,17 +180,21 @@ describe("GET /github/callback (login intent)", () => {
   const callback = () =>
     authRouter.request("/github/callback?code=C&state=S", { headers: { Cookie: CALLBACK_COOKIES } });
 
-  it.each<[string, Switch, Existing | "github-id", string, number]>([
-    // name, switch, existing user, Location, rows created
-    ["open, new GitHub user: account created", "open", "none", "http://localhost:3000/home", 1],
-    ["open, known GitHub id: signed in", "open", "github-id", "http://localhost:3000/home", 0],
-    ["open, known e-mail: linked and signed in", "open", "same-email", "http://localhost:3000/home", 0],
-    ["closed, new GitHub user: error page, nothing created", "closed", "none", "http://localhost:3000/auth/error?reason=registration_closed", 0],
-    ["closed, known GitHub id: still signed in", "closed", "github-id", "http://localhost:3000/home", 0],
-    ["closed, known e-mail: still linked and signed in", "closed", "same-email", "http://localhost:3000/home", 0],
-  ])("%s", async (_name, value, existing, location, created) => {
+  it.each<[string, Switch, Existing | "github-id", string, number, boolean]>([
+    // name, switch, existing user, Location, rows created, GitHub account has no public e-mail
+    ["open, new GitHub user: account created", "open", "none", "http://localhost:3000/home", 1, false],
+    ["open, known GitHub id: signed in", "open", "github-id", "http://localhost:3000/home", 0, false],
+    ["open, known e-mail: linked and signed in", "open", "same-email", "http://localhost:3000/home", 0, false],
+    ["closed, new GitHub user: error page, nothing created", "closed", "none", "http://localhost:3000/auth/error?reason=registration_closed", 0, false],
+    ["closed, known GitHub id: still signed in", "closed", "github-id", "http://localhost:3000/home", 0, false],
+    ["closed, known e-mail: still linked and signed in", "closed", "same-email", "http://localhost:3000/home", 0, false],
+    ["open, new GitHub user without a public e-mail: account created", "open", "none", "http://localhost:3000/home", 1, true],
+    ["closed, new GitHub user without a public e-mail: error page, nothing created", "closed", "none", "http://localhost:3000/auth/error?reason=registration_closed", 0, true],
+    ["closed, known GitHub id without a public e-mail: still signed in", "closed", "github-id", "http://localhost:3000/home", 0, true],
+  ])("%s", async (_name, value, existing, location, created, noEmail) => {
     setSwitch(value);
     seed(existing);
+    if (noEmail) h.githubEmail = null;
     const res = await callback();
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe(location);
@@ -206,18 +214,22 @@ describe("POST /register-from-project-pilot", () => {
       body: JSON.stringify({ githubAccessToken: "gh-token" }),
     });
 
-  it.each<[string, Switch, Existing | "github-id", string[], number, string | null, number]>([
-    // name, switch, existing user, allowlist, status, error code, rows created
-    ["open, new user: provisioned", "open", "none", [], 200, null, 1],
-    ["open, known user: signed in", "open", "github-id", [], 200, null, 0],
-    ["closed, new user: refused", "closed", "none", [], 403, "registration_closed", 0],
-    ["closed, new user on the allowlist: refused too", "closed", "none", ["octocat"], 403, "registration_closed", 0],
-    ["closed, known user: still signed in", "closed", "github-id", [], 200, null, 0],
-    ["closed, known e-mail: still linked and signed in", "closed", "same-email", [], 200, null, 0],
-    ["closed, login off the allowlist: the allowlist answer wins", "closed", "none", ["someone-else"], 403, "forbidden_github_login", 0],
-  ])("%s", async (_name, value, existing, allowlist, status, error, created) => {
+  it.each<[string, Switch, Existing | "github-id", string[], number, string | null, number, boolean]>([
+    // name, switch, existing user, allowlist, status, error code, rows created, GitHub account has no public e-mail
+    ["open, new user: provisioned", "open", "none", [], 200, null, 1, false],
+    ["open, known user: signed in", "open", "github-id", [], 200, null, 0, false],
+    ["closed, new user: refused", "closed", "none", [], 403, "registration_closed", 0, false],
+    ["closed, new user on the allowlist: refused too", "closed", "none", ["octocat"], 403, "registration_closed", 0, false],
+    ["closed, known user: still signed in", "closed", "github-id", [], 200, null, 0, false],
+    ["closed, known e-mail: still linked and signed in", "closed", "same-email", [], 200, null, 0, false],
+    ["closed, login off the allowlist: the allowlist answer wins", "closed", "none", ["someone-else"], 403, "forbidden_github_login", 0, false],
+    ["open, new user without a public e-mail: provisioned", "open", "none", [], 200, null, 1, true],
+    ["closed, new user without a public e-mail: refused", "closed", "none", [], 403, "registration_closed", 0, true],
+    ["closed, known user without a public e-mail: still signed in", "closed", "github-id", [], 200, null, 0, true],
+  ])("%s", async (_name, value, existing, allowlist, status, error, created, noEmail) => {
     setSwitch(value);
     seed(existing);
+    if (noEmail) h.githubEmail = null;
     h.allowlist.push(...allowlist);
     const res = await post();
     expect(res.status).toBe(status);

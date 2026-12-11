@@ -47,9 +47,12 @@ describe("sign-in page registration link", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Create one" })).toBeNull());
     expect(screen.queryByText(/No account yet\?/)).toBeNull();
     expect(screen.getByRole("link", { name: /Continue with GitHub/ })).toBeTruthy();
+    // An ordinary closed page load shows no notice and moves no focus.
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
   });
 
-  it("closed answer arriving after the visitor opened the register form: back to sign in, no toggle", async () => {
+  it("closed answer arriving after the visitor opened the register form: back to sign in with a notice, focus on the e-mail field, no toggle", async () => {
     let answer: (open: boolean) => void = () => {};
     vi.mocked(getRegistrationOpen).mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
     render(<AuthPage />);
@@ -61,5 +64,8 @@ describe("sign-in page registration link", () => {
     await screen.findByRole("heading", { name: "Sign in" });
     expect(screen.queryByRole("button", { name: "Create one" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeNull();
+    // The visitor is told why the form went away, and keeps their place.
+    expect(screen.getByRole("status").textContent).toContain("Registration is closed");
+    expect(document.activeElement).toBe(screen.getByLabelText("Email"));
   });
 });
