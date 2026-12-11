@@ -198,6 +198,89 @@ instance that wrote the dump. If the key may have leaked, change both
 unreadable and users reconnect GitHub (revoke the old tokens on GitHub too if
 the database content may have leaked as well).
 
+## Closing registration
+
+By default anyone who can reach the instance can create an account:
+`POST /api/auth/register` (the "Create one" link on the sign-in page), the
+first GitHub sign-in and the identity-broker endpoint
+`POST /api/auth/register-from-project-pilot` each create a user when none
+exists. A self-hosted instance that should only serve people it already
+knows turns this off with `ALLOW_REGISTRATION=false`.
+
+**Values.** Unset or empty means open, the behaviour of every earlier
+version, so an existing instance changes only when you set the variable.
+`true` and `false` are read in any letter case (`FALSE` works); any other
+value (`no`, `0`, `off`) makes the backend refuse to start with a message that
+names the variable, so a typo cannot leave an instance open that you meant to
+close. `docker-compose.prod.yml` forwards the variable with an empty default.
+
+**First account.** A closed instance cannot create the account that
+would let you in, so start open:
+
+1. Deploy without the variable (or with `ALLOW_REGISTRATION=true`).
+2. Create the first account, either on the sign-in page or by signing in with
+   GitHub, and create your team.
+3. Set `ALLOW_REGISTRATION=false` in `.env` and recreate the backend
+   (`docker compose -f docker-compose.prod.yml up -d backend`). The variable
+   is read at start, so it takes effect with the restart.
+4. Check the result: `GET /api/auth/registration` must answer
+   `{"open":false}`. A misspelled variable name is not an error, it is simply
+   ignored and the instance stays open, so look at that answer once.
+
+While registration was open, anyone who could reach the instance may have
+created an account. No page lists all users, so look at the table once after
+closing:
+
+```bash
+docker compose -f docker-compose.prod.yml exec db \
+  psql -U agent_tasks -d agent_tasks \
+  -c 'SELECT login, email, "createdAt" FROM users ORDER BY "createdAt";'
+```
+
+To admit a new person later, reopen briefly: remove the variable (or set it
+to `true`), recreate the backend as in step 3 (`docker compose restart` keeps
+the old value), let them register or sign in with GitHub, then close it again
+the same way.
+
+**What closed means.**
+
+- `POST /api/auth/register` answers `403 registration_closed` for every
+  request, before it reads the body, looks the e-mail up or hashes the
+  password, so a known and an unknown address get the same answer.
+- A GitHub sign-in of a person who has no user yet ends on the error page
+  (`/auth/error?reason=registration_closed`) and creates nothing.
+- `POST /api/auth/register-from-project-pilot` answers `403
+  registration_closed` for a GitHub login that has no user yet, including a
+  login on `ALLOWED_GITHUB_LOGINS`.
+- People who already have an account sign in as before on all three paths.
+  Signing in with GitHub still links to an existing account that has the same
+  GitHub e-mail address, and "Connect GitHub" in the settings is unchanged.
+- The sign-in page asks `GET /api/auth/registration` (public; the answer is
+  `{ "open": true|false }` and nothing else) and hides "No account yet? Create
+  one" when it says closed. If that request fails, the page behaves as on an
+  open instance; the backend refuses regardless.
+
+**SSO is not covered, and it can still create accounts on a closed
+instance.** `autoProvision` on a team's SSO connection (`docs/enterprise-sso.md`)
+is on by default: the schema default, the checkbox on the settings page, and
+a PUT that leaves the field out all set it to on. A login through such a
+connection creates a user whatever `ALLOW_REGISTRATION` says. Who can set
+one up: any signed-in user can create a team and becomes its admin, a team
+admin can create an agent token with the `sso:admin` scope, and while
+`SSO_ENCRYPTION_KEY` is set that token can connect an identity provider the
+person controls. So on an instance with `SSO_ENCRYPTION_KEY` set, closing
+registration alone does not keep outsiders out:
+
+- Only an unset `SSO_ENCRYPTION_KEY` closes this path. A new connection
+  cannot be created then (the endpoint answers `503`), and sign-ins through
+  connections that already exist stop too, because their client secret can no
+  longer be decrypted.
+- With the key set, `autoProvision: false` stops new users for that one
+  connection only. Any signed-in user can add another connection in a team of
+  their own, so the instance is then as closed as you trust every member.
+  Send `autoProvision: false` again on every later PUT, since an omitted field
+  sets it back to on.
+
 ## Outbound traffic: build time, not start time
 
 The `migrate` image downloads the Prisma engines (schema engine and query

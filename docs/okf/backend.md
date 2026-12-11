@@ -3,7 +3,7 @@ type: module
 title: "backend: Hono API + Prisma"
 description: "Route layout, service/gate split, and the token-hash auth middleware behind every request."
 tags: [backend, hono, prisma, auth, routes]
-timestamp: 2026-12-11T07:48:19Z
+timestamp: 2026-12-11T08:40:14Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -35,7 +35,7 @@ sources:
   - docs/grounding-receipt-contract.md
 ---
 
-Framework is **Hono** (`hono@^4.13.20`), not Express, `backend/src/app.ts` builds a `Hono` app and mounts sub-routers with `app.route(prefix, router)`; `backend/src/server.ts` serves it via `@hono/node-server`. Config is a Zod schema in `backend/src/config/index.ts` (`DATABASE_URL`, `SESSION_SECRET` min 32 chars, `CORS_ORIGINS`, `TRUSTED_PROXY_HOPS`, etc.), fail-fast on missing/invalid env.
+Framework is **Hono** (`hono@^4.13.20`), not Express, `backend/src/app.ts` builds a `Hono` app and mounts sub-routers with `app.route(prefix, router)`; `backend/src/server.ts` serves it via `@hono/node-server`. Config is a Zod schema in `backend/src/config/index.ts` (`DATABASE_URL`, `SESSION_SECRET` min 32 chars, `CORS_ORIGINS`, `TRUSTED_PROXY_HOPS`, etc.), fail-fast on missing/invalid env. `ALLOW_REGISTRATION` (unset or empty = open) decides whether `createLocalUser` and `upsertUserFromGitHub` in `backend/src/services/user.ts` may insert a new user; SSO auto-provisioning is outside it and is on by default per connection (`docs/self-hosting.md`, "Closing registration").
 
 **Route mounting** (`app.ts`): `/api/health`, `/api/webhooks` (GitHub, signature-verified, no auth; the grounding GitHub webhook router when grounding is configured, otherwise the plain webhook router), `/` docsRouter (OpenAPI spec), `/api/auth` + `/api` (SSO), `/api/auth`, `/api` (teams, team invite admin), `/api/team-invites` (behind an Origin check for its POSTs: a present Origin outside `CORS_ORIGINS` is 403 before authentication, `hasForeignOrigin` in `lib/request-origin.ts`, the rule logout uses), `/api/agent-tokens`, `/api` (projects, project invites), `/api/invites`, `/api/admin` (shares), `/api` (grounding attempts, grounding task completion, grounding direct tasks, grounding creation, then **tasks**, workflows, boards, audit, signals), `/api/github` (the grounding GitHub router first when grounding is configured, then the GitHub router), `/api/mcp`.
 

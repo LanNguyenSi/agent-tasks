@@ -36,6 +36,8 @@ vi.mock("../../src/services/user.js", () => ({
   createLocalUser: vi.fn(),
   connectGitHubToExistingUser: vi.fn(),
   updateUserDelegation: vi.fn(),
+  isRegistrationOpen: () => true,
+  RegistrationClosedError: class RegistrationClosedError extends Error {},
 }));
 
 vi.mock("../../src/services/password.js", () => ({

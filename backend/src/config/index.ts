@@ -15,6 +15,22 @@ const trimmedOrUnset = (value: unknown) => {
   return trimmed === "" ? undefined : trimmed;
 };
 
+// ALLOW_REGISTRATION is a switch, not a z.coerce.boolean() value (that would
+// make the string "false" true). Unset, empty or whitespace-only means the
+// default (open); "true" and "false" are accepted in any letter case; any
+// other value refuses startup with the message below, so a typo like "no"
+// cannot silently leave a closed-by-intent instance open.
+const registrationSwitch = z.preprocess(
+  (value) => {
+    const trimmed = trimmedOrUnset(value);
+    return typeof trimmed === "string" ? trimmed.toLowerCase() : trimmed;
+  },
+  z
+    .enum(["true", "false"], { error: 'ALLOW_REGISTRATION must be "true" or "false" (or unset or empty for open)' })
+    .default("true")
+    .transform((value) => value === "true"),
+);
+
 const configSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().default(3001),
@@ -50,6 +66,15 @@ const configSchema = z.object({
   // (back-compat). Stop-gap until agent-tasks' existing multi-team model
   // is hardened for cross-user isolation of new OAuth arrivals.
   ALLOWED_GITHUB_LOGINS: z.string().default(""),
+  // Whether this instance creates new user accounts. Unset or empty = open
+  // (the long-standing behaviour); "false" closes the three account-creating
+  // paths (POST /api/auth/register, the first GitHub sign-in, POST
+  // /api/auth/register-from-project-pilot). Existing users keep signing in on
+  // every path. SSO auto-provisioning (services/sso.ts) is not covered: the
+  // autoProvision flag of a team's SSO connection defaults to on, and any
+  // signed-in user can create a team and, while SSO_ENCRYPTION_KEY is set,
+  // connect an identity provider. See docs/self-hosting.md.
+  ALLOW_REGISTRATION: registrationSwitch,
   // Number of trusted reverse-proxy hops in front of the backend (e.g. 1
   // for a single Traefik instance). X-Forwarded-For is appended-to by each
   // proxy, so all but the rightmost `hops` entries are client-controlled

@@ -24,6 +24,7 @@ vi.mock("../../src/lib/api", () => ({
   login: vi.fn(),
   register: vi.fn(),
   discoverSso: vi.fn(),
+  getRegistrationOpen: vi.fn().mockResolvedValue(true),
 }));
 
 import LandingPage from "../../src/app/page";

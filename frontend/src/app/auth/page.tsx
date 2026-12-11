@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   discoverSso,
   getCurrentUser,
+  getRegistrationOpen,
   login,
   register,
   type SsoDiscoverResult,
@@ -64,6 +65,12 @@ function AuthPageInner() {
   const [error, setError] = useState<string | null>(null);
   const [ssoMatch, setSsoMatch] = useState<SsoDiscoverResult | null>(null);
   const [redirectingToGithub, setRedirectingToGithub] = useState(false);
+  // Open until the instance says otherwise: a lookup that fails keeps "Create one".
+  const [registrationOpen, setRegistrationOpen] = useState(true);
+  // Set only when the instance answers "closed" while the visitor already has
+  // the register form open: the form is then replaced, so say why.
+  const [closedNotice, setClosedNotice] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
 
   // Reset the GitHub redirect button when the user navigates back from the
   // OAuth page (bfcache restore fires pageshow with persisted=true).
@@ -118,6 +125,26 @@ function AuthPageInner() {
       setCheckingSession(false);
     })();
   }, [router, redirectTarget]);
+
+  // A closed instance has no register form. A visitor who was already typing
+  // in it is moved back to sign in with a notice, and keeps their place: the
+  // e-mail field takes focus. An ordinary closed page load never was in
+  // register mode, so it shows no notice and moves no focus.
+  const modeRef = useRef(mode);
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+  useEffect(() => {
+    void (async () => {
+      if (await getRegistrationOpen()) return;
+      setRegistrationOpen(false);
+      if (modeRef.current !== "register") return;
+      setMode("login");
+      setError(null);
+      setClosedNotice(true);
+      emailRef.current?.focus();
+    })();
+  }, []);
 
   // Clear SSO match when switching to register mode.
   function switchMode(next: Mode) {
@@ -174,6 +201,12 @@ function AuthPageInner() {
       }
     >
       <div className="auth-form-grid">
+        {closedNotice && (
+          <AlertBanner tone="info" title="Registration is closed">
+            New accounts are not being created on this instance. Sign in if you already have one.
+          </AlertBanner>
+        )}
+
         {/* GitHub: primary CTA, always on top. Real loading/disabled semantics
             via aria-disabled + keydown guard + pageshow reset on back-navigation. */}
         <a
@@ -222,6 +255,7 @@ function AuthPageInner() {
 
           <FormField label="Email">
             <input
+              ref={emailRef}
               type="email"
               autoComplete="email"
               value={email}
@@ -280,16 +314,18 @@ function AuthPageInner() {
           </Button>
         </form>
 
-        <p className="auth-mode-toggle">
-          {mode === "login" ? "No account yet?" : "Already have an account?"}{" "}
-          <button
-            type="button"
-            className="auth-mode-toggle-btn"
-            onClick={() => switchMode(mode === "login" ? "register" : "login")}
-          >
-            {mode === "login" ? "Create one" : "Sign in"}
-          </button>
-        </p>
+        {registrationOpen && (
+          <p className="auth-mode-toggle">
+            {mode === "login" ? "No account yet?" : "Already have an account?"}{" "}
+            <button
+              type="button"
+              className="auth-mode-toggle-btn"
+              onClick={() => switchMode(mode === "login" ? "register" : "login")}
+            >
+              {mode === "login" ? "Create one" : "Sign in"}
+            </button>
+          </p>
+        )}
       </div>
     </AuthShell>
   );

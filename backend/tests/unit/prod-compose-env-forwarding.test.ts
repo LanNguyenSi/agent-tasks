@@ -222,3 +222,36 @@ describe("prod compose derives BACKEND_URL from APP_DOMAIN", () => {
     await expect(import("../../src/config/index.js")).rejects.toThrow();
   });
 });
+
+// ALLOW_REGISTRATION is forwarded as `${ALLOW_REGISTRATION:-}`: an unset
+// variable arrives as "", which the backend reads like unset, so a default
+// install keeps registration open. The switch has to be forwarded at all,
+// otherwise the prod .env value never reaches the backend and a closed
+// instance silently stays open.
+describe("prod compose forwards ALLOW_REGISTRATION", () => {
+  const origEnv = { ...process.env };
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    process.env = { ...origEnv };
+    vi.restoreAllMocks();
+  });
+
+  it("forwards it from the operator's .env with an empty default", () => {
+    expect(backendEnvironment().ALLOW_REGISTRATION).toBe("${ALLOW_REGISTRATION:-}");
+  });
+
+  it.each([
+    ["unset in .env: the empty forward leaves registration open", "", true],
+    ["false in .env: the operator value closes it", "false", false],
+  ])("%s", async (_name, forwarded, open) => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+    process.env.SESSION_SECRET = "a".repeat(32);
+    process.env.ALLOW_REGISTRATION = forwarded;
+    const { config } = await import("../../src/config/index.js");
+    expect(config.ALLOW_REGISTRATION).toBe(open);
+  });
+});
