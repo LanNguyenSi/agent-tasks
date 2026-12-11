@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Hono } from "hono";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppVariables } from "../../src/types/hono.js";
 import { groundingPostgres } from "../helpers/grounding-postgres.js";
 
@@ -32,6 +32,7 @@ vi.mock("../../src/config/index.js", () => ({ config: { NODE_ENV: "test", SESSIO
 
 import { createApp } from "../../src/app.js";
 import { createSessionToken } from "../../src/services/session.js";
+import { removeTeamMember } from "../../src/services/team-member-removal.js";
 
 let store: Awaited<ReturnType<typeof groundingPostgres>> | undefined;
 let app: Hono<{ Variables: AppVariables }>;
@@ -614,6 +615,15 @@ const remove = (who: Person | "anonymous" | { agent: string }, teamId: string, u
 
 const adminCount = (teamId: string) => db.teamMember.count({ where: { teamId, role: "ADMIN" } });
 
+/** Polls until `read` says yes; fails when it does not within `withinMs`. */
+async function eventually(read: () => Promise<boolean>, withinMs = 5000) {
+  for (const until = Date.now() + withinMs; Date.now() < until; ) {
+    if (await read()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`not within ${withinMs} ms`);
+}
+
 /** Polls until some statement is waiting for a lock that backend `pid` holds. */
 async function waitUntilBlockedBy(pid: number) {
   for (let i = 0; i < 200; i++) {
@@ -801,7 +811,7 @@ describe("DELETE /teams/:id/members/:userId", () => {
     { name: "a claim of one of the person's agent tokens under a merge", by: "admin", hold: "merge", claim: { claimedByAgentId: "token" } },
     { name: "a work claim of the person under a grounding finalization", by: "admin", hold: "grounding", claim: { claimedByUserId: "person" } },
     { name: "a work claim of someone who leaves, under a merge", by: "person", hold: "merge", claim: { claimedByUserId: "person" } },
-  ] as const)("$name stays pending: 200 and no access; a second removal releases it once the hold is gone, a third answers 404", async ({ by, hold, claim }) => {
+  ] as const)("$name stays pending: 200 and no access; once the hold is gone it is released without another call, and a call after that answers 404", async ({ by, hold, claim }) => {
     const admin = await person("admin");
     const leaver = await person("leaver");
     const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
@@ -855,20 +865,18 @@ describe("DELETE /teams/:id/members/:userId", () => {
 
     if (hold === "merge") await db.task.update({ where: { id: held.id }, data: { mergeReservedAt: null, mergeReservedByUserId: null } });
     else await db.groundingCohort.update({ where: { taskId: held.id }, data: { reservationId: null } });
-    const after = await remove(admin, teamId, leaver.id);
 
-    expect(after.status).toBe(200);
-    expect(await after.json()).toEqual({
-      success: true, alreadyRemoved: true, projectMembershipsRemoved: 0,
-      claimsReleased: byToken ? 0 : 1, agentTokensRevoked: 0, agentClaimsReleased: byToken ? 1 : 0, claimsPending: [],
-    });
+    // Nobody calls again: the removal keeps trying after its answer, and says so in one more event.
+    await eventually(async () => (await audit("team.member_removed", teamId)).length === 2, 20_000);
     expect(await db.task.findUniqueOrThrow({ where: { id: held.id } })).toMatchObject(
       Object.fromEntries(Object.keys(resolved).filter((key) => key !== "status").map((key) => [key, null])),
     );
+    // The call that only found the claim pending wrote no event.
+    expect((await audit("team.member_removed", teamId)).map((event) => event.payload).find((payload) => (payload as { alreadyRemoved: boolean }).alreadyRemoved)).toMatchObject({
+      userId: leaver.id, alreadyRemoved: true, afterAnswer: true, claimsReleased: byToken ? 0 : 1, agentClaimsReleased: byToken ? 1 : 0, claimsPending: 0,
+    });
     expect((await remove(admin, teamId, leaver.id)).status).toBe(404);
-    // One event for the removal, one for the call that released the rest; the call that only found it pending wrote none.
-    expect((await audit("team.member_removed", teamId)).map((event) => (event.payload as { alreadyRemoved: boolean }).alreadyRemoved).sort()).toEqual([false, true]);
-  });
+  }, 30_000);
 
   it("a claim in a project whose id is not a GUID stays pending at once, and the access is gone all the same", async () => {
     const admin = await person("admin");
@@ -896,11 +904,11 @@ describe("DELETE /teams/:id/members/:userId", () => {
     const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
     const p = await project(teamId);
     const work = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
-    // The access is gone; the release of the claim waits for this task row.
+    // The access is gone; the release of the claim does not get this task row.
     const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${work.id} FOR UPDATE`);
 
     const removal = remove(admin, teamId, leaver.id);
-    await waitUntilBlockedBy(holder.pid);
+    await eventually(async () => (await db.teamMember.count({ where: { teamId, userId: leaver.id } })) === 0);
     if (way === "team") await db.teamMember.create({ data: { teamId, userId: leaver.id, role: "HUMAN_MEMBER" } });
     else await db.projectMember.create({ data: { projectId: p.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: admin.id } });
     // Back in the team they make a token, and it claims a task: a live token is not one the removal ended.
@@ -916,34 +924,94 @@ describe("DELETE /teams/:id/members/:userId", () => {
     if (theirs) expect((await db.task.findUniqueOrThrow({ where: { id: theirs.id } })).claimedByAgentId).toBe(fresh!.id);
   });
 
-  it("a claim whose task another transaction holds beyond the time the removal has: 200 with the claim pending as retry, a second removal releases it", async () => {
+  it("a colleague keeps writing to the tasks the person holds, and one task row is held beyond the time the removal has: 200 with that claim pending as retry, and every claim is released afterwards without another call", async () => {
     const admin = await person("admin");
     const leaver = await person("leaver");
-    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
-    const free = await taskIn((await project(teamId)).id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
-    const stuck = await taskIn((await project(teamId)).id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const colleague = await person("colleague");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }, { id: colleague.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const tasks = [];
+    for (let i = 0; i < 5; i++) tasks.push(await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() }));
+    const stuck = tasks[2]!;
+    const claimsLeft = () => db.task.count({ where: { projectId: p.id, claimedByUserId: leaver.id } });
+    let stop = false;
+    const statuses = new Set<number>();
+    const writing = tasks.filter((task) => task.id !== stuck.id).map(async (task) => {
+      for (let n = 0; !stop; n++) statuses.add((await call(colleague, "PATCH", `/api/tasks/${task.id}`, { description: `edit ${n}` })).status);
+    });
     const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${stuck.id} FOR UPDATE`);
+    onTestFinished(async () => {
+      stop = true;
+      holder.release();
+      await Promise.all([...writing, holder.done]);
+    });
 
     const started = Date.now();
     const res = await remove(admin, teamId, leaver.id);
     const took = Date.now() - started;
-    holder.release();
-    await holder.done;
+    const body = (await res.json()) as { claimsReleased: number; claimsPending: { taskId: string; reason: string }[] };
+    const leftAtAnswer = await claimsLeft();
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      success: true, projectMembershipsRemoved: 0, claimsReleased: 1, agentTokensRevoked: 0, agentClaimsReleased: 0,
-      claimsPending: [{ taskId: stuck.id, title: stuck.title, reason: "retry", retryAfterSeconds: expect.any(Number) }],
-    });
     expect(took).toBeLessThan(5000);
+    // The busy task alone is left: the others were released around it.
+    expect(body).toMatchObject({ claimsReleased: 4, claimsPending: [{ taskId: stuck.id, title: stuck.title, reason: "retry", retryAfterSeconds: expect.any(Number) }] });
+    expect(leftAtAnswer).toBe(1);
     expect((await call(leaver, "GET", `/api/teams/${teamId}`)).status).toBe(403);
-    expect((await db.task.findUniqueOrThrow({ where: { id: free.id } })).claimedByUserId).toBeNull();
-    expect((await db.task.findUniqueOrThrow({ where: { id: stuck.id } })).claimedByUserId).toBe(leaver.id);
-    const again = await remove(admin, teamId, leaver.id);
-    expect(await again.json()).toMatchObject({ alreadyRemoved: true, claimsReleased: 1, claimsPending: [] });
-    expect((await db.task.findUniqueOrThrow({ where: { id: stuck.id } })).claimedByUserId).toBeNull();
+
+    // The row stays held for a while after the answer, the colleague goes on
+    // writing, and nobody calls the removal again.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(await claimsLeft()).toBe(1);
+    holder.release();
+    await holder.done;
+    await eventually(async () => (await claimsLeft()) === 0, 20_000);
+    await eventually(async () => (await audit("team.member_removed", teamId)).length === 2, 5000);
+    stop = true;
+    await Promise.all(writing);
+    expect([...statuses]).toEqual([200]);
+    const events = (await audit("team.member_removed", teamId)).map((event) => event.payload as { alreadyRemoved: boolean; claimsReleased: number });
+    expect(events.find((event) => event.alreadyRemoved)).toMatchObject({ afterAnswer: true, claimsReleased: body.claimsPending.length, claimsPending: 0 });
+    expect(await db.auditLog.count({ where: { action: "project.grounding.context_mutated", projectId: p.id } })).toBeGreaterThanOrEqual(2);
     expect((await remove(admin, teamId, leaver.id)).status).toBe(404);
-  });
+  }, 40_000);
+
+  it("other transactions take the project row one after another while the removal waits for it: it keeps its place in the line and releases the claim in the same call", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const work = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const lockProject = () => holding((tx) => tx.$queryRaw`SELECT id FROM projects WHERE id = ${p.id} FOR UPDATE`);
+    const second = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Four holders of a second each; each next one asks for the row as soon as the one before has it.
+    const first = await lockProject();
+    const line = (async () => {
+      let current = first;
+      for (let i = 0; i < 3; i++) {
+        const next = lockProject();
+        await second(1000);
+        current.release();
+        await current.done;
+        current = await next;
+      }
+      await second(1000);
+      current.release();
+      await current.done;
+    })();
+    await waitUntilBlockedBy(first.pid);
+
+    // The removal asks for the row behind the second holder and before the third.
+    const started = Date.now();
+    const res = await remove(admin, teamId, leaver.id);
+    const took = Date.now() - started;
+    await line;
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ claimsReleased: 1, claimsPending: [] });
+    expect(took).toBeLessThan(3000);
+    expect((await db.task.findUniqueOrThrow({ where: { id: work.id } })).claimedByUserId).toBeNull();
+  }, 30_000);
 
   it("no database connection comes free while a claim waits for its release: the removal still answers in its time, with the claim pending", async () => {
     const admin = await person("admin");
@@ -956,7 +1024,7 @@ describe("DELETE /teams/:id/members/:userId", () => {
     const rowHolder = await holding((tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${elsewhere} AND "userId" = ${busy.id} FOR UPDATE`);
 
     const removing = remove(admin, teamId, leaver.id);
-    await waitUntilBlockedBy(taskHolder.pid);
+    await eventually(async () => (await db.teamMember.count({ where: { teamId, userId: leaver.id } })) === 0);
     // Token creations in another team, each waiting for the held row on a
     // connection of its own: more of them than the pool has connections.
     const flood = Array.from({ length: 30 }, () => call(busy, "POST", "/api/agent-tokens", { teamId: elsewhere, name: "wait", scopes: [] }));
@@ -969,8 +1037,38 @@ describe("DELETE /teams/:id/members/:userId", () => {
 
     expect(answered?.status).toBe(200);
     expect(await answered?.json()).toMatchObject({ claimsReleased: 0, claimsPending: [{ taskId: stuck.id, reason: "retry" }] });
-    await remove(admin, teamId, leaver.id);
-    expect((await db.task.findUniqueOrThrow({ where: { id: stuck.id } })).claimedByUserId).toBeNull();
+    await eventually(async () => (await db.task.findUniqueOrThrow({ where: { id: stuck.id } })).claimedByUserId === null, 15_000);
+  }, 30_000);
+
+  it("the first step gets no database connection in its time: conflict within that time, and the person is still a member", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const busy = await person("busy");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const elsewhere = await team(busy);
+    const rowHolder = await holding((tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${elsewhere} AND "userId" = ${busy.id} FOR UPDATE`);
+    // Every other connection of the pool waits for the held row, the rest of the creations wait for a connection.
+    const flood = Array.from({ length: 30 }, () => call(busy, "POST", "/api/agent-tokens", { teamId: elsewhere, name: "wait", scopes: [] }));
+    const watch = store!.db;
+    await eventually(async () => {
+      const rows = await watch.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE ${rowHolder.pid} = ANY(pg_blocking_pids(pid))`;
+      return Number(rows[0]!.n) >= 9;
+    });
+
+    const started = Date.now();
+    // The service itself: the route reads the team first and would wait for a connection there.
+    const outcome = await Promise.race([
+      removeTeamMember({ teamId, actor: { type: "human", userId: admin.id }, targetUserId: leaver.id }).catch((error: unknown) => ({ threw: String(error) })),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+    ]);
+    const took = Date.now() - started;
+    rowHolder.release();
+    await rowHolder.done;
+    await Promise.all(flood);
+
+    expect(outcome).toEqual({ ok: false, reason: "conflict" });
+    expect(took).toBeLessThan(2500);
+    expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
   }, 30_000);
 
   it("a second removal by an admin releases only what nobody can give back: a claim in a project the person was let into again stays", async () => {

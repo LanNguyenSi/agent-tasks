@@ -378,7 +378,7 @@ describe("removing a member", () => {
   it.each([
     { name: "releases them", second: () => Promise.resolve({ alreadyRemoved: true as const, projectMembershipsRemoved: 0, claimsReleased: 2, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] }), after: /The remaining task claims of Ada Lovelace were released./, kept: false },
     { name: "finds nothing left (404)", second: () => Promise.reject(apiError(404, "Resource not found")), after: /No task claims of Ada Lovelace are left./, kept: false },
-    { name: "finds one still held", second: () => Promise.resolve({ alreadyRemoved: true as const, projectMembershipsRemoved: 0, claimsReleased: 1, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [PENDING] }), after: /The tasks are still held/, kept: true },
+    { name: "finds one still held", second: () => Promise.resolve({ alreadyRemoved: true as const, projectMembershipsRemoved: 0, claimsReleased: 1, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [PENDING] }), after: /The tasks are still being changed/, kept: true },
   ])("a removal that left claims pending says how many and offers to release them; the second call $name", async ({ second, after, kept }) => {
     mockRemove
       .mockResolvedValueOnce({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [PENDING, { ...PENDING, taskId: "t-2" }] })
@@ -388,9 +388,9 @@ describe("removing a member", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
 
-    // Removed, and told so; the claims a merge still holds are a warning of their own.
+    // Removed, and told so; the claims that are still there are a warning of their own.
     expect(await screen.findByText(/Ada Lovelace was removed from the team/)).toBeInTheDocument();
-    const warning = (await screen.findByText("2 task claims not released yet")).closest(".alert-banner") as HTMLElement;
+    const warning = (await screen.findByText("2 task claims of Ada Lovelace not released yet")).closest(".alert-banner") as HTMLElement;
     expect(warning).toHaveTextContent("Ada Lovelace has no access to the team any more.");
     expect(warning).toHaveTextContent(/pull request merge or another running change/);
     await user.click(within(warning).getByRole("button", { name: "Release the claims now" }));
@@ -398,8 +398,29 @@ describe("removing a member", () => {
     await waitFor(() => expect(mockRemove).toHaveBeenCalledTimes(2));
     expect(mockRemove).toHaveBeenLastCalledWith("team-1", "u-ada");
     expect(await screen.findByText(after)).toBeInTheDocument();
-    if (kept) expect(screen.getByText("1 task claim not released yet")).toBeInTheDocument();
+    if (kept) expect(screen.getByText("1 task claim of Ada Lovelace not released yet")).toBeInTheDocument();
     else expect(screen.queryByText(/not released yet/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the pending claims of one removed person, with their button, when the next member is removed without any", async () => {
+    mockRemove
+      .mockResolvedValueOnce({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [PENDING, { ...PENDING, taskId: "t-2" }] })
+      .mockResolvedValueOnce({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] })
+      .mockResolvedValueOnce({ alreadyRemoved: true as const, projectMembershipsRemoved: 0, claimsReleased: 2, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] });
+    const { user, dialog } = await openDialog("Ada Lovelace");
+    mockMembers.mockResolvedValue(MEMBERS.filter((m) => m.userId !== "u-ada"));
+    await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
+    await screen.findByText("2 task claims of Ada Lovelace not released yet");
+
+    await user.click(screen.getByRole("button", { name: "Remove bob from the team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove from team" }));
+    expect(await screen.findByText(/bob was removed from the team/)).toBeInTheDocument();
+
+    const warning = screen.getByText("2 task claims of Ada Lovelace not released yet").closest(".alert-banner") as HTMLElement;
+    await user.click(within(warning).getByRole("button", { name: "Release the claims now" }));
+    await waitFor(() => expect(mockRemove).toHaveBeenCalledTimes(3));
+    expect(mockRemove).toHaveBeenLastCalledWith("team-1", "u-ada");
+    await waitFor(() => expect(screen.queryByText(/not released yet/)).not.toBeInTheDocument());
   });
 
   it("sends one removal while it runs, blocks both dialog buttons and keeps the dialog open", async () => {

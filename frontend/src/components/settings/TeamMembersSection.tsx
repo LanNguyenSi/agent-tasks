@@ -44,6 +44,19 @@ interface Loaded {
   invites: OpenTeamInvite[];
 }
 
+interface PendingClaims {
+  teamId: string;
+  userId: string;
+  name: string;
+  count: number;
+}
+
+/** `all` with the entry of that person in that team replaced by `entry`, or dropped when nothing is pending. */
+function withPending(all: PendingClaims[], entry: PendingClaims): PendingClaims[] {
+  const others = all.filter((held) => held.teamId !== entry.teamId || held.userId !== entry.userId);
+  return entry.count > 0 ? [...others, entry] : others;
+}
+
 function displayName(person: { login: string; name: string | null }) {
   return person.name?.trim() || person.login;
 }
@@ -75,9 +88,10 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
   const [actionError, setActionError] = useState<string | null>(null);
   // A refusal of the removal stays in the dialog, next to the button that was pressed.
   const [removeError, setRemoveError] = useState<string | null>(null);
-  // Claims of a removed person that a merge or another running change still holds.
-  const [pendingClaims, setPendingClaims] = useState<{ userId: string; name: string; count: number } | null>(null);
-  const [releasing, setReleasing] = useState(false);
+  // Claims that were still on their tasks when a removal answered, for each
+  // removed person of each team: removing the next member keeps the earlier ones.
+  const [pendingClaims, setPendingClaims] = useState<PendingClaims[]>([]);
+  const [releasingId, setReleasingId] = useState<string | null>(null);
   // Results show above a long list, possibly far off screen: they take the focus.
   const messageRef = useRef<HTMLDivElement>(null);
   const removeErrorRef = useRef<HTMLDivElement>(null);
@@ -183,10 +197,8 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
         `${displayName(target.user)} was removed from the team. ` +
           `${result.agentTokensRevoked} agent ${result.agentTokensRevoked === 1 ? "token was" : "tokens were"} revoked.`,
       );
-      setPendingClaims(
-        result.claimsPending.length > 0
-          ? { userId: target.userId, name: displayName(target.user), count: result.claimsPending.length }
-          : null,
+      setPendingClaims((all) =>
+        withPending(all, { teamId: team.id, userId: target.userId, name: displayName(target.user), count: result.claimsPending.length }),
       );
       setRemoveTarget(null);
       reload();
@@ -211,32 +223,30 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
 
   // The removal again, for someone who is no longer a member: it releases the
   // claims the first call had to leave.
-  async function handleReleasePending() {
-    if (!pendingClaims || busy.current.remove) return;
-    const held = pendingClaims;
+  async function handleReleasePending(held: PendingClaims) {
+    if (busy.current.remove) return;
     busy.current.remove = true;
-    setReleasing(true);
+    setReleasingId(held.userId);
     setActionError(null);
     setNotice(null);
     try {
-      const result = await removeTeamMember(team.id, held.userId);
+      const result = await removeTeamMember(held.teamId, held.userId);
+      setPendingClaims((all) => withPending(all, { ...held, count: result.claimsPending.length }));
       if (result.claimsPending.length === 0) {
-        setPendingClaims(null);
         setNotice(`The remaining task claims of ${held.name} were released.`);
       } else {
-        setPendingClaims({ ...held, count: result.claimsPending.length });
-        setActionError("The tasks are still held. Try again once the merge is through.");
+        setActionError("The tasks are still being changed. Try again in a moment.");
       }
     } catch (err) {
       if (statusOf(err) === 404) {
-        setPendingClaims(null);
+        setPendingClaims((all) => withPending(all, { ...held, count: 0 }));
         setNotice(`No task claims of ${held.name} are left.`);
       } else {
         setActionError(messageOf(err, "The claims could not be released."));
       }
     } finally {
       busy.current.remove = false;
-      setReleasing(false);
+      setReleasingId(null);
     }
   }
 
@@ -263,19 +273,19 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
             </AlertBanner>
           )}
         </div>
-        {pendingClaims && (
-          <AlertBanner tone="warning" title={`${pendingClaims.count} task ${pendingClaims.count === 1 ? "claim" : "claims"} not released yet`}>
+        {pendingClaims.filter((held) => held.teamId === team.id).map((held) => (
+          <AlertBanner key={held.userId} tone="warning" title={`${held.count} task ${held.count === 1 ? "claim" : "claims"} of ${held.name} not released yet`}>
             <p>
-              {pendingClaims.name} has no access to the team any more. {pendingClaims.count === 1 ? "One task they held" : `${pendingClaims.count} tasks they held`}{" "}
-              {pendingClaims.count === 1 ? "is" : "are"} still in a pull request merge or another running change, so{" "}
-              {pendingClaims.count === 1 ? "its claim stays" : "their claims stay"} until that is through. Release{" "}
-              {pendingClaims.count === 1 ? "it" : "them"} afterwards.
+              {held.name} has no access to the team any more. {held.count === 1 ? "One task they held" : `${held.count} tasks they held`}{" "}
+              {held.count === 1 ? "was" : "were"} being changed at that moment (an edit by a colleague, a pull request merge or another running change), so{" "}
+              {held.count === 1 ? "its claim stays" : "their claims stay"} for now. The server keeps trying for about a minute. If{" "}
+              {held.count === 1 ? "the claim is" : "the claims are"} still there after that, release {held.count === 1 ? "it" : "them"} here.
             </p>
-            <Button variant="secondary" size="sm" onClick={handleReleasePending} disabled={releasing}>
-              {releasing ? "Releasing…" : pendingClaims.count === 1 ? "Release the claim now" : "Release the claims now"}
+            <Button variant="secondary" size="sm" onClick={() => handleReleasePending(held)} disabled={releasingId !== null}>
+              {releasingId === held.userId ? "Releasing…" : held.count === 1 ? "Release the claim now" : "Release the claims now"}
             </Button>
           </AlertBanner>
-        )}
+        ))}
 
         {loadError && (
           <>

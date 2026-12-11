@@ -50,9 +50,13 @@
  * project, and the claims of the revoked tokens they created for this team,
  * in any project) and clears them with the same predicate in the write. A
  * task that a merge or a grounding finalization holds is left out and keeps
- * its claim; the rest of the project is released. A project whose transaction
- * fails (a lock wait over its limit, a deadlock with a task write of a
- * colleague) is tried again while there is time.
+ * its claim; the rest of the project is released. Such a transaction waits
+ * in line for its project row, holding nothing; with that row it takes the
+ * task rows that are free at that moment and skips the others. A task write
+ * that already has its task row asks for the project row next, so waiting
+ * for that task row would be a deadlock. A project with a skipped task, or
+ * whose transaction fails (a lock wait over its limit), is tried again while
+ * there is time.
  *
  * The time is REQUEST_BUDGET_MS from the start of the call, and it is a hard
  * limit: when it is reached step 2 stops waiting for whatever it has under
@@ -62,6 +66,11 @@
  * waiting for a database connection goes on by itself and either releases its
  * claims a moment later or fails; the answer does not know which and lists
  * those claims as pending.
+ *
+ * AFTER THE ANSWER the claims it listed as pending keep being tried, in this
+ * process, for FOLLOW_UP_BUDGET_MS at most (releaseAfterAnswer). That is
+ * step 2 again and nothing else. It is not durable: a restart ends it, and
+ * nothing looks for such claims later.
  *
  * Once step 1 has committed the caller always gets the removal as done.
  * Claims that are still there are returned as `claimsPending`, each with the
@@ -80,6 +89,8 @@
  *   - Between step 1 and a complete step 2 a task can carry a claim of
  *     someone without access. A grounding finalization has no deadline here,
  *     so such a claim can stay until the removal is called again after it.
+ *     So can the claim on a task that several writers change at once without
+ *     a pause: its row is never free when step 2 has the project row.
  *   - Tokens the person created for another team keep their claims in this
  *     team's projects.
  *   - A claim in a project whose id is not a GUID is never released here: the
@@ -118,14 +129,23 @@ type HumanActor = Extract<Actor, { type: "human" }>;
 const STEP1_WAIT_MS = 2000;
 const STEP1_ATTEMPTS = 3;
 /**
- * The longest lock wait of one transaction of step 2. It is kept well under
- * the database's deadlock_timeout (1 s unless configured otherwise): a task
- * write holds its task row and then asks for the project row (the trigger
- * grounding_github_task_guard), step 2 holds the project row and asks for the
- * task row. Step 2 gives up its wait and its locks before the database looks
- * for a deadlock, so the task write goes on and is not picked as the victim.
+ * The longest lock wait of one transaction of step 2 once it has its project
+ * row. It is kept well under the database's deadlock_timeout (1 s unless
+ * configured otherwise): a task write holds its task row and then asks for
+ * the project row (the trigger grounding_github_task_guard). Step 2 does not
+ * wait for a task row at all, and for whatever else it meets while it holds
+ * the project row it gives up its wait and its locks before the database
+ * looks for a deadlock, so a task write is never picked as the victim.
  */
 const STEP2_LOCK_TIMEOUT_MS = 250;
+/**
+ * The longest wait of one transaction of step 2 for its project row, the
+ * first lock it takes. It holds nothing while it waits there, so no deadlock
+ * can form, and the wait may be much longer than the one above: it stands in
+ * line there behind the task writes of the project. In the call it is cut to
+ * what is left of the call's time.
+ */
+const STEP2_PROJECT_WAIT_MS = 5000;
 /**
  * What a transaction of step 2 needs besides its lock wait. Its lock wait is
  * set to end this long before the time of the call is up, and none is started
@@ -135,6 +155,17 @@ const STEP2_LOCK_TIMEOUT_MS = 250;
 const STEP2_SETTLE_MS = 100;
 /** The call answers no later than this after it began: step 2 is cut off here, whatever it waits for. */
 const REQUEST_BUDGET_MS = 3500;
+/**
+ * After the answer the claims that were still there keep being tried, in this
+ * process: in rounds of at most FOLLOW_UP_ROUND_MS, with a pause between two
+ * rounds that doubles from the first to the longest, until none is left or
+ * FOLLOW_UP_BUDGET_MS have passed since the answer. Nothing carries this over
+ * a restart of the process.
+ */
+const FOLLOW_UP_BUDGET_MS = 60_000;
+const FOLLOW_UP_ROUND_MS = 6000;
+const FOLLOW_UP_FIRST_PAUSE_MS = 250;
+const FOLLOW_UP_LONGEST_PAUSE_MS = 4000;
 /** Hints for a claim that is still there: no deadline is known for these two reasons. */
 const RETRY_AFTER_GROUNDING_SECONDS = 30;
 const RETRY_AFTER_BUSY_SECONDS = 5;
@@ -292,24 +323,44 @@ async function endAccess(
   );
 }
 
-/** One project of step 2: releases what the predicate selects and no merge or grounding finalization holds. */
-async function releaseInProject(scope: FormerMember, actor: HumanActor, projectId: string, lockTimeoutMs: number) {
+/**
+ * One project of step 2: releases what the predicate selects, no merge or
+ * grounding finalization holds and no task write has locked at this moment.
+ * `skipped` counts the tasks left out for the last reason.
+ */
+async function releaseInProject(scope: FormerMember, actor: HumanActor, projectId: string, deadline: number) {
   let free: OrphanedClaim[] = [];
+  let skipped = 0;
   const written = await mutateGroundingContext(prisma, {
     projectIds: [projectId],
-    lockTimeoutMs,
+    lockTimeoutMs: Math.min(deadline - Date.now() - STEP2_SETTLE_MS, STEP2_PROJECT_WAIT_MS),
     audit: { actor, reason: "team_member_remove_grounding_context" },
     selectAndAuthorize: async (db) => {
-      free = (await selectOrphanedClaims(db, scope, [projectId])).filter((claim) => held(claim) === null);
+      // The project row is locked now. A task write that already has its task
+      // row waits for the project row from here on, and would never give its
+      // row up to this transaction: such a task is left out, not waited for.
+      await setLockTimeout(db, Math.min(deadline - Date.now() - STEP2_SETTLE_MS, STEP2_LOCK_TIMEOUT_MS));
+      const wanted = (await selectOrphanedClaims(db, scope, [projectId])).filter((claim) => held(claim) === null);
+      const locked = wanted.length
+        ? await db.$queryRaw<{ id: string }[]>`
+            SELECT id FROM tasks WHERE id IN (${Prisma.join(wanted.map((claim) => claim.id))})
+            ORDER BY id FOR UPDATE SKIP LOCKED`
+        : [];
+      const got = new Set(locked.map((row) => row.id));
+      free = wanted.filter((claim) => got.has(claim.id));
+      skipped = wanted.length - free.length;
       return free.map((claim) => claim.id);
     },
     // The counts are the rows written: a merge may have taken a task, or the
     // person may have been let in again, between the selection and the lock.
     mutate: (db) => releaseOrphanedClaims(db, scope, free.map((claim) => claim.id)),
     didMutate: (r) => r.user + r.agent > 0,
+    // The write carries the holder condition itself and decides from the rows
+    // it locks, so the outcome is the same at either level; this one only
+    // spares the transaction the serialization failures and their retries.
     isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
   });
-  return { ...written, taskIds: free.map((claim) => claim.id) };
+  return { ...written, taskIds: free.map((claim) => claim.id), skipped };
 }
 
 /** What holds a task's claims in place, if anything. */
@@ -347,7 +398,7 @@ async function releaseClaims(scope: FormerMember, actor: HumanActor, claims: rea
         failed.push(projectId);
         continue;
       }
-      const attempt = releaseInProject(scope, actor, projectId, Math.min(left - STEP2_SETTLE_MS, STEP2_LOCK_TIMEOUT_MS)).then(
+      const attempt = releaseInProject(scope, actor, projectId, deadline).then(
         (released) => ({ released }),
         (error: unknown) => ({ error }),
       );
@@ -358,6 +409,7 @@ async function releaseClaims(scope: FormerMember, actor: HumanActor, claims: rea
         user += outcome.released.user;
         agent += outcome.released.agent;
         for (const id of outcome.released.taskIds) written.add(id);
+        if (outcome.released.skipped > 0) failed.push(projectId);
       } else if (!(outcome.error instanceof GroundingAccessError)) {
         // A project the grounding path refuses (gone meanwhile, or an id it
         // does not take) fails the same way every time: not tried again.
@@ -377,6 +429,71 @@ async function releaseClaims(scope: FormerMember, actor: HumanActor, claims: rea
   );
   const left = rest === TIME_UP || rest === null ? claims.filter((claim) => !written.has(claim.id)) : rest;
   return { user, agent, pending: left.map((claim) => pendingOf(claim)) };
+}
+
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+
+/** The former members whose claims are being tried after an answer, as `teamId:userId`: one run each at a time. */
+const followUps = new Set<string>();
+
+/**
+ * Step 2 again, after the answer, for the claims the answer listed as pending.
+ * Each round reads what is still there by the predicate, so a person who was
+ * let in again ends it. The rounds release through the same transactions as
+ * step 2 (one grounding context audit row per project written); when all of
+ * them together released something, one `team.member_removed` event says so,
+ * as for a repeated call.
+ */
+async function releaseAfterAnswer(scope: FormerMember, actor: HumanActor): Promise<void> {
+  const key = `${scope.teamId}:${scope.userId}`;
+  if (followUps.has(key)) return;
+  followUps.add(key);
+  const until = Date.now() + FOLLOW_UP_BUDGET_MS;
+  let user = 0;
+  let agent = 0;
+  let pending = 0;
+  try {
+    for (let wait = FOLLOW_UP_FIRST_PAUSE_MS; Date.now() + wait < until; wait = Math.min(2 * wait, FOLLOW_UP_LONGEST_PAUSE_MS)) {
+      await pause(wait);
+      const claims = await selectOrphanedClaims(prisma, scope, await orphanedClaimProjectIds(prisma, scope)).catch(() => null);
+      if (claims === null) continue;
+      pending = claims.length;
+      if (pending === 0) break;
+      const round = await releaseClaims(scope, actor, claims, Math.min(until, Date.now() + FOLLOW_UP_ROUND_MS));
+      user += round.user;
+      agent += round.agent;
+      pending = round.pending.length;
+      if (pending === 0) break;
+    }
+    if (user + agent > 0) await logAuditEvent({
+      action: "team.member_removed",
+      actorId: actor.userId,
+      payload: {
+        teamId: scope.teamId,
+        userId: scope.userId,
+        role: null,
+        selfRemoval: actor.userId === scope.userId,
+        alreadyRemoved: true,
+        afterAnswer: true,
+        projectMembershipsRemoved: 0,
+        projectIds: [],
+        claimsReleased: user,
+        agentTokensRevoked: 0,
+        agentTokenIds: [],
+        agentClaimsReleased: agent,
+        claimsPending: pending,
+        projectLinksEnded: 0,
+        signalsRemoved: 0,
+      },
+    });
+  } catch (err) {
+    logger.error({ err, teamId: scope.teamId, targetUserId: scope.userId }, "team member removal: release after the answer failed");
+  } finally {
+    followUps.delete(key);
+  }
 }
 
 export async function removeTeamMember(opts: {
@@ -434,6 +551,7 @@ export async function removeTeamMember(opts: {
       signalsRemoved: ended?.signalsRemoved ?? 0,
     },
   }));
+  if (claims.pending.length > 0) void releaseAfterAnswer(scope, actor);
   return {
     ok: true,
     alreadyRemoved,
