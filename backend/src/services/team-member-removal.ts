@@ -381,6 +381,17 @@ function pendingOf(claim: OrphanedClaim, now = new Date()): PendingClaim {
 }
 
 /**
+ * The claims of the former member that are still on their tasks, read now.
+ * A read the database fails is logged and gives null: step 2 and the tries
+ * after the answer both go on with what they have.
+ */
+const claimsStillThere = (scope: FormerMember) =>
+  (async () => selectOrphanedClaims(prisma, scope, await orphanedClaimProjectIds(prisma, scope)))().catch((err: unknown) => {
+    logger.error({ err, teamId: scope.teamId, targetUserId: scope.userId }, "team member removal: claims could not be read");
+    return null;
+  });
+
+/**
  * Step 2, over the claims step 1 read. Never throws and never runs past
  * `deadline`: what it could not do by then is in `pending`.
  */
@@ -420,13 +431,7 @@ async function releaseClaims(scope: FormerMember, actor: HumanActor, claims: rea
     if (todo.length > 0) await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(50, deadline - Date.now()))));
   }
   // What is still there, read now; without an answer in time, what step 1 read less what was written.
-  const rest = await before(
-    deadline,
-    (async () => selectOrphanedClaims(prisma, scope, await orphanedClaimProjectIds(prisma, scope)))().catch((err: unknown) => {
-      logger.error({ err, teamId: scope.teamId, targetUserId: scope.userId }, "team member removal: claims could not be read");
-      return null;
-    }),
-  );
+  const rest = await before(deadline, claimsStillThere(scope));
   const left = rest === TIME_UP || rest === null ? claims.filter((claim) => !written.has(claim.id)) : rest;
   return { user, agent, pending: left.map((claim) => pendingOf(claim)) };
 }
@@ -458,7 +463,8 @@ async function releaseAfterAnswer(scope: FormerMember, actor: HumanActor): Promi
   try {
     for (let wait = FOLLOW_UP_FIRST_PAUSE_MS; Date.now() + wait < until; wait = Math.min(2 * wait, FOLLOW_UP_LONGEST_PAUSE_MS)) {
       await pause(wait);
-      const claims = await selectOrphanedClaims(prisma, scope, await orphanedClaimProjectIds(prisma, scope)).catch(() => null);
+      const claims = await claimsStillThere(scope);
+      // A round that could not read is over (and logged); the next one reads again.
       if (claims === null) continue;
       pending = claims.length;
       if (pending === 0) break;
@@ -490,6 +496,9 @@ async function releaseAfterAnswer(scope: FormerMember, actor: HumanActor): Promi
       },
     });
   } catch (err) {
+    // Nothing above is known to throw (reads, releases and the event catch
+    // their own faults). This keeps a fault nobody foresaw from ending as an
+    // unhandled rejection of a promise no caller waits for.
     logger.error({ err, teamId: scope.teamId, targetUserId: scope.userId }, "team member removal: release after the answer failed");
   } finally {
     followUps.delete(key);
