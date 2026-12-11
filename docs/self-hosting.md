@@ -205,8 +205,10 @@ engine) while it is built, so building it needs outbound HTTPS to the Prisma
 CDN (`binaries.prisma.sh`). Starting it does not: `prisma db push` finds the
 engines in the image, so a CDN outage or a host without outbound traffic no
 longer fails `migrate` at deploy time, and a rollback to an already built
-image works offline. A host that builds on the deploy machine still needs
-that egress for the build step.
+image works offline, provided that image was built with the engines baked in
+(an image built before that change still downloads them at start). A
+host that builds on the deploy machine still needs that egress for the build
+step.
 
 ## Moving an existing install to the non-root images
 
