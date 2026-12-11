@@ -13,6 +13,7 @@ import { decryptSecret, encryptSecret } from "./sso-crypto.js";
 import type { OidcIdTokenClaims } from "./oidc.js";
 import { normalizeIssuer } from "./issuer.js";
 import { ConflictError, ValidationError } from "../lib/errors.js";
+import { isRegistrationOpen, RegistrationClosedError } from "./user.js";
 
 export interface SsoConnectionInput {
   displayName: string;
@@ -289,6 +290,11 @@ export function sameIssuer(a: string, b: string): boolean {
  * or deleted). A `sub` is only unique per issuer, so another IdP asserting the
  * same value must not reach that user. Nothing is written in that case.
  *
+ * Throws `RegistrationClosedError` when the login would create a user and the
+ * instance has `ALLOW_REGISTRATION=false`. Nothing is written. Existing users
+ * (by identity or by verified, claimed email) and the other refusals are
+ * unaffected by the switch.
+ *
  * A new identity is inserted, never upserted: a first login that loses that
  * insert rolls back and runs once more against the winner's identity. A loser
  * that derived the same new login name fails on the user insert, not retried.
@@ -463,6 +469,11 @@ async function upsertUserFromOidcOnce(
 
     let loginUser: { id: string; login: string; email: string | null };
     if (!user) {
+      // A closed instance (ALLOW_REGISTRATION=false) creates no account here
+      // either. The check sits directly before the insert, inside the
+      // transaction, so nothing of this login is written; the throw rolls it
+      // back and, not being an IdentityChangedDuringLogin, is not retried.
+      if (!isRegistrationOpen()) throw new RegistrationClosedError();
       const loginBase = email ? (email.split("@")[0] ?? email) : providerUserId;
       // Only persist the email when it's trustworthy; otherwise we'd let an
       // unverified OIDC claim seed a unique-email row that blocks later sign-ups.

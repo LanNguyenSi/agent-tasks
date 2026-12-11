@@ -202,10 +202,10 @@ the database content may have leaked as well).
 
 By default anyone who can reach the instance can create an account:
 `POST /api/auth/register` (the "Create one" link on the sign-in page), the
-first GitHub sign-in and the identity-broker endpoint
-`POST /api/auth/register-from-project-pilot` each create a user when none
-exists. A self-hosted instance that should only serve people it already
-knows turns this off with `ALLOW_REGISTRATION=false`.
+first GitHub sign-in, the identity-broker endpoint
+`POST /api/auth/register-from-project-pilot` and the first SSO login through
+a connection with `autoProvision` on each create a user when none exists. A
+self-hosted instance that should only serve people it already knows turns this off with `ALLOW_REGISTRATION=false`.
 
 **Values.** Unset or empty means open, the behaviour of every earlier
 version, so an existing instance changes only when you set the variable.
@@ -239,8 +239,9 @@ docker compose -f docker-compose.prod.yml exec db \
 
 To admit a new person later, reopen briefly: remove the variable (or set it
 to `true`), recreate the backend as in step 3 (`docker compose restart` keeps
-the old value), let them register or sign in with GitHub, then close it again
-the same way.
+the old value), let them register or sign in with GitHub or SSO, then close it again
+the same way. This applies to every new member of a team that uses SSO too.
+Adding a person to the team does not need it once they have an account.
 
 **What closed means.**
 
@@ -252,7 +253,9 @@ the same way.
 - `POST /api/auth/register-from-project-pilot` answers `403
   registration_closed` for a GitHub login that has no user yet, including a
   login on `ALLOWED_GITHUB_LOGINS`.
-- People who already have an account sign in as before on all three paths.
+- A first SSO login that would create a user ends on the same error page and
+  creates nothing, see below.
+- People who already have an account sign in as before on every path.
   Signing in with GitHub still links to an existing account that has the same
   GitHub e-mail address, and "Connect GitHub" in the settings is unchanged.
 - The sign-in page asks `GET /api/auth/registration` (public; the answer is
@@ -260,26 +263,15 @@ the same way.
   one" when it says closed. If that request fails, the page behaves as on an
   open instance; the backend refuses regardless.
 
-**SSO is not covered, and it can still create accounts on a closed
-instance.** `autoProvision` on a team's SSO connection (`docs/enterprise-sso.md`)
-is on by default: the schema default, the checkbox on the settings page, and
-a PUT that leaves the field out all set it to on. A login through such a
-connection creates a user whatever `ALLOW_REGISTRATION` says. Who can set
-one up: any signed-in user can create a team and becomes its admin, a team
-admin can create an agent token with the `sso:admin` scope, and while
-`SSO_ENCRYPTION_KEY` is set that token can connect an identity provider the
-person controls. So on an instance with `SSO_ENCRYPTION_KEY` set, closing
-registration alone does not keep outsiders out:
-
-- Only an unset `SSO_ENCRYPTION_KEY` closes this path. A new connection
-  cannot be created then (the endpoint answers `503`), and sign-ins through
-  connections that already exist stop too, because their client secret can no
-  longer be decrypted.
-- With the key set, `autoProvision: false` stops new users for that one
-  connection only. Any signed-in user can add another connection in a team of
-  their own, so the instance is then as closed as you trust every member.
-  Send `autoProvision: false` again on every later PUT, since an omitted field
-  sets it back to on.
+**SSO on a closed instance.** A login through a team's SSO connection
+(`docs/enterprise-sso.md`) that would create a user ends on
+`/auth/error?reason=registration_closed` and writes nothing: no user, no
+identity, no team membership, no session. That is the case with the
+connection's `autoProvision` on; with it off such a login ends on
+`not_provisioned`, as on an open instance. Existing users keep signing in through SSO, including a
+first SSO login of a team member who is matched by a verified e-mail on a
+claimed domain, and the refusals `not_provisioned` and
+`sso_identity_conflict` are unchanged. `SSO_ENCRYPTION_KEY` needs no change.
 
 ## Outbound traffic: build time, not start time
 

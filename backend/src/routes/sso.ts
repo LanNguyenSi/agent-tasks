@@ -20,6 +20,7 @@ import type { AppVariables } from "../types/hono.js";
 import { forbidden, notFound } from "../middleware/error.js";
 import { logger } from "../lib/logger.js";
 import { hashToken } from "../middleware/auth.js";
+import { RegistrationClosedError } from "../services/user.js";
 import type { Actor } from "../types/auth.js";
 import {
   buildAuthorizeUrl,
@@ -271,6 +272,13 @@ ssoLoginRouter.get("/sso/:teamSlug/callback", async (c) => {
     const landing = safeAuthRedirect(storedRedirect) ?? "/home";
     return c.redirect(`${config.FRONTEND_URL}${landing}`);
   } catch (err) {
+    if (err instanceof RegistrationClosedError) {
+      // A login that would create a user on a closed instance: a refusal, not
+      // a failure. No session; nothing was written. The email and the sub
+      // stay out of the log line.
+      logger.info({ component: "sso", phase: "provision" }, "SSO sign-in refused: registration is closed");
+      return c.redirect(`${config.FRONTEND_URL}/auth/error?reason=registration_closed`);
+    }
     // Never include the raw error (may contain token-exchange response body) —
     // log the message alone and fall through to a generic reason.
     logger.error({ component: "sso", phase: "callback", errMessage: (err as Error).message }, "SSO callback error");
