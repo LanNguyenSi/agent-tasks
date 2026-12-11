@@ -254,9 +254,9 @@ until docker exec "${offline_db}" pg_isready -h 127.0.0.1 -U agent_tasks -d agen
   sleep "${POLL_INTERVAL_SECS}"
 done
 probe_js="fetch('https://binaries.prisma.sh/', { signal: AbortSignal.timeout(8000) }).then(() => console.log('PROBE_REACHED'), (e) => console.log(e && e.name === 'TimeoutError' ? 'PROBE_TIMEOUT' : 'PROBE_REJECTED'))"
-# Same split as the uid check above: the probe's verdict is its stdout, and a
-# Node error the probe prints on a rejected fetch lands on stderr, which
-# reaches the output of the smoke run but must not be compared here.
+# Same split as the uid check above: the probe's verdict is its stdout, and
+# anything Docker or Node writes to stderr (a warning) reaches the output of
+# the smoke run but must not be compared here.
 if ! probe_out=$(docker run --rm --network "${offline_net}" --entrypoint node "${migrate_image}" -e "${probe_js}"); then
   echo "${probe_out}" >&2
   fail "the egress probe container did not run, so the offline network is unproven" migrate
@@ -377,7 +377,8 @@ echo "${ledger_out}"
 # volume (an existing volume keeps its owner; docs/ops-backups.md and the
 # CHANGELOG describe the one-off chown for that case).
 echo "--- non-root: uid of the backend process and /app/uploads write ---"
-if ! backend_uid=$(docker exec "${backend_cid}" id -u 2>&1); then
+# stdout only, as for the migrate uid above.
+if ! backend_uid=$(docker exec "${backend_cid}" id -u); then
   echo "${backend_uid}" >&2
   fail "could not read the uid of the backend container (docker exec id -u)" backend
 fi
