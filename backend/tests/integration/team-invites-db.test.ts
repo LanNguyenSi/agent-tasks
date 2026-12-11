@@ -945,6 +945,34 @@ describe("DELETE /teams/:id/members/:userId", () => {
     expect((await remove(admin, teamId, leaver.id)).status).toBe(404);
   });
 
+  it("no database connection comes free while a claim waits for its release: the removal still answers in its time, with the claim pending", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const busy = await person("busy");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const elsewhere = await team(busy);
+    const stuck = await taskIn((await project(teamId)).id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const taskHolder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${stuck.id} FOR UPDATE`);
+    const rowHolder = await holding((tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${elsewhere} AND "userId" = ${busy.id} FOR UPDATE`);
+
+    const removing = remove(admin, teamId, leaver.id);
+    await waitUntilBlockedBy(taskHolder.pid);
+    // Token creations in another team, each waiting for the held row on a
+    // connection of its own: more of them than the pool has connections.
+    const flood = Array.from({ length: 30 }, () => call(busy, "POST", "/api/agent-tokens", { teamId: elsewhere, name: "wait", scopes: [] }));
+    const answered = await Promise.race([removing, new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000))]);
+    rowHolder.release();
+    await rowHolder.done;
+    await Promise.all(flood);
+    taskHolder.release();
+    await taskHolder.done;
+
+    expect(answered?.status).toBe(200);
+    expect(await answered?.json()).toMatchObject({ claimsReleased: 0, claimsPending: [{ taskId: stuck.id, reason: "retry" }] });
+    await remove(admin, teamId, leaver.id);
+    expect((await db.task.findUniqueOrThrow({ where: { id: stuck.id } })).claimedByUserId).toBeNull();
+  }, 30_000);
+
   it("a second removal by an admin releases only what nobody can give back: a claim in a project the person was let into again stays", async () => {
     const admin = await person("admin");
     const guest = await person("guest");
@@ -1730,6 +1758,28 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect((await writing).status).toBe(status);
     expect(await db.task.count({ where: { projectId: p.id, OR: [{ claimedByUserId: leaver.id }, { reviewClaimedByUserId: leaver.id }] } })).toBe(0);
     if (firstToken) expect(await db.task.count({ where: { claimedByAgentId: firstToken.id } })).toBe(0);
+  });
+
+  it("an admin reassign to a token of the person that waits for the task while the removal runs to its end: 409, and the token holds no claim", async () => {
+    const admin = await person("admin");
+    const colleague = await person("colleague");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: colleague.id, role: "HUMAN_MEMBER" }, { id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const token = await tokenOf(leaver, teamId);
+    const wanted = await taskIn(p.id, { status: "in_progress", claimedByUserId: colleague.id, claimedAt: new Date() });
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${wanted.id} FOR UPDATE`);
+
+    // The reassign has seen the token live and waits for the task.
+    const writing = call(admin, "POST", `/api/tasks/${wanted.id}/admin-reassign`, { claim: "work", target: { type: "agent", id: token.id } });
+    await waitUntilBlockedBy(holder.pid);
+    const removed = await remove(admin, teamId, leaver.id);
+    holder.release();
+    await holder.done;
+
+    expect(removed.status).toBe(200);
+    expect((await writing).status).toBe(409);
+    expect(await db.task.count({ where: { claimedByAgentId: token.id } })).toBe(0);
   });
 
   it.each([

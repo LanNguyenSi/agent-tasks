@@ -7761,15 +7761,15 @@ taskRouter.post(
       taskId: task.id, projectId: task.projectId, actor, reason: "admin_reassign",
       revalidate: async (db, lockedTask) => {
         if (!(await hasProjectRole(actor, lockedTask.projectId, "ADMIN", db))) throw new GroundingAccessError("forbidden", 403);
-        // The target may have been removed or its token revoked since the check
-        // above. Its access rows are locked in share mode before they are read:
-        // a removal of the target (services/team-member-removal.ts) takes them
-        // for update, so it has either not started, and will find the claim
-        // written here, or it has committed, and this transaction then fails
-        // on the changed row, runs again and finds the target not eligible.
+        // The target may have lost its access since the check above. The row a
+        // team removal (services/team-member-removal.ts) writes first is locked
+        // in share mode before the target is read again: a person's team row,
+        // an agent's token. The removal then finds the claim written here, or
+        // has committed and makes this transaction fail on that row and run
+        // again. A removal from the project alone is serializable like this
+        // transaction and reads the claims it writes: only one order commits.
         if (target.type === "human") {
           await db.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${lockedTask.project.teamId} AND "userId" = ${target.id} FOR SHARE`;
-          await db.$queryRaw`SELECT id FROM project_members WHERE "projectId" = ${lockedTask.projectId} AND "userId" = ${target.id} FOR SHARE`;
         } else {
           await db.$queryRaw`SELECT id FROM agent_tokens WHERE id = ${target.id} FOR SHARE`;
         }
