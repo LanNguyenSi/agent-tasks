@@ -102,7 +102,9 @@ vi.mock("../../src/lib/logger.js", () => ({
 }));
 
 import { prisma as mockedPrisma } from "../../src/lib/prisma.js";
+import { config } from "../../src/config/index.js";
 import { sameIssuer, upsertSsoConnection, upsertUserFromOidc } from "../../src/services/sso.js";
+import { RegistrationClosedError } from "../../src/services/user.js";
 
 const SUB = "sub-shared-4711";
 const ISSUER = "https://idp.example.com";
@@ -199,6 +201,7 @@ function expectLoginCompleted(result: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  delete (config as { ALLOW_REGISTRATION?: boolean }).ALLOW_REGISTRATION;
   db.connections = {
     [LOGIN.id]: { teamId: TEAM, issuer: ISSUER, autoProvision: true, emailDomains: ["example.com"] },
   };
@@ -887,6 +890,134 @@ describe("upsertUserFromOidc: no identity for the sub", () => {
     );
 
     expect(result).toEqual({ id: "user-new", login: "alice-1", email: null });
+  });
+});
+
+// ALLOW_REGISTRATION=false stops SSO from creating a user, and only that: the
+// four kinds of login below are the ones that never create one. `unset` and
+// `true` are open; both give the open result for every row.
+type RegistrationSwitch = "unset" | "true" | "false";
+const SWITCHES: RegistrationSwitch[] = ["unset", "true", "false"];
+
+interface ProvisioningCase {
+  label: string;
+  autoProvision: boolean;
+  setup: () => void;
+  claims?: typeof CLAIMS;
+  /** The result on an open instance. */
+  open: unknown;
+  /** The result on a closed instance. */
+  closed: unknown;
+  /** Writes on an open instance: the new user, identity and membership. */
+  createsAccount: boolean;
+}
+
+const LOGGED_IN_VICTIM = { id: VICTIM.id, login: VICTIM.login, email: VICTIM.email };
+const NEW_USER = expect.objectContaining({ id: "user-new" });
+
+const PROVISIONING_CASES: ProvisioningCase[] = [
+  {
+    label: "no identity, no linkable account, auto-provisioning on",
+    autoProvision: true,
+    setup: () => {
+      db.users = [];
+    },
+    open: NEW_USER,
+    closed: RegistrationClosedError,
+    createsAccount: true,
+  },
+  {
+    label: "no identity, the email matches a user but is on no claimed address, auto-provisioning on",
+    autoProvision: true,
+    claims: { ...CLAIMS, email: "alice@other.example" },
+    setup: () => {},
+    open: NEW_USER,
+    closed: RegistrationClosedError,
+    createsAccount: true,
+  },
+  {
+    label: "no identity, no linkable account, auto-provisioning off",
+    autoProvision: false,
+    setup: () => {
+      db.users = [];
+    },
+    open: null,
+    closed: null,
+    createsAccount: false,
+  },
+  {
+    label: "existing identity of this connection",
+    autoProvision: true,
+    setup: () => {
+      db.identity = identityBoundTo(LOGIN.id);
+    },
+    open: LOGGED_IN_VICTIM,
+    closed: LOGGED_IN_VICTIM,
+    createsAccount: false,
+  },
+  {
+    label: "first login of a team member found by verified, claimed email",
+    autoProvision: true,
+    setup: () => {
+      db.members.add(`${TEAM}:${VICTIM.id}`);
+    },
+    open: LOGGED_IN_VICTIM,
+    closed: LOGGED_IN_VICTIM,
+    createsAccount: false,
+  },
+  {
+    label: "email of a user outside the team",
+    autoProvision: true,
+    setup: () => {},
+    open: NOT_A_MEMBER_REFUSAL,
+    closed: NOT_A_MEMBER_REFUSAL,
+    createsAccount: false,
+  },
+  {
+    label: "email of a user outside the team, auto-provisioning off",
+    autoProvision: false,
+    setup: () => {},
+    open: NOT_A_MEMBER_REFUSAL,
+    closed: NOT_A_MEMBER_REFUSAL,
+    createsAccount: false,
+  },
+  {
+    label: "identity of another issuer",
+    autoProvision: true,
+    setup: () => {
+      db.identity = identityBoundTo("conn-other");
+      db.connections["conn-other"] = {
+        teamId: "team-other",
+        issuer: "https://other-idp.example.net",
+        autoProvision: true,
+        emailDomains: [],
+      };
+    },
+    open: { refused: "identity_conflict" },
+    closed: { refused: "identity_conflict" },
+    createsAccount: false,
+  },
+];
+
+describe("upsertUserFromOidc: ALLOW_REGISTRATION covers SSO provisioning", () => {
+  const rows = PROVISIONING_CASES.flatMap((c) => SWITCHES.map((sw) => [sw, c.label, c] as const));
+
+  it.each(rows)("switch %s: %s", async (sw, _label, c) => {
+    if (sw !== "unset") (config as { ALLOW_REGISTRATION?: boolean }).ALLOW_REGISTRATION = sw === "true";
+    db.connections[LOGIN.id]!.autoProvision = c.autoProvision;
+    c.setup();
+    const claims = c.claims ?? CLAIMS;
+    const expected = sw === "false" ? c.closed : c.open;
+
+    if (expected === RegistrationClosedError) {
+      await expect(upsertUserFromOidc(LOGIN, claims)).rejects.toBeInstanceOf(RegistrationClosedError);
+      expectNothingWritten();
+      // A refusal is not the lost-race retry: one pass only.
+      expect(mocks.transaction).toHaveBeenCalledTimes(1);
+    } else {
+      expect(await upsertUserFromOidc(LOGIN, claims)).toEqual(expected);
+      expect(mocks.userCreate).toHaveBeenCalledTimes(c.createsAccount ? 1 : 0);
+    }
   });
 });
 

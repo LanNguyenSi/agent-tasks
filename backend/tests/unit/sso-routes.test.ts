@@ -107,6 +107,7 @@ vi.mock("../../src/lib/logger.js", () => ({
 import { config } from "../../src/config/index.js";
 import { logger } from "../../src/lib/logger.js";
 import { hashToken } from "../../src/middleware/auth.js";
+import { RegistrationClosedError } from "../../src/services/user.js";
 import { ssoLoginRouter, ssoAdminRouter } from "../../src/routes/sso.js";
 
 // ── Shared fixtures ────────────────────────────────────────────────────────────
@@ -639,6 +640,35 @@ describe("GET /sso/:teamSlug/callback", () => {
     expect(res.headers.get("Location")).toBe(
       "http://localhost:3000/auth/error?reason=not_provisioned",
     );
+  });
+
+  it("a login that would create a user on a closed instance → reason=registration_closed, no session, no email or sub logged", async () => {
+    mocks.getSsoConnectionByTeamSlug.mockResolvedValue({ connection: ENABLED_CONNECTION });
+    mocks.discover.mockResolvedValue(MOCK_DISCOVERY);
+    mocks.decryptClientSecret.mockResolvedValue("secret");
+    mocks.exchangeCode.mockResolvedValue({ id_token: "idtok" });
+    mocks.verifyIdToken.mockResolvedValue({ sub: "sub-secret-77", email: "private@e.com" });
+    mocks.upsertUserFromOidc.mockRejectedValue(new RegistrationClosedError());
+
+    const res = await ssoLoginRouter.request(
+      "/sso/acme/callback?code=C&state=STATE123",
+      { headers: { Cookie: GOOD_COOKIES } },
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(
+      "http://localhost:3000/auth/error?reason=registration_closed",
+    );
+    expect(mocks.createSessionToken).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie().some((c) => c.startsWith("session="))).toBe(false);
+    // A refusal, not a failure: no error line, and neither identifier is logged.
+    expect(logger.error).not.toHaveBeenCalled();
+    const logged = JSON.stringify([
+      vi.mocked(logger.info).mock.calls,
+      vi.mocked(logger.warn).mock.calls,
+    ]);
+    expect(logged).toContain("registration is closed");
+    expect(logged).not.toContain("private@e.com");
+    expect(logged).not.toContain("sub-secret-77");
   });
 
   it("identity bound to another issuer → reason=sso_identity_conflict, no session", async () => {
