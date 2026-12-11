@@ -7905,7 +7905,8 @@ a.proj-chip:hover {
 }
 
 /* Holds the result banners; focusable so a result far above the fold can take the focus. */
-.settings-member-messages:focus {
+.settings-member-messages:focus,
+.settings-remove-error:focus {
   outline: none;
 }
 

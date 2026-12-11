@@ -77,6 +77,14 @@ vi.mock("../../src/repositories/team-repository.js", () => ({
   getUserRoleInTeam: repoMocks.getUserRoleInTeam,
 }));
 
+// The lists mark links whose creator lost the right as expired; their role
+// lookups are covered against the real database (team-invites-db.test.ts), the
+// HTTP-contract fixtures here keep every open link open.
+vi.mock("../../src/services/project-invite-right.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/project-invite-right.js")>()),
+  linksWithoutRight: async () => new Set<string>(),
+}));
+
 const auditMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("../../src/services/audit.js", () => ({
   logAuditEvent: auditMock,

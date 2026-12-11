@@ -186,6 +186,39 @@ describe("inviting by login", () => {
     await waitFor(() => expect(mockInvites).toHaveBeenCalledTimes(2));
   });
 
+  it("invites a second person after the first invitation went out", async () => {
+    const user = userEvent.setup();
+    mockInvite.mockResolvedValue({ kind: "invite" });
+    await renderSection();
+
+    await user.type(screen.getByRole("textbox", { name: "Login name" }), "dora");
+    await user.click(screen.getByRole("button", { name: "Invite" }));
+    expect(await screen.findByText(/Invitation sent to dora/)).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Login name" }), "eli");
+    await user.click(screen.getByRole("button", { name: "Invite" }));
+
+    await waitFor(() => expect(mockInvite).toHaveBeenCalledTimes(2));
+    expect(mockInvite).toHaveBeenLastCalledWith("team-1", { login: "eli", role: "HUMAN_MEMBER" });
+  });
+
+  it("sends one invitation for a double submit in one tick", async () => {
+    const user = userEvent.setup();
+    let finish!: (v: { kind: "invite" }) => void;
+    mockInvite.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await renderSection();
+    await user.type(screen.getByRole("textbox", { name: "Login name" }), "dora");
+    const send = screen.getByRole("button", { name: "Invite" });
+
+    act(() => {
+      send.click();
+      send.click();
+    });
+
+    expect(mockInvite).toHaveBeenCalledTimes(1);
+    finish({ kind: "invite" });
+    expect(await screen.findByText(/Invitation sent to dora/)).toBeInTheDocument();
+  });
+
   it("says a person who already is a member got the role at once", async () => {
     const user = userEvent.setup();
     mockInvite.mockResolvedValue({ kind: "member" });
@@ -255,6 +288,19 @@ describe("withdrawing an invitation", () => {
     expect(await screen.findByText("Database is away")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Withdraw the invitation to cy" })).toBeEnabled();
     expect(messages("Database is away")).toHaveFocus();
+  });
+
+  it("withdraws again after a failed withdrawal", async () => {
+    const user = userEvent.setup();
+    mockWithdraw.mockRejectedValueOnce(apiError(500, "Database is away")).mockResolvedValueOnce();
+    await renderSection();
+
+    await user.click(screen.getByRole("button", { name: "Withdraw the invitation to cy" }));
+    expect(await screen.findByText("Database is away")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Withdraw the invitation to cy" }));
+
+    await waitFor(() => expect(mockWithdraw).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("Database is away")).not.toBeInTheDocument());
   });
 
   it("sends one withdrawal while it runs and blocks the button", async () => {
@@ -363,11 +409,31 @@ describe("removing a member", () => {
 
     expect(await within(dialog).findByText(shown)).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBe(dialog);
+    // The button that was pressed went disabled and lost the focus: the refusal takes it, inside the dialog.
+    await waitFor(() => expect(within(dialog).getByText(shown).closest(".settings-remove-error")).toHaveFocus());
     expect(screen.getByRole("list", { name: "Team members" })).toHaveTextContent("Ada Lovelace");
     // Closing it drops the refusal: the next dialog starts clean.
     await user.click(within(dialog).getByRole("button", { name: "Keep member" }));
     await user.click(screen.getByRole("button", { name: "Remove Ada Lovelace from the team" }));
     expect(within(await screen.findByRole("dialog")).queryByText(shown)).not.toBeInTheDocument();
+  });
+
+  it("removes on a second try after a refusal: a second request, no old refusal while it runs", async () => {
+    let finish!: (v: { projectMembershipsRemoved: number; claimsReleased: number; agentTokensRevoked: number; agentClaimsReleased: number }) => void;
+    mockRemove
+      .mockRejectedValueOnce(apiError(409, "A pull request merge is in progress for this task."))
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { user, dialog } = await openDialog("Ada Lovelace");
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
+    expect(await within(dialog).findByText(/merge is in progress/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
+
+    expect(mockRemove).toHaveBeenCalledTimes(2);
+    expect(within(dialog).queryByText(/merge is in progress/)).not.toBeInTheDocument();
+    finish({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0 });
+    expect(await screen.findByText(/Ada Lovelace was removed from the team/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("says the person is no longer a member on a 404 and reloads", async () => {

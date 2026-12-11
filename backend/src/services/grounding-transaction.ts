@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import { GroundingAccessError, mismatch, unavailable, type GroundingTask } from "./grounding-context.js";
+import { GroundingAccessError, mismatch, type GroundingTask } from "./grounding-context.js";
 import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
 
 /** The edge a refused completion gate was evaluated on and the rules that blocked it, in the edge's configured order. */
@@ -12,18 +12,37 @@ export interface GroundingGateRefusal {
 export class GroundingDecisionError extends GroundingAccessError {
   constructor(readonly code: "grounding_finalization_pending" | "grounding_operation_conflict" | "precondition_failed", readonly gate?: GroundingGateRefusal) { super(code, 409); }
 }
-export async function groundingTransaction<T>(client: PrismaClient, run: (db: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-  for (let retry = 0; retry < 3; retry++) {
-    try { return await client.$transaction(run, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10000, timeout: 20000 }); }
+/**
+ * A database failure that a fresh attempt can get past: a serialization
+ * failure or a deadlock the database resolved against this transaction.
+ */
+export function isTransactionConflict(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.code === "P2034" || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))));
+}
+
+/**
+ * Runs `run` in one transaction, serializable unless the caller names another
+ * isolation level (a caller that locks every row it decides from may run in
+ * read committed and so wait for a competing writer instead of failing
+ * against it). A conflict is retried up to three times. Any other database
+ * error ends as `grounding_verification_unavailable` with the database error
+ * as its `cause`.
+ */
+export async function groundingTransaction<T>(
+  client: PrismaClient,
+  run: (db: Prisma.TransactionClient) => Promise<T>,
+  isolationLevel: Prisma.TransactionIsolationLevel = Prisma.TransactionIsolationLevel.Serializable,
+): Promise<T> {
+  for (let retry = 0; ; retry++) {
+    try { return await client.$transaction(run, { isolationLevel, maxWait: 10000, timeout: 20000 }); }
     catch (error) {
       if (error instanceof GroundingAccessError || error instanceof GroundingReceiptVerificationError || error instanceof GroundingDecisionError) throw error;
-      if (error instanceof Prisma.PrismaClientKnownRequestError && retry < 2 &&
-          (error.code === "P2034" || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))))) continue;
+      if (isTransactionConflict(error) && retry < 2) continue;
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") mismatch();
-      unavailable();
+      throw new GroundingReceiptVerificationError("grounding_verification_unavailable", undefined, { cause: error });
     }
   }
-  return unavailable();
 }
 
 /** Participating writers lock every parent first, then tasks in stable order. */

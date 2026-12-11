@@ -77,12 +77,18 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
   const [removeError, setRemoveError] = useState<string | null>(null);
   // Results show above a long list, possibly far off screen: they take the focus.
   const messageRef = useRef<HTMLDivElement>(null);
+  const removeErrorRef = useRef<HTMLDivElement>(null);
   // Set at once, unlike state: two events of one tick both see the closure of the same render.
   const busy = useRef({ invite: false, withdraw: false, remove: false });
 
   useEffect(() => {
     if (notice || actionError) messageRef.current?.focus();
   }, [notice, actionError]);
+  // The button that was pressed is disabled while the request runs and loses
+  // the focus; a refusal takes it, inside the dialog.
+  useEffect(() => {
+    if (removeError) removeErrorRef.current?.focus();
+  }, [removeError]);
 
   const reload = useCallback(() => setReloadKey((n) => n + 1), []);
 
@@ -359,7 +365,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
       <ConfirmDialog
         open={removeTarget !== null}
         title={removeTarget ? `Remove ${displayName(removeTarget.user)} from the team?` : "Remove member?"}
-        message={removeTarget ? <RemoveMessage team={team} member={removeTarget} error={removeError} /> : ""}
+        message={removeTarget ? <RemoveMessage team={team} member={removeTarget} error={removeError} errorRef={removeErrorRef} /> : ""}
         confirmLabel="Remove from team"
         cancelLabel="Keep member"
         tone="danger"
@@ -375,7 +381,17 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
   );
 }
 
-function RemoveMessage({ team, member, error }: { team: Team; member: TeamMemberEntry; error: string | null }) {
+function RemoveMessage({
+  team,
+  member,
+  error,
+  errorRef,
+}: {
+  team: Team;
+  member: TeamMemberEntry;
+  error: string | null;
+  errorRef: React.RefObject<HTMLDivElement | null>;
+}) {
   const tokens = member.agentTokenCount ?? 0;
   return (
     <>
@@ -394,9 +410,11 @@ function RemoveMessage({ team, member, error }: { team: Team; member: TeamMember
         the next time they sign in through it.
       </p>
       {error && (
-        <AlertBanner tone="danger" title="Not removed">
-          {error}
-        </AlertBanner>
+        <div ref={errorRef} tabIndex={-1} className="settings-remove-error">
+          <AlertBanner tone="danger" title="Not removed">
+            {error}
+          </AlertBanner>
+        </div>
       )}
     </>
   );

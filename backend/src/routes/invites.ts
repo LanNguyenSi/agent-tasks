@@ -35,7 +35,7 @@ import { mutateGroundingContext } from "../services/grounding-context-mutation.j
 import { GroundingAccessError } from "../services/grounding-context.js";
 import { releaseHeldClaims, selectHeldClaimTaskIds } from "../services/member-claims.js";
 import { lockGroundingAuthority } from "../services/grounding-direct-authority.js";
-import { projectInviteRight } from "../services/project-invite-right.js";
+import { linksWithoutRight, projectInviteRight } from "../services/project-invite-right.js";
 
 export const projectInviteAdminRouter = new Hono<{ Variables: AppVariables }>();
 export const inviteAcceptRouter = new Hono<{ Variables: AppVariables }>();
@@ -172,8 +172,16 @@ projectInviteAdminRouter.get("/projects/:id/invites", async (c) => {
     where: { projectId },
     orderBy: { createdAt: "desc" },
   });
+  // An open link whose creator lost the right to make it answers "expired" at
+  // redemption, so the list shows it that way.
+  const now = new Date();
+  const open = invites.filter((i) => i.consumedAt === null && i.expiresAt >= now);
+  const teamId = (await prisma.project.findUnique({ where: { id: projectId }, select: { teamId: true } }))?.teamId;
+  const dead = teamId ? await linksWithoutRight(prisma, open.map((i) => ({ ...i, teamId }))) : new Set<string>();
 
-  return c.json({ invites: invites.map(publicInvite) });
+  return c.json({
+    invites: invites.map((i) => (dead.has(i.id) ? { ...publicInvite(i), status: "expired" as const } : publicInvite(i))),
+  });
 });
 
 projectInviteAdminRouter.delete("/projects/:id/invites/:inviteId", async (c) => {
@@ -412,9 +420,12 @@ inviteAcceptRouter.post(
     try {
       const redeemed = await prisma.$transaction(async (tx) => {
         // The right that made the link must still stand when it is redeemed.
-        // The rows it comes from are locked first, so a removal or demotion of
-        // the creator at this moment is ordered either before (the link is
-        // dead) or after (the link was good).
+        // The rows it comes from are locked first, in the order described in
+        // services/team-member-removal.ts (the project, the creator's team
+        // row, the creator's project row), so a removal or demotion of the
+        // creator at this moment is ordered either before (the link is dead)
+        // or after (the link was good), and cannot deadlock with this.
+        await tx.$queryRaw`SELECT id FROM projects WHERE id = ${invite.projectId} FOR KEY SHARE`;
         await tx.$queryRaw`
           SELECT id FROM team_members
           WHERE "teamId" = ${invite.project.teamId} AND "userId" = ${invite.createdById}
@@ -430,7 +441,14 @@ inviteAcceptRouter.post(
           role: invite.role,
         });
         // Not consumed: the link stays as it is and reads as expired.
-        if (right !== "ok") return false;
+        if (right !== "ok") return "expired" as const;
+        // One redemption per link: the first to get here takes it, a second
+        // one waits for that row and then finds it taken.
+        const taken = await tx.projectInvite.updateMany({
+          where: { id: invite.id, consumedAt: null },
+          data: { consumedAt: new Date(), consumedById: actor.userId },
+        });
+        if (taken.count === 0) return "consumed" as const;
         await tx.projectMember.create({
           data: {
             projectId: invite.projectId,
@@ -439,13 +457,12 @@ inviteAcceptRouter.post(
             invitedById: invite.createdById,
           },
         });
-        await tx.projectInvite.update({
-          where: { id: invite.id },
-          data: { consumedAt: new Date(), consumedById: actor.userId },
-        });
-        return true;
+        return "ok" as const;
       });
-      if (!redeemed) {
+      if (redeemed === "consumed") {
+        return c.json({ error: "consumed", message: "Invite already used" }, 400);
+      }
+      if (redeemed === "expired") {
         return c.json({ error: "expired", message: "Invite has expired" }, 400);
       }
     } catch (err) {
@@ -576,10 +593,16 @@ sharesAdminRouter.get("/project-shares", async (c) => {
       },
       projectInvites: {
         where: { consumedAt: null, expiresAt: { gt: now } },
-        select: { id: true },
+        select: { id: true, projectId: true, createdById: true, role: true },
       },
     },
   });
+  // Links whose creator lost the right to make them read as expired at
+  // redemption and are not counted as pending.
+  const dead = await linksWithoutRight(
+    prisma,
+    projects.flatMap((p) => p.projectInvites.map((i) => ({ ...i, teamId: p.teamId }))),
+  );
 
   return c.json({
     projects: projects.map((p) => ({
@@ -596,7 +619,7 @@ sharesAdminRouter.get("/project-shares", async (c) => {
         addedAt: m.createdAt,
         addedByLogin: m.invitedBy.login,
       })),
-      pendingInviteCount: p.projectInvites.length,
+      pendingInviteCount: p.projectInvites.filter((i) => !dead.has(i.id)).length,
     })),
   });
 });

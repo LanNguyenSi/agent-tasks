@@ -47,4 +47,7 @@ Admins can list active project shares (ProjectMember and ProjectInvite
 state) across every project where they hold a team-admin role via
 `GET /api/admin/project-shares` (`backend/src/routes/invites.ts`). The route
 is human-only: agent callers are rejected because agent tokens do not carry
-a per-user team role.
+a per-user team role. A pending invite is an open link whose creator may
+still make it (`backend/src/services/project-invite-right.ts`): a link whose
+creator was removed or lost the right is not counted, and
+`GET /api/projects/:id/invites` shows it as expired.

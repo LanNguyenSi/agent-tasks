@@ -20,6 +20,8 @@ export async function mutateGroundingContext<T>(client: PrismaClient, input: {
   mutate: (db: Prisma.TransactionClient, tasks: readonly GroundingTask[]) => Promise<T>;
   /** A CAS/no-op result must commit without superseding an active attempt. */
   didMutate?: (result: T) => boolean;
+  /** Serializable unless a caller that locks what it decides from names another level. */
+  isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> {
   return groundingTransaction(client, async db => {
     if (!input.projectIds.length || !z.string().trim().min(1).max(2000).safeParse(input.audit.reason).success) mismatch();
@@ -36,5 +38,5 @@ export async function mutateGroundingContext<T>(client: PrismaClient, input: {
       });
     }
     return result;
-  });
+  }, input.isolationLevel);
 }

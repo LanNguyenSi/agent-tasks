@@ -19,8 +19,8 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const REASONS = ["session_binding_invalid", "session_revision_invalid", "mandatory_steps_incomplete", "fact_missing", "claim_missing", "claim_prerequisites_missing"] as const;
 export type GroundingReceiptErrorCode = "grounding_receipt_invalid" | "grounding_receipt_unsupported" | "grounding_receipt_untrusted" | "grounding_receipt_mismatch" | "grounding_receipt_stale" | "grounding_required" | "grounding_verification_unavailable";
 export class GroundingReceiptVerificationError extends Error {
-  constructor(readonly code: GroundingReceiptErrorCode, readonly detail?: "assessment_failed") {
-    super(code);
+  constructor(readonly code: GroundingReceiptErrorCode, readonly detail?: "assessment_failed", options?: { cause?: unknown }) {
+    super(code, options);
     this.name = "GroundingReceiptVerificationError";
   }
 }

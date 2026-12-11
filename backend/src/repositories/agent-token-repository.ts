@@ -26,10 +26,12 @@ export function findTokenById(id: string) {
 
 /**
  * Creates the token only while its creator is still an admin of the team.
- * The admin row is written (not only read) in the same transaction: a removal
- * of that admin that runs at the same moment (snapshot older than this
- * insert) then fails on that row and starts over, so it sees this token and
- * revokes it. Returns null when the creator is no longer a team admin.
+ * The creator's admin row is locked in share mode before the insert (the
+ * lock order in services/team-member-removal.ts): a removal or demotion of
+ * that admin running at the same moment waits until the token exists, then
+ * finds and revokes it; one that got there first makes the row disappear or
+ * lose its role, and no token is made. Returns null when the creator is no
+ * longer a team admin.
  */
 export async function createToken(params: {
   teamId: string;
@@ -40,10 +42,11 @@ export async function createToken(params: {
   expiresAt: Date | null;
 }) {
   return prisma.$transaction(async (tx) => {
-    const stillAdmin = await tx.$executeRaw`
-      UPDATE team_members SET role = role
-      WHERE "teamId" = ${params.teamId} AND "userId" = ${params.createdById} AND role = 'ADMIN'`;
-    if (stillAdmin === 0) return null;
+    const stillAdmin = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM team_members
+      WHERE "teamId" = ${params.teamId} AND "userId" = ${params.createdById} AND role = 'ADMIN'
+      FOR SHARE`;
+    if (stillAdmin.length === 0) return null;
     return tx.agentToken.create({
       data: params,
       select: {

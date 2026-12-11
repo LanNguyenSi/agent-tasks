@@ -5,7 +5,7 @@
  * existing integration suite drives the team routes through createApp().
  */
 import { createHash, randomUUID } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppVariables } from "../../src/types/hono.js";
@@ -674,10 +674,12 @@ describe("DELETE /teams/:id/members/:userId", () => {
     expect(await claims(review.id)).toMatchObject({ reviewClaimedByUserId: null, reviewClaimedAt: null });
     expect((await claims(finished.id)).claimedByUserId).toBe(leaver.id); // terminal: not a live claim
     // Claims of the revoked token are free; a different agent's claim on the same task is not touched.
-    expect(await claims(byToken.id)).toMatchObject({ claimedByAgentId: null, reviewClaimedByAgentId: colleaguesToken.id });
+    expect(await claims(byToken.id)).toMatchObject({ claimedByAgentId: null, claimedAt: null, reviewClaimedByAgentId: colleaguesToken.id });
+    expect((await claims(byToken.id)).reviewClaimedAt).toBeInstanceOf(Date);
     expect((await claims(foreignByToken.id)).claimedByAgentId).toBeNull();
     expect((await claims(foreignByPerson.id)).claimedByUserId).toBe(leaver.id);
-    expect(await claims(tokenReview.id)).toMatchObject({ reviewClaimedByAgentId: null, claimedByAgentId: colleaguesToken.id });
+    expect(await claims(tokenReview.id)).toMatchObject({ reviewClaimedByAgentId: null, reviewClaimedAt: null, claimedByAgentId: colleaguesToken.id });
+    expect((await claims(tokenReview.id)).claimedAt).toBeInstanceOf(Date);
     expect((await claims(colleaguesTask.id)).claimedByAgentId).toBe(colleaguesToken.id);
     expect((await claims(staleReview.id)).reviewClaimedByAgentId).toBe(mine.id);
     expect((await db.agentToken.findUniqueOrThrow({ where: { id: mine.id } })).revokedAt).toBeInstanceOf(Date);
@@ -869,6 +871,7 @@ describe("a project link outlives its creator's right to make it only until it i
     { name: "a PROJECT_ADMIN link redeemed by the removed admin himself", role: "PROJECT_ADMIN", change: "removed", by: "creator", status: 400 },
     { name: "a PROJECT_ADMIN link redeemed by someone else after the admin was removed", role: "PROJECT_ADMIN", change: "removed", by: "guest", status: 400 },
     { name: "a PROJECT_ADMIN link after the admin was demoted to member", role: "PROJECT_ADMIN", change: "demoted", by: "guest", status: 400 },
+    { name: "a PROJECT_ADMIN link of a team admin who also holds the project grant, after the demotion to member", role: "PROJECT_ADMIN", change: "demoted-with-grant", by: "guest", status: 400 },
     { name: "a contributor link after the team admin was removed", role: "PROJECT_CONTRIBUTOR", change: "removed", by: "guest", status: 400 },
     { name: "a contributor link of a project admin whose grant was removed", role: "PROJECT_CONTRIBUTOR", change: "grant-removed", by: "guest", status: 400 },
     { name: "a contributor link of a project admin who still has the grant", role: "PROJECT_CONTRIBUTOR", change: "none-grant", by: "guest", status: 201 },
@@ -879,12 +882,19 @@ describe("a project link outlives its creator's right to make it only until it i
     const viaGrant = change === "grant-removed" || change === "none-grant";
     const teamId = await team(admin, viaGrant ? [] : [{ id: eve.id, role: "ADMIN" }]);
     const p = await project(teamId);
-    if (viaGrant) await db.projectMember.create({ data: { projectId: p.id, userId: eve.id, role: "PROJECT_ADMIN", invitedById: admin.id } });
+    if (viaGrant || change === "demoted-with-grant") await db.projectMember.create({ data: { projectId: p.id, userId: eve.id, role: "PROJECT_ADMIN", invitedById: admin.id } });
     const token = await mintLink(eve, p.id, role);
     if (change === "removed") expect((await remove(admin, teamId, eve.id)).status).toBe(200);
-    if (change === "demoted") expect((await invite(admin, teamId, eve.id, "HUMAN_MEMBER")).status).toBe(201);
+    if (change === "demoted" || change === "demoted-with-grant") expect((await invite(admin, teamId, eve.id, "HUMAN_MEMBER")).status).toBe(201);
     if (change === "grant-removed") expect((await call(admin, "DELETE", `/api/projects/${p.id}/members/${eve.id}`)).status).toBe(200);
     const redeemer = by === "creator" ? eve : guest;
+
+    // The lists tell the same story as the redemption: a link that cannot be
+    // redeemed shows as expired and is not counted as pending.
+    const listed = (await (await call(admin, "GET", `/api/projects/${p.id}/invites`)).json()) as { invites: { status: string }[] };
+    expect(listed.invites.map((i) => i.status)).toEqual([status === 201 ? "pending" : "expired"]);
+    const shares = (await (await call(admin, "GET", "/api/admin/project-shares")).json()) as { projects: { projectId: string; pendingInviteCount: number }[] };
+    expect(shares.projects.find((x) => x.projectId === p.id)?.pendingInviteCount ?? 0).toBe(status === 201 ? 1 : 0);
 
     const res = await redeem(redeemer, token);
     const previewed = await preview(redeemer, token);
@@ -937,7 +947,7 @@ describe("a project link outlives its creator's right to make it only until it i
     expect((await db.projectInvite.findFirstOrThrow({ where: { projectId: p.id } })).consumedAt).toBeNull();
   });
 
-  it("ends the open links, invitations and waiting signals the person made or has in this team, and only those", async () => {
+  it("ends the open links, invitations and signals the person made or has in this team, read or not, and only those", async () => {
     const admin = await person("admin");
     const eve = await person("eve");
     const guest = await person("guest");
@@ -948,7 +958,15 @@ describe("a project link outlives its creator's right to make it only until it i
     const eves = await mintLink(eve, p.id, "PROJECT_CONTRIBUTOR");
     const eveElsewhere = await mintLink(eve, elsewhere.id, "PROJECT_CONTRIBUTOR");
     const admins = await mintLink(admin, p.id, "PROJECT_CONTRIBUTOR");
+    // A link that was used or has run out already: its dates are history and stay.
+    const usedAt = new Date(Date.now() + 3_600_000);
+    const lapsedAt = new Date(Date.now() - 3_600_000);
+    const history = (tokenHash: string, expiresAt: Date, consumed: boolean) =>
+      db.projectInvite.create({ data: { projectId: p.id, tokenHash, role: "PROJECT_CONTRIBUTOR", createdById: eve.id, expiresAt, ...(consumed ? { consumedAt: new Date(), consumedById: guest.id } : {}) } });
+    const used = await history(`used-${U()}`, usedAt, true);
+    const lapsed = await history(`lapsed-${U()}`, lapsedAt, false);
     const sent = await db.teamInvite.create({ data: { teamId, userId: guest.id, role: "ADMIN", invitedById: eve.id, expiresAt: new Date(Date.now() + 86_400_000) } });
+    const sentElsewhere = await db.teamInvite.create({ data: { teamId: otherTeamId, userId: guest.id, role: "ADMIN", invitedById: eve.id, expiresAt: new Date(Date.now() + 86_400_000) } });
     const task = await taskIn(p.id);
     const otherTask = await taskIn(elsewhere.id);
     const signal = (userId: string, taskId: string, projectId: string, acknowledgedAt: Date | null = null) =>
@@ -965,10 +983,13 @@ describe("a project link outlives its creator's right to make it only until it i
     expect((await linkEnds(eves)).getTime()).toBeLessThanOrEqual(Date.now());
     expect((await linkEnds(eveElsewhere)).getTime()).toBeGreaterThan(Date.now());
     expect((await linkEnds(admins)).getTime()).toBeGreaterThan(Date.now());
+    expect((await db.projectInvite.findUniqueOrThrow({ where: { id: used.id } })).expiresAt.getTime()).toBe(usedAt.getTime());
+    expect((await db.projectInvite.findUniqueOrThrow({ where: { id: lapsed.id } })).expiresAt.getTime()).toBe(lapsedAt.getTime());
     expect(await db.teamInvite.count({ where: { id: sent.id } })).toBe(0);
+    expect(await db.teamInvite.count({ where: { id: sentElsewhere.id } })).toBe(1);
     expect(await db.signal.findMany({ where: { id: { in: [waiting.id, read.id, otherTeams.id, colleagues.id] } }, select: { id: true }, orderBy: { id: "asc" } }))
-      .toEqual([read.id, otherTeams.id, colleagues.id].sort().map((id) => ({ id })));
-    expect((await audit("team.member_removed", teamId))[0]!.payload).toMatchObject({ projectLinksEnded: 1, signalsRemoved: 1 });
+      .toEqual([otherTeams.id, colleagues.id].sort().map((id) => ({ id })));
+    expect((await audit("team.member_removed", teamId))[0]!.payload).toMatchObject({ projectLinksEnded: 1, signalsRemoved: 2 });
   });
 });
 
@@ -1145,22 +1166,39 @@ describe("refusals of the removal that are not about the last admin", () => {
     expect((await db.task.findUniqueOrThrow({ where: { id: task.id } })).claimedByUserId).toBe(leaver.id);
   });
 
-  it("serialization failures that outlast the retries: 409 conflict, not a 500, and nothing changes", async () => {
+  it.each([
+    { name: "a serialization failure", code: "P2034", meta: undefined, status: 409 },
+    { name: "a serialization failure reported by the driver", code: "P2010", meta: { code: "40001" }, status: 409 },
+    { name: "a deadlock the database resolved against the removal", code: "P2010", meta: { code: "40P01" }, status: 409 },
+    { name: "a missing table", code: "P2010", meta: { code: "42P01" }, status: 500 },
+    { name: "a constraint violation on a foreign key", code: "P2003", meta: undefined, status: 500 },
+  ])("$name that outlasts the retries answers $status, and nothing changes", async ({ code, meta, status }) => {
     const admin = await person("admin");
     const leaver = await person("leaver");
     const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
     await project(teamId);
     const { Prisma } = await import("@prisma/client");
-    const failing = vi.spyOn(db, "$transaction").mockRejectedValue(new Prisma.PrismaClientKnownRequestError("could not serialize", { code: "P2034", clientVersion: "test" }));
+    const { logger } = await import("../../src/lib/logger.js");
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const failing = vi.spyOn(db, "$transaction").mockRejectedValue(new Prisma.PrismaClientKnownRequestError("database said no", { code, clientVersion: "test", meta }));
     let res: Response;
+    let logs: unknown[][];
     try {
       res = await remove(admin, teamId, leaver.id);
+      logs = logged.mock.calls.filter((call) => call[1] === "team member removal failed");
     } finally {
       failing.mockRestore();
+      logged.mockRestore();
     }
 
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toBe("conflict");
+    expect(res.status).toBe(status);
+    // A conflict is something to try again; a database fault is logged with the people it concerned.
+    if (status === 409) {
+      expect(((await res.json()) as { error: string }).error).toBe("conflict");
+      expect(logs).toEqual([]);
+    } else {
+      expect(logs).toEqual([[expect.objectContaining({ teamId, targetUserId: leaver.id }), "team member removal failed"]]);
+    }
     expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
   });
 });
@@ -1193,6 +1231,19 @@ describe("a removal that drops claims also drops the grounding context built on 
     expect(await db.groundingBinding.findUniqueOrThrow({ where: { taskId: claimed.id } })).toMatchObject({ activeAttemptId: null, contextRevision: 2 });
     // A task nobody released keeps its context.
     expect(await db.groundingBinding.findUniqueOrThrow({ where: { taskId: untouched.id } })).toMatchObject({ contextRevision: 1 });
+    expect(await db.auditLog.count({ where: { action: "project.grounding.context_mutated", projectId: p.id } })).toBe(1);
+  });
+
+  it("writes no context audit row when the removal released no claim", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    await taskIn(p.id, { status: "in_progress" });
+
+    expect((await remove(admin, teamId, leaver.id)).status).toBe(200);
+
+    expect(await db.auditLog.count({ where: { action: "project.grounding.context_mutated", projectId: p.id } })).toBe(0);
   });
 });
 
@@ -1402,3 +1453,236 @@ describe.each(["America/Los_Angeles", "Pacific/Kiritimati", "Europe/Berlin"])(
     });
   },
 );
+
+// ── Writers that meet the removal ──────────────────────────────────────────
+
+type Tx = Prisma.TransactionClient;
+
+/** A transaction of its own that takes `lock`, keeps it until `release()`, then runs `after` and commits. `pid` is its backend. */
+async function holding(lock: (tx: Tx) => Promise<unknown>, after?: (tx: Tx) => Promise<unknown>) {
+  let pid = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let locked!: () => void;
+  const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+  const done = db.$transaction(
+    async (tx) => {
+      pid = Number((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid);
+      await lock(tx);
+      locked();
+      await gate;
+      await after?.(tx);
+    },
+    { timeout: 30_000 },
+  );
+  await lockTaken;
+  return { pid, release, done };
+}
+
+/** Polls until at least `n` statements wait for some lock. */
+async function waitUntilBlocked(n: number) {
+  for (let i = 0; i < 200; i++) {
+    const rows = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
+    if (Number(rows[0]!.n) >= n) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`fewer than ${n} statements waited for a lock within 5 s`);
+}
+
+describe("a link redemption and the removal of its creator at the same moment, in either order", () => {
+  it.each([
+    { removal: "team", first: "redemption" },
+    { removal: "project", first: "redemption" },
+    { removal: "team", first: "removal" },
+    { removal: "project", first: "removal" },
+  ] as const)("$removal removal with the $first first: no failure, the later one reads what the earlier one left", async ({ removal, first }) => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const guest = await person("guest");
+    const teamId = await team(admin, [{ id: eve.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    await db.projectMember.create({ data: { projectId: p.id, userId: eve.id, role: "PROJECT_ADMIN", invitedById: admin.id } });
+    const token = await mintLink(eve, p.id, "PROJECT_CONTRIBUTOR");
+    const link = await db.projectInvite.findFirstOrThrow({ where: { projectId: p.id } });
+    const work = await taskIn(p.id, { status: "in_progress", claimedByUserId: eve.id, claimedAt: new Date() });
+    const removeEve = () => (removal === "team" ? remove(admin, teamId, eve.id) : call(admin, "DELETE", `/api/projects/${p.id}/members/${eve.id}`));
+    const redeemIt = () => redeem(guest, token);
+    // The first request is held up at a lock the second one does not need;
+    // the second then meets the locks the first one already holds.
+    const holder = first === "redemption"
+      ? await holding((tx) => tx.$queryRaw`SELECT id FROM project_invites WHERE id = ${link.id} FOR UPDATE`)
+      : await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${work.id} FOR UPDATE`);
+
+    const earlier = first === "redemption" ? redeemIt() : removeEve();
+    await waitUntilBlockedBy(holder.pid);
+    const later = first === "redemption" ? removeEve() : redeemIt();
+    await waitUntilBlocked(2);
+    holder.release();
+    await holder.done;
+    const [redemption, removed] = first === "redemption" ? [await earlier, await later] : [await later, await earlier];
+
+    expect(removed.status).toBe(200);
+    if (first === "redemption") {
+      // The link was good when it was redeemed.
+      expect(redemption.status).toBe(201);
+      expect(await db.projectMember.count({ where: { projectId: p.id, userId: guest.id } })).toBe(1);
+    } else {
+      expect(redemption.status).toBe(400);
+      expect(await redemption.json()).toEqual({ error: "expired", message: "Invite has expired" });
+      expect(await db.projectMember.count({ where: { projectId: p.id, userId: guest.id } })).toBe(0);
+    }
+    expect(await db.projectMember.count({ where: { projectId: p.id, userId: eve.id } })).toBe(0);
+    expect(await db.teamMember.count({ where: { teamId, userId: eve.id } })).toBe(removal === "team" ? 0 : 1);
+  });
+
+  it("two people redeeming one link at the same moment: one gets in, the other is told it was used", async () => {
+    const admin = await person("admin");
+    const first = await person("first");
+    const second = await person("second");
+    const teamId = await team(admin);
+    const p = await project(teamId);
+    const token = await mintLink(admin, p.id, "PROJECT_CONTRIBUTOR");
+    const link = await db.projectInvite.findFirstOrThrow({ where: { projectId: p.id } });
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM project_invites WHERE id = ${link.id} FOR UPDATE`);
+
+    const both = [redeem(first, token), redeem(second, token)];
+    await waitUntilBlocked(2);
+    holder.release();
+    await holder.done;
+    const results = await Promise.all(both);
+
+    expect(results.map((r) => r.status).sort()).toEqual([201, 400]);
+    const refused = results.find((r) => r.status === 400)!;
+    expect(await refused.json()).toEqual({ error: "consumed", message: "Invite already used" });
+    expect(await db.projectMember.count({ where: { projectId: p.id, userId: { in: [first.id, second.id] } } })).toBe(1);
+    const taken = await db.projectInvite.findUniqueOrThrow({ where: { id: link.id } });
+    expect(taken.consumedById).toBe((await db.projectMember.findFirstOrThrow({ where: { projectId: p.id, userId: { in: [first.id, second.id] } } })).userId);
+  });
+});
+
+describe("a removal waits for the writers it meets and then sees what they left", () => {
+  const tokenBody = (teamId: string) => ({ teamId, name: "race", scopes: [] });
+
+  it("a token creation that waits while its creator is demoted makes no token", async () => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const teamId = await team(admin, [{ id: eve.id, role: "ADMIN" }]);
+    const holder = await holding(
+      (tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${eve.id} FOR UPDATE`,
+      (tx) => tx.teamMember.updateMany({ where: { teamId, userId: eve.id }, data: { role: "HUMAN_MEMBER" } }),
+    );
+
+    const pending = call(eve, "POST", "/api/agent-tokens", tokenBody(teamId));
+    await waitUntilBlockedBy(holder.pid);
+    holder.release();
+    await holder.done;
+
+    expect((await pending).status).toBe(403);
+    expect(await db.agentToken.count({ where: { createdById: eve.id } })).toBe(0);
+  });
+
+  it("a claim the person is about to get waits for the removal and is not in its read of the claims", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const later = await taskIn(p.id, { status: "in_progress" });
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${held.id} FOR UPDATE`);
+
+    const pending = remove(admin, teamId, leaver.id);
+    await waitUntilBlockedBy(holder.pid);
+    let claimed = false;
+    const claiming = db.task.update({ where: { id: later.id }, data: { claimedByUserId: leaver.id, claimedAt: new Date() } }).then(() => { claimed = true; });
+    await waitUntilBlocked(2);
+    expect(claimed).toBe(false);
+    holder.release();
+    await holder.done;
+    const res = await pending;
+    await claiming;
+
+    // The removal released what it read; the write that waited for the project lock came after it.
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { claimsReleased: number }).claimsReleased).toBe(1);
+    expect((await db.task.findUniqueOrThrow({ where: { id: held.id } })).claimedByUserId).toBeNull();
+  });
+
+  it("a project made while the removal waits for the first project lock is part of the removal", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const first = await project(teamId);
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM projects WHERE id = ${first.id} FOR UPDATE`);
+
+    const pending = remove(admin, teamId, leaver.id);
+    await waitUntilBlockedBy(holder.pid);
+    const second = await project(teamId);
+    const work = await taskIn(second.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    holder.release();
+    await holder.done;
+    const res = await pending;
+
+    expect(res.status).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: work.id } })).toMatchObject({ claimedByUserId: null, claimedAt: null });
+  });
+
+  it("an invitation the person sends while the removal is running is refused, not left behind", async () => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const guest = await person("guest");
+    const teamId = await team(admin, [{ id: eve.id, role: "ADMIN" }]);
+    const p = await project(teamId);
+    const work = await taskIn(p.id, { status: "in_progress", claimedByUserId: eve.id, claimedAt: new Date() });
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${work.id} FOR UPDATE`);
+
+    const removal = remove(admin, teamId, eve.id);
+    await waitUntilBlockedBy(holder.pid);
+    const sending = invite(eve, teamId, guest.id);
+    await waitUntilBlocked(2);
+    holder.release();
+    await holder.done;
+
+    expect((await removal).status).toBe(200);
+    expect((await sending).status).toBe(403);
+    expect(await db.teamInvite.count({ where: { teamId, invitedById: eve.id } })).toBe(0);
+  });
+
+  // The rounds are few so that the suite stays quick; a measurement runs the
+  // same test with TEAM_REMOVAL_RACE_ROUNDS=80.
+  const rounds = Number(process.env.TEAM_REMOVAL_RACE_ROUNDS ?? 3);
+  it.each([
+    { form: "the person makes tokens in four parallel loops", maker: "person", reader: false, projects: true },
+    { form: "the person makes tokens in four parallel loops in a team without projects", maker: "person", reader: false, projects: false },
+    { form: "a token of the person is used in a tight loop", maker: "none", reader: true, projects: true },
+    { form: "another admin makes tokens in four parallel loops", maker: "other", reader: false, projects: true },
+  ] as const)("removing a person while $form: 200 and no live token of theirs left", async ({ maker, reader, projects }) => {
+    for (let round = 0; round < rounds; round++) {
+      const admin = await person("admin");
+      const other = await person("other");
+      const eve = await person("eve");
+      const teamId = await team(admin, [{ id: other.id, role: "ADMIN" }, { id: eve.id, role: "ADMIN" }]);
+      const p = projects ? await project(teamId) : null;
+      const existing = await tokenOf(eve, teamId);
+      let stop = false;
+      const statuses: number[] = [];
+      const loop = async (run: () => Response | Promise<Response>) => {
+        while (!stop) statuses.push((await run()).status);
+      };
+      const loops: Promise<void>[] = [];
+      if (maker !== "none") {
+        const who = maker === "person" ? eve : other;
+        for (let i = 0; i < 4; i++) loops.push(loop(() => call(who, "POST", "/api/agent-tokens", tokenBody(teamId))));
+      }
+      if (reader && p) loops.push(loop(() => call(existing, "GET", `/api/projects/${p.id}`)));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const res = await remove(admin, teamId, eve.id);
+      stop = true;
+      await Promise.all(loops);
+
+      expect(res.status).toBe(200);
+      expect(await db.agentToken.count({ where: { createdById: eve.id, teamId, revokedAt: null } })).toBe(0);
+      expect(statuses.filter((status) => status >= 500)).toEqual([]);
+    }
+  }, 120_000);
+});
