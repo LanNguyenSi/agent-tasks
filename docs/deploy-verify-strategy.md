@@ -40,7 +40,7 @@ Deploy and verify are modeled as **operational follow-ups**, not task workflow s
 
 ## Tracking deploy and verify today
 
-`POST /api/projects/:projectId/workflows` and `PUT /api/workflows/:id` accept any state name matching `[a-z0-9_]+` and any terminal flags, so a workflow such as `open → in_progress → review → merged → deployed → verified → done` can be created through the API. They still reject a definition whose `initialState` is not `open`, one with a `backlog` or `abandoned` state or edge, and one without a terminal state. The project workflow editor can author such states too (an admin adds `merged`, `deployed` and `verified` and connects them with transitions). `POST /api/projects/:projectId/workflow/customize` (which forks the four-state default) and `POST /api/projects/:projectId/workflow/apply-template/:slug` (every registered template uses the same four states) take no definition, and the engine's pickup, claimable and start paths key on the literal initial status `open`.
+`POST /api/projects/:projectId/workflows` and `PUT /api/workflows/:id` accept any state name matching `[a-z0-9_]+` and any terminal flags, so a workflow such as `open → in_progress → review → merged → deployed → verified → done` can be created through the API. They still reject a definition whose `initialState` is not `open`, one with a `backlog` or `abandoned` state or edge, and one without a terminal state. The project workflow editor can author such states too (an admin adds `merged`, `deployed` and `verified` and connects them with transitions). `POST /api/projects/:projectId/workflow/customize` (which forks the four-state default) and `POST /api/projects/:projectId/workflow/apply-template/:slug` (every registered template starts at `open`: `branch-pr-merge-gated` and `release-ops-no-pr` keep the four built-in states, `coding-agent` adds its own stages `spec`, `plan`, `implement` and `test` before `review` and `done`, and none of the three names `merged`, `deployed` or `verified`) take no definition, and the engine's pickup, claimable and start paths key on the literal initial status `open`.
 
 Teams that need a record of deploy and verify steps track them outside the task status:
 
@@ -68,7 +68,7 @@ Adding `merged`, `deployed`, `verified` as default states would:
 - Create a false expectation that all tasks go through deployment
 - Duplicate what the Activity timeline already shows
 
-A workflow template cannot add them either: every registered template varies transitions and gates within the four built-in states (`backend/src/services/workflow-templates.ts`).
+A workflow template cannot add them either: every registered template starts at `open` and none adds a `merged`, `deployed` or `verified` state. `branch-pr-merge-gated` and `release-ops-no-pr` vary transitions and gates within the four built-in states; `coding-agent` brings its own stages (`spec`, `plan`, `implement`, `test`) and still ends in the built-in `review` and `done` (`backend/src/services/workflow-templates.ts`).
 
 ## Summary
 
