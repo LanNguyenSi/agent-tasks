@@ -33,8 +33,10 @@ let db: PrismaClient;
 
 beforeAll(async () => {
   store = await groundingPostgres();
-  shared.db = store.db;
-  db = store.db;
+  // A pool of its own: the race tests need statements that really run at the
+  // same time, which the helper's single-connection client would serialize.
+  db = store.connect(10);
+  shared.db = db;
   app = createApp("http://localhost:3000");
 }, 60_000);
 afterAll(async () => { if (store) await store.close(); });
@@ -57,8 +59,14 @@ async function team(admin: Person, extra: { id: string; role: "ADMIN" | "HUMAN_M
   return id;
 }
 
-function call(who: Person | "anonymous" | { agent: string }, method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = {};
+function call(
+  who: Person | "anonymous" | { agent: string },
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders: Record<string, string> = {},
+) {
+  const headers: Record<string, string> = { ...extraHeaders };
   if (who !== "anonymous") headers.authorization = `Bearer ${"agent" in who ? who.agent : who.token}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   return app.request(path, {
@@ -98,6 +106,9 @@ describe("POST /teams/:id/members", () => {
     expect(body.member).toBeUndefined();
     expect(body.invite).toMatchObject({ teamId, userId: target.id, role: "REVIEWER", invitedById: admin.id });
     expect((await members(teamId)).map((m) => m.userId)).toEqual([admin.id]);
+    // Valid for seven days from now (a minute of slack for the test's own time).
+    const lifetimeMs = new Date((await db.teamInvite.findUniqueOrThrow({ where: { id: body.invite.id } })).expiresAt).getTime() - Date.now();
+    expect(Math.abs(lifetimeMs - 7 * 24 * 60 * 60 * 1000)).toBeLessThan(60_000);
     const events = await audit("team.invite_created", teamId);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ actorId: admin.id, payload: { inviteId: body.invite.id, inviteeId: target.id, role: "REVIEWER", refreshed: false } });
@@ -116,7 +127,12 @@ describe("POST /teams/:id/members", () => {
     expect(res.status).toBe(201);
     const rows = await db.teamInvite.findMany({ where: { teamId, userId: target.id } });
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ id: first.invite.id, role: "ADMIN", invitedById: other.id });
+    // A renewal takes a new id: what the invitee saw under the old id cannot be accepted.
+    expect(rows[0]).toMatchObject({ role: "ADMIN", invitedById: other.id });
+    expect(rows[0]!.id).not.toBe(first.invite.id);
+    expect(res.status).toBe(201);
+    expect((await call(target, "POST", `/api/team-invites/${first.invite.id}/accept`)).status).toBe(404);
+    expect(await members(teamId)).toHaveLength(2);
     expect(rows[0]!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 24 * 60 * 60 * 1000);
     expect((await audit("team.invite_created", teamId)).map((e) => (e.payload as { refreshed: boolean }).refreshed)).toEqual([false, true]);
     expect(await members(teamId)).toHaveLength(2);
@@ -245,6 +261,63 @@ describe("the invited user's routes", () => {
     expect(res.status).toBe(200);
     expect(await db.teamMember.findMany({ where: { teamId, userId: target.id } })).toMatchObject([{ role: "HUMAN_MEMBER" }]);
     expect(await db.teamInvite.count({ where: { teamId } })).toBe(0);
+    // The audit event names the role the user holds, and what the invite offered.
+    expect(await audit("team.invite_accepted", teamId)).toMatchObject([{ payload: { role: "HUMAN_MEMBER", invitedRole: "ADMIN" } }]);
+  });
+
+  it("does not list an invite for a team the user already belongs to, and removes it", async () => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    await invite(admin, teamId, target.id, "ADMIN");
+    await db.teamMember.create({ data: { teamId, userId: target.id, role: "HUMAN_MEMBER" } });
+
+    const res = await call(target, "GET", "/api/team-invites");
+
+    expect(await res.json()).toEqual({ invites: [] });
+    expect(await db.teamInvite.count({ where: { teamId } })).toBe(0);
+  });
+
+  it("accept answers 200 and keeps the role when the membership appears at the very moment of the insert", async () => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    const created = (await (await invite(admin, teamId, target.id, "ADMIN")).json()) as { invite: { id: string } };
+    // A trigger in this test's own schema inserts the same membership (as an SSO login would) right before the accept's own insert.
+    const schema = store!.schema;
+    await db.$executeRawUnsafe(`CREATE FUNCTION "${schema}".race_member() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF pg_trigger_depth() = 1 THEN INSERT INTO "${schema}".team_members (id, "teamId", "userId", role) VALUES ('race-' || NEW.id, NEW."teamId", NEW."userId", 'HUMAN_MEMBER'); END IF; RETURN NEW; END $$`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER race_member BEFORE INSERT ON "${schema}".team_members FOR EACH ROW WHEN (NEW."userId" = '${target.id}') EXECUTE FUNCTION "${schema}".race_member()`);
+    try {
+      const res = await call(target, "POST", `/api/team-invites/${created.invite.id}/accept`);
+
+      expect(res.status).toBe(200);
+      expect(await db.teamMember.findMany({ where: { teamId, userId: target.id } })).toMatchObject([{ role: "HUMAN_MEMBER" }]);
+      expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(0);
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER race_member ON "${schema}".team_members`);
+    }
+  });
+
+  it("accept that fails while writing the membership leaves the invite open", async () => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
+    // A trigger in this test's own schema makes the membership insert fail for this one user.
+    const schema = store!.schema;
+    await db.$executeRawUnsafe(`CREATE FUNCTION "${schema}".refuse_member() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'membership write refused'; END $$`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_member BEFORE INSERT ON "${schema}".team_members FOR EACH ROW WHEN (NEW."userId" = '${target.id}') EXECUTE FUNCTION "${schema}".refuse_member()`);
+    try {
+      const res = await call(target, "POST", `/api/team-invites/${created.invite.id}/accept`);
+
+      expect(res.status).toBe(500);
+      expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(1);
+      expect(await db.teamMember.count({ where: { teamId, userId: target.id } })).toBe(0);
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER refuse_member ON "${schema}".team_members`);
+    }
+    // With the trigger gone the same invite can be accepted.
+    expect((await call(target, "POST", `/api/team-invites/${created.invite.id}/accept`)).status).toBe(200);
   });
 
   it("decline: 200, invite deleted, no membership, one audit event, then accept is 404", async () => {
@@ -299,6 +372,40 @@ describe("the invited user's routes", () => {
   });
 
   it.each([
+    ["accept", "a foreign origin", "http://evil.example"],
+    ["accept", "the null origin", "null"],
+    ["accept", "an empty origin", ""],
+    ["decline", "a foreign origin", "http://evil.example"],
+    ["decline", "the null origin", "null"],
+    ["decline", "an empty origin", ""],
+  ] as const)("%s with %s is refused with 403 and changes nothing", async (action, _label, origin) => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
+
+    const res = await call(target, "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin });
+
+    expect(res.status).toBe(403);
+    expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(1);
+    expect(await members(teamId)).toHaveLength(1);
+    // Refused before the session is read: an anonymous caller gets the same 403, not a 401.
+    expect((await call("anonymous", "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin })).status).toBe(403);
+  });
+
+  it.each(["accept", "decline"] as const)("%s with an allowed origin goes through", async (action) => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
+
+    const res = await call(target, "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin: "http://localhost:3000" });
+
+    expect(res.status).toBe(200);
+    expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(0);
+  });
+
+  it.each([
     ["GET", "/api/team-invites"],
     ["POST", "/api/team-invites/x/accept"],
     ["POST", "/api/team-invites/x/decline"],
@@ -337,7 +444,7 @@ describe("team admin invite routes", () => {
 
     const del = await call(admin, "DELETE", `/api/teams/${teamId}/invites/${created.invite.id}`);
     expect(del.status).toBe(200);
-    expect(await audit("team.invite_revoked", teamId)).toMatchObject([{ actorId: admin.id, payload: { inviteId: created.invite.id, inviteeId: target.id } }]);
+    expect(await audit("team.invite_revoked", teamId)).toMatchObject([{ actorId: admin.id, payload: { inviteId: created.invite.id, inviteeId: target.id, role: "REVIEWER" } }]);
     expect(await (await call(admin, "GET", `/api/teams/${teamId}/invites`)).json()).toEqual({ invites: [] });
     expect((await call(target, "POST", `/api/team-invites/${created.invite.id}/accept`)).status).toBe(404);
     expect((await call(admin, "DELETE", `/api/teams/${teamId}/invites/${created.invite.id}`)).status).toBe(404);

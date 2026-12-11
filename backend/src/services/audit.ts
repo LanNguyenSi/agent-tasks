@@ -83,7 +83,8 @@ export type AuditAction =
   // (services/team-invites.ts), and the invited user accepts or declines it
   // themselves. Payloads carry ids and the role, never the invitee's email:
   // { teamId, inviteId, inviteeId, role } plus `invitedById` on accept and
-  // decline, and `refreshed` on create. `team.member_role_changed` is an
+  // decline, `invitedRole` on accept (`role` is then the role the user holds),
+  // and `refreshed` on create. `team.member_role_changed` is an
   // admin changing the role of someone who already is a member:
   // { teamId, userId, from, to }.
   | "team.invite_created"

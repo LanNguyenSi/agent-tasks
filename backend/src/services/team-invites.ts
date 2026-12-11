@@ -12,6 +12,7 @@
  * concurrent accepts, or an accept racing a withdrawal, end in exactly one
  * winner: the loser's statement matches no row and answers "not found".
  */
+import { randomUUID } from "node:crypto";
 import type { MemberRole, Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { logAuditEvent } from "./audit.js";
@@ -33,7 +34,19 @@ export interface InviteTarget {
 export type InviteOrRoleResult =
   | { kind: "user_not_found" }
   | { kind: "member"; member: Awaited<ReturnType<typeof prisma.teamMember.update>> }
-  | { kind: "invite"; invite: Awaited<ReturnType<typeof prisma.teamInvite.upsert>> };
+  | {
+      kind: "invite";
+      invite: {
+        id: string;
+        teamId: string;
+        userId: string;
+        role: MemberRole;
+        invitedById: string;
+        expiresAt: Date;
+        createdAt: Date;
+        updatedAt: Date;
+      };
+    };
 
 /**
  * `POST /teams/:id/members` for an actor who is already known to be a team
@@ -64,20 +77,36 @@ export async function inviteOrChangeRole(target: InviteTarget): Promise<InviteOr
     return { kind: "member", member };
   }
 
+  // One statement creates the invite or renews the open one. A renewal takes a
+  // new id, so an accept or withdrawal aimed at the old id (what an invitee
+  // saw before the renewal) matches nothing: the role an invitee can accept is
+  // always the one that was shown under that id.
   const expiresAt = new Date(Date.now() + TEAM_INVITE_TTL_DAYS * DAY_MS);
-  const before = await prisma.teamInvite.findUnique({
-    where: { teamId_userId: { teamId, userId } },
-    select: { id: true },
-  });
-  const invite = await prisma.teamInvite.upsert({
-    where: { teamId_userId: { teamId, userId } },
-    create: { teamId, userId, role, invitedById: actorUserId, expiresAt },
-    update: { role, invitedById: actorUserId, expiresAt },
-  });
+  const rows = await prisma.$queryRaw<
+    {
+      id: string;
+      teamId: string;
+      userId: string;
+      role: MemberRole;
+      invitedById: string;
+      expiresAt: Date;
+      createdAt: Date;
+      updatedAt: Date;
+      refreshed: boolean;
+    }[]
+  >`
+    INSERT INTO team_invites (id, "teamId", "userId", role, "invitedById", "expiresAt", "createdAt", "updatedAt")
+    VALUES (${randomUUID()}, ${teamId}, ${userId}, ${role}::"MemberRole", ${actorUserId}, ${expiresAt}, now(), now())
+    ON CONFLICT ("teamId", "userId") DO UPDATE SET
+      id = EXCLUDED.id, role = EXCLUDED.role, "invitedById" = EXCLUDED."invitedById",
+      "expiresAt" = EXCLUDED."expiresAt", "updatedAt" = EXCLUDED."updatedAt"
+    RETURNING id, "teamId", "userId", role, "invitedById", "expiresAt", "createdAt", "updatedAt",
+      (xmax::text <> '0') AS refreshed`;
+  const { refreshed, ...invite } = rows[0]!;
   await logAuditEvent({
     action: "team.invite_created",
     actorId: actorUserId,
-    payload: { teamId, inviteId: invite.id, inviteeId: userId, role, refreshed: before !== null },
+    payload: { teamId, inviteId: invite.id, inviteeId: userId, role, refreshed },
   });
   return { kind: "invite", invite };
 }
@@ -138,15 +167,31 @@ export async function listMyTeamInvites(userId: string) {
     },
   });
   if (invites.length === 0) return [];
+  // An invite for a team the user already belongs to is dead (an invite
+  // renewed while it was being accepted can leave one): it is not shown and is
+  // removed.
+  const memberTeamIds = new Set(
+    (
+      await prisma.teamMember.findMany({
+        where: { userId, teamId: { in: invites.map((i) => i.teamId) } },
+        select: { teamId: true },
+      })
+    ).map((m) => m.teamId),
+  );
+  if (memberTeamIds.size > 0) {
+    await prisma.teamInvite.deleteMany({ where: { userId, teamId: { in: [...memberTeamIds] } } });
+  }
+  const open = invites.filter((i) => !memberTeamIds.has(i.teamId));
+  if (open.length === 0) return [];
   const admins = await prisma.teamMember.findMany({
     where: {
       role: "ADMIN",
-      OR: invites.map((i) => ({ teamId: i.teamId, userId: i.invitedById })),
+      OR: open.map((i) => ({ teamId: i.teamId, userId: i.invitedById })),
     },
     select: { teamId: true, userId: true },
   });
   const adminKeys = new Set(admins.map((a) => `${a.teamId}:${a.userId}`));
-  return invites
+  return open
     .filter((i) => adminKeys.has(`${i.teamId}:${i.invitedById}`))
     .map(({ teamId: _teamId, invitedById: _invitedById, ...rest }) => rest);
 }
@@ -185,10 +230,14 @@ export async function acceptTeamInvite(opts: { inviteId: string; userId: string 
     });
     if (!inviterIsAdmin) return null;
 
-    const member = await tx.teamMember.upsert({
+    // ON CONFLICT DO NOTHING: an SSO login of the same user may insert the
+    // membership at this moment; the existing row (and its role) then stands.
+    await tx.$executeRaw`
+      INSERT INTO team_members (id, "teamId", "userId", role)
+      VALUES (${randomUUID()}, ${invite.teamId}, ${opts.userId}, ${invite.role}::"MemberRole")
+      ON CONFLICT ("teamId", "userId") DO NOTHING`;
+    const member = await tx.teamMember.findUniqueOrThrow({
       where: { teamId_userId: { teamId: invite.teamId, userId: opts.userId } },
-      create: { teamId: invite.teamId, userId: opts.userId, role: invite.role },
-      update: {},
     });
     return { member, invite };
   });
@@ -200,7 +249,9 @@ export async function acceptTeamInvite(opts: { inviteId: string; userId: string 
       teamId: result.invite.teamId,
       inviteId: opts.inviteId,
       inviteeId: opts.userId,
-      role: result.invite.role,
+      // The role the user now holds; `invitedRole` is what the invite offered.
+      role: result.member.role,
+      invitedRole: result.invite.role,
       invitedById: result.invite.invitedById,
     },
   });

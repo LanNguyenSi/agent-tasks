@@ -311,6 +311,9 @@ describe("SettingsPage team invitations", () => {
     const heading = await screen.findByRole("heading", { name: "Team invitations" });
     const card = heading.closest("section")!;
     expect(within(card).getByText("Gamma Team")).toBeInTheDocument();
+    // The unique slug is shown, and one sentence says what membership of a team with SSO means.
+    expect(within(card).getByText("(gamma)")).toBeInTheDocument();
+    expect(within(card).getByText(/team that has its own single sign-on can sign you in through it/)).toBeInTheDocument();
     expect(within(card).getByText(/Role: Reviewer\. Invited by The Boss \(boss\)/)).toBeInTheDocument();
     const nav = screen.getByRole("complementary", { name: "Settings sections" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toContain("Team invitations");
@@ -330,6 +333,10 @@ describe("SettingsPage team invitations", () => {
     await waitFor(() =>
       expect(screen.queryByRole("heading", { name: "Team invitations" })).not.toBeInTheDocument(),
     );
+    // The card is gone: focus lands on a status line that says what happened.
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("You joined Gamma Team.");
+    expect(status).toHaveFocus();
     await waitFor(() => expect(getTeams).toHaveBeenCalledTimes(2));
   });
 
@@ -345,6 +352,7 @@ describe("SettingsPage team invitations", () => {
 
     expect(declineTeamInvite).toHaveBeenCalledWith("inv-1");
     await waitFor(() => expect(screen.queryByText("Gamma Team")).not.toBeInTheDocument());
+    expect(screen.getByRole("status")).toHaveTextContent("You declined the invitation to Gamma Team.");
     expect(screen.getByText("Delta")).toBeInTheDocument();
     expect(acceptTeamInvite).not.toHaveBeenCalled();
     expect(getTeams).toHaveBeenCalledTimes(1);
@@ -365,5 +373,51 @@ describe("SettingsPage team invitations", () => {
     await screen.findByText("Invitation not answered");
     expect(screen.queryByText("Gamma Team") !== null).toBe(rowStays);
     expect(getTeams).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one request for a second click while an answer is pending and disables both buttons", async () => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite()]);
+    let finish!: () => void;
+    vi.mocked(acceptTeamInvite).mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    const user = userEvent.setup();
+    await renderPage();
+    await screen.findByRole("heading", { name: "Team invitations" });
+    const accept = screen.getByRole("button", { name: "Accept the invitation to Gamma Team" });
+
+    await user.click(accept);
+    await user.click(accept);
+
+    expect(acceptTeamInvite).toHaveBeenCalledTimes(1);
+    expect(accept).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline the invitation to Gamma Team" })).toBeDisabled();
+    finish();
+    await waitFor(() => expect(screen.queryByText("Gamma Team")).not.toBeInTheDocument());
+    expect(screen.queryByText("Invitation not answered")).not.toBeInTheDocument();
+  });
+
+  it("shows the page without the card when the invitation lookup fails", async () => {
+    vi.mocked(getMyTeamInvites).mockRejectedValue(new Error("lookup down"));
+    await renderPage();
+
+    expect(screen.queryByRole("heading", { name: "Team invitations" })).not.toBeInTheDocument();
+    const nav = screen.getByRole("complementary", { name: "Settings sections" });
+    expect(within(nav).queryByRole("link", { name: "Team invitations" })).not.toBeInTheDocument();
+  });
+
+  it("an earlier error disappears after a later successful answer", async () => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite(), invite({ id: "inv-2", team: { id: "t8", name: "Delta", slug: "delta" } })]);
+    vi.mocked(acceptTeamInvite).mockRejectedValueOnce(new Error("network down"));
+    vi.mocked(declineTeamInvite).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    await renderPage();
+    await screen.findByRole("heading", { name: "Team invitations" });
+
+    await user.click(screen.getByRole("button", { name: "Accept the invitation to Gamma Team" }));
+    await screen.findByText("Invitation not answered");
+    await user.click(screen.getByRole("button", { name: "Decline the invitation to Delta" }));
+
+    await waitFor(() => expect(screen.queryByText("Delta")).not.toBeInTheDocument());
+    expect(screen.queryByText("Invitation not answered")).not.toBeInTheDocument();
+    expect(screen.getByText("Gamma Team")).toBeInTheDocument();
   });
 });

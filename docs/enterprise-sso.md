@@ -174,11 +174,15 @@ renews, one open invite per team and user (`201 { invite }`, seven days, the
 invited role) and writes no `TeamMember` row. The invited user lists their
 invites (`GET /api/team-invites`) and accepts or declines them
 (`POST /api/team-invites/:id/accept` and `/decline`, humans only, only their
-own); accepting creates the membership with the invited role and consumes the
+own; a request with an `Origin` header that is not in `CORS_ORIGINS`, `null`
+included, is refused with `403`, so a page on a same-site sibling origin cannot
+answer an invite for a signed-in user); accepting creates the membership with the invited role and consumes the
 invite in one transaction. An invite that is unknown, someone else's, expired,
 withdrawn or already used answers the same `404`, and so does one whose
 inviter is no longer an admin of the team when it is accepted. Team admins
-list and withdraw the open invites of their team
+list and withdraw the open invites of their team (a repeated invite renews the
+invite under a new id, so an accept aimed at the old id never grants a role
+that was not shown)
 (`GET /api/teams/:id/invites`, `DELETE /api/teams/:id/invites/:inviteId`). For
 a user who already is a member the same route changes the role at once (`201 {
 member }`): that user agreed to the team already. Every step writes an audit
@@ -198,7 +202,16 @@ is no removal route yet, so this is done in the database).
 Residual, consent to a hostile team: a user who accepts an invite from a team
 that controls an IdP and a claimed domain can then be linked by that team by
 email. A domain claim has no ownership proof (see "Residual, domain claims"),
-and the invite shows only the team name and the inviter.
+and the invite shows the team name and slug and the inviter (the card also says that
+a team with its own single sign-on can sign you in through it once you are a member).
+
+Residual, an address on a claimed domain: the SSO login of a team that claimed
+a domain can create a user with an address on that domain (`autoProvision`),
+whoever owns that address. When the real owner later signs in with GitHub, the
+sign-in adopts that user row by email (`backend/src/services/user.ts`) and the
+identity of the team's IdP keeps working on it. This route does not involve an
+invite and is not changed by the consent rule; the missing ownership proof for a
+claimed domain is what lets it happen.
 
 Residual, no consent for SSO provisioning: `autoProvision` still adds a user
 who signs in through the team's own IdP as `HUMAN_MEMBER`; that is the user's

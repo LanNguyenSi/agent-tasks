@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowedOrigin, parseOriginAllowlist } from "../../src/lib/request-origin.js";
+import { hasForeignOrigin, isAllowedOrigin, parseOriginAllowlist } from "../../src/lib/request-origin.js";
 
 describe("parseOriginAllowlist", () => {
   it("splits on commas and trims each entry", () => {
@@ -32,5 +32,18 @@ describe("isAllowedOrigin", () => {
     expect(isAllowedOrigin("http://a.test/", list)).toBe(false);
     expect(isAllowedOrigin("HTTP://A.TEST", list)).toBe(false);
     expect(isAllowedOrigin("http://a.tes", list)).toBe(false);
+  });
+});
+
+describe("hasForeignOrigin", () => {
+  const list = "http://a.test,http://b.test";
+  it.each([
+    ["no Origin header", undefined, false],
+    ["an allowed origin", "http://b.test", false],
+    ["a foreign origin", "http://evil.test", true],
+    ["the null origin", "null", true],
+    ["an empty origin", "", true],
+  ])("%s", (_label, origin, expected) => {
+    expect(hasForeignOrigin(origin, list)).toBe(expected);
   });
 });

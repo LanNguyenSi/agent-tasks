@@ -19,7 +19,7 @@ const ROLE_LABEL: Record<TeamInvite["role"], string> = {
 interface TeamInvitesSectionProps {
   invites: TeamInvite[];
   /** The invitation is gone (accepted or declined, or no longer there). */
-  onResolved: (inviteId: string, outcome: "accepted" | "declined" | "gone") => void;
+  onResolved: (invite: TeamInvite, outcome: "accepted" | "declined" | "gone") => void;
 }
 
 export default function TeamInvitesSection({ invites, onResolved }: TeamInvitesSectionProps) {
@@ -35,12 +35,12 @@ export default function TeamInvitesSection({ invites, onResolved }: TeamInvitesS
     try {
       if (action === "accept") await acceptTeamInvite(invite.id);
       else await declineTeamInvite(invite.id);
-      onResolved(invite.id, action === "accept" ? "accepted" : "declined");
+      onResolved(invite, action === "accept" ? "accepted" : "declined");
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 404) {
         // Expired, withdrawn or already answered elsewhere: it is no longer open.
-        onResolved(invite.id, "gone");
+        onResolved(invite, "gone");
         setError(`The invitation to ${invite.team.name} is no longer open.`);
       } else {
         setError(err instanceof Error ? err.message : "The invitation could not be answered.");
@@ -55,13 +55,17 @@ export default function TeamInvitesSection({ invites, onResolved }: TeamInvitesS
       <section id="invitations">
         <h2 className="settings-section-heading">Team invitations</h2>
         <p className="settings-section-desc">
-          You only join a team when you accept its invitation.
+          You only join a team when you accept its invitation. Once you are a member, a
+          team that has its own single sign-on can sign you in through it.
         </p>
         <ul className="settings-invite-list">
           {invites.map((invite) => (
             <li key={invite.id} className="settings-invite-row">
               <div className="settings-invite-text">
-                <p className="settings-invite-team">{invite.team.name}</p>
+                <p className="settings-invite-team">
+                  {invite.team.name}{" "}
+                  <span className="settings-invite-slug">({invite.team.slug})</span>
+                </p>
                 <p className="settings-invite-meta">
                   Role: {ROLE_LABEL[invite.role]}. Invited by {invite.invitedBy.name ?? invite.invitedBy.login}
                   {invite.invitedBy.name ? ` (${invite.invitedBy.login})` : ""}. Open until{" "}

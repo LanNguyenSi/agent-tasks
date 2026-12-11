@@ -9,8 +9,11 @@
  *   - `teamInviteRouter` mounts under `/api/team-invites` and carries the
  *     invited user's own routes: list, accept, decline. Only a human can use
  *     them, and only for an invite addressed to them. An invite that is
- *     unknown, someone else's, expired, withdrawn, already used or whose
- *     inviter has lost the admin role all answer the same 404.
+ *     unknown, someone else's, expired, withdrawn or already used answers the
+ *     same 404 on accept and decline; accept also answers it when the inviter
+ *     has lost the admin role (decline has no such check, the invite is just
+ *     deleted). Accept and decline are bodyless POSTs, so app.ts refuses a
+ *     foreign Origin before the session is read.
  */
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma.js";

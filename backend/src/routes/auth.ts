@@ -30,7 +30,7 @@ import { getTokenHealth } from "../services/github-health.js";
 import { decryptGithubToken } from "../services/github-token-crypto.js";
 import { logger } from "../lib/logger.js";
 import { safeAuthRedirect } from "../lib/auth-redirect.js";
-import { isAllowedOrigin } from "../lib/request-origin.js";
+import { hasForeignOrigin } from "../lib/request-origin.js";
 import { logAuditEvent } from "../services/audit.js";
 import { prisma } from "../lib/prisma.js";
 
@@ -544,7 +544,7 @@ authRouter.put("/delegation", zValidate("json", delegationSchema), async (c) => 
 // row already past its claim.
 authRouter.post("/logout", async (c) => {
   const origin = c.req.header("Origin");
-  const foreignOrigin = origin !== undefined && !isAllowedOrigin(origin, config.CORS_ORIGINS);
+  const foreignOrigin = hasForeignOrigin(origin, config.CORS_ORIGINS);
   const session = foreignOrigin ? null : await resolveRequestSession(c);
   if (session) {
     await prisma.user.updateMany({

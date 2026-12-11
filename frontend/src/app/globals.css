@@ -7827,6 +7827,17 @@ a.proj-chip:hover {
   overflow-wrap: anywhere;
 }
 
+.settings-invite-slug {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.settings-invite-notice {
+  font-size: var(--text-sm);
+  color: var(--text);
+  margin: 0;
+}
+
 .settings-invite-actions {
   display: flex;
   gap: var(--space-2);

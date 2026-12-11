@@ -30,8 +30,9 @@ GET  /api/teams/:id/invites       # Team admins: the team's open invites { invit
 DELETE /api/teams/:id/invites/:inviteId   # Team admins: withdraw an invite ({ success }; 404 when it is gone)
 # The invited user (humans only, only their own invites; an unknown, foreign, expired, withdrawn or used invite is the same 404)
 GET  /api/team-invites            # Own open invites { invites: [{ id, role, expiresAt, createdAt, team, invitedBy }] }
-POST /api/team-invites/:id/accept   # Join with the invited role: 200 { member }
+POST /api/team-invites/:id/accept   # Join with the invited role: 200 { member }. An invite is renewed under a new id
 POST /api/team-invites/:id/decline  # Turn it down: 200 { success }
+# Accept and decline are bodyless POSTs: a request with an Origin header that is not in CORS_ORIGINS (`null` included) is 403 before anything is read; no Origin header passes
 POST /api/teams/:id/sync          # GitHub repo sync (any member; only a team admin also prunes stale projects, others get pruneSkipped: "not_admin"; a stale project with grounding history or a pending grounding operation is kept and listed in pruneRetained)
 # Team name rule (create and rename): trimmed, at most 100 code points, no control characters
 # (NUL, newline, tab, other C0/C1), no unpaired UTF-16 surrogate, no line or paragraph separator (U+2028, U+2029)

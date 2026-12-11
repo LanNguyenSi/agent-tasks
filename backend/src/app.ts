@@ -35,7 +35,7 @@ import { rateLimit } from "./middleware/rate-limit.js";
 import { jsonBodyLimit } from "./middleware/json-body-limit.js";
 import { appErrorHandler } from "./lib/error-handler.js";
 import type { AppVariables } from "./types/hono.js";
-import { parseOriginAllowlist } from "./lib/request-origin.js";
+import { hasForeignOrigin, parseOriginAllowlist } from "./lib/request-origin.js";
 
 export function createApp(corsOrigins: string, grounding?: GroundingAttemptsService, completion?: GroundingTaskCompletionDependencies, migration?: GroundingMigrationService): Hono<{ Variables: AppVariables }> {
   const configured = grounding !== undefined || completion !== undefined || migration !== undefined;
@@ -152,6 +152,17 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
   app.use("/api/workflows/*", authMiddleware);
   app.use("/api/boards/*", authMiddleware);
   app.use("/api/invites/*", authMiddleware);
+  // Accept and decline are bodyless POSTs that the session cookie alone
+  // authorizes, so a form on a same-site sibling origin could send them for a
+  // signed-in user. A request whose Origin header is present and not in
+  // CORS_ORIGINS (`null` included) is refused before the session is read; a
+  // request with no Origin header (a non-browser caller) passes.
+  app.use("/api/team-invites/*", async (c, next) => {
+    if (c.req.method === "POST" && hasForeignOrigin(c.req.header("Origin"), corsOrigins)) {
+      return c.json({ error: "forbidden", message: "Origin not allowed" }, 403);
+    }
+    return next();
+  });
   app.use("/api/team-invites/*", authMiddleware);
   app.use("/api/admin/*", authMiddleware);
   app.use("/api/github/*", authMiddleware);
