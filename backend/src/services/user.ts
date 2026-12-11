@@ -2,9 +2,37 @@
  * User service
  */
 import { prisma } from "../lib/prisma.js";
+import { config } from "../config/index.js";
 import type { GitHubUser } from "./github-oauth.js";
 import { hashPassword } from "./password.js";
 import { encryptGithubToken } from "./github-token-crypto.js";
+
+/**
+ * Thrown by the functions below when they would create a new user row on an
+ * instance with `ALLOW_REGISTRATION=false`.
+ */
+export class RegistrationClosedError extends Error {
+  constructor() {
+    super("Registration is closed on this instance");
+    this.name = "RegistrationClosedError";
+  }
+}
+
+/**
+ * Whether this instance creates new accounts. Only an explicit `false`
+ * closes it, so an unset switch (and a partial config in a test) is open.
+ * Every function here that inserts a `User` row checks this first, inside
+ * itself; routes may also ask it up front to answer before doing any work.
+ * SSO auto-provisioning (services/sso.ts) deliberately does not: a team
+ * admin turned it on for that team.
+ */
+export function isRegistrationOpen(): boolean {
+  return config.ALLOW_REGISTRATION !== false;
+}
+
+function assertRegistrationOpen(): void {
+  if (!isRegistrationOpen()) throw new RegistrationClosedError();
+}
 
 function slugifyLogin(input: string): string {
   const normalized = input
@@ -40,6 +68,7 @@ export async function createLocalUser(input: {
   password: string;
   name?: string;
 }) {
+  assertRegistrationOpen();
   const email = input.email.toLowerCase().trim();
   const passwordHash = await hashPassword(input.password);
   const login = await generateUniqueLogin(email.split("@")[0] ?? email);
@@ -104,6 +133,9 @@ export async function upsertUserFromGitHub(
     }
   }
 
+  // No existing account matched (by GitHub id, nor by e-mail): the next step
+  // creates one.
+  assertRegistrationOpen();
   const githubLogin = await generateUniqueLogin(githubUser.login);
   return prisma.user.create({
     data: {

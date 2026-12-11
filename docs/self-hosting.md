@@ -198,6 +198,55 @@ instance that wrote the dump. If the key may have leaked, change both
 unreadable and users reconnect GitHub (revoke the old tokens on GitHub too if
 the database content may have leaked as well).
 
+## Closing registration
+
+By default anyone who can reach the instance can create an account:
+`POST /api/auth/register` (the "Create one" link on the sign-in page), the
+first GitHub sign-in and the identity-broker endpoint
+`POST /api/auth/register-from-project-pilot` each create a user when none
+exists. A self-hosted instance that should only serve people it already
+knows turns this off with `ALLOW_REGISTRATION=false`.
+
+**Values.** Unset or empty means open, the behaviour of every earlier
+version, so an existing instance changes only when you set the variable.
+`true` and `false` are read in any letter case (`FALSE` works); any other
+value (`no`, `0`, `off`) makes the backend refuse to start with a message that
+names the variable, so a typo cannot leave an instance open that you meant to
+close. `docker-compose.prod.yml` forwards the variable with an empty default.
+
+**First account.** A closed instance cannot create the account that
+would let you in, so start open:
+
+1. Deploy without the variable (or with `ALLOW_REGISTRATION=true`).
+2. Create the first account, either on the sign-in page or by signing in with
+   GitHub, and create your team.
+3. Set `ALLOW_REGISTRATION=false` in `.env` and recreate the backend
+   (`docker compose -f docker-compose.prod.yml up -d backend`). The variable
+   is read at start, so it takes effect with the restart.
+
+**What closed means.**
+
+- `POST /api/auth/register` answers `403 registration_closed` for every
+  request, before it reads the body, looks the e-mail up or hashes the
+  password, so a known and an unknown address get the same answer.
+- A GitHub sign-in of a person who has no user yet ends on the error page
+  (`/auth/error?reason=registration_closed`) and creates nothing.
+- `POST /api/auth/register-from-project-pilot` answers `403
+  registration_closed` for a GitHub login that has no user yet, including a
+  login on `ALLOWED_GITHUB_LOGINS`.
+- People who already have an account sign in as before on all three paths.
+  Signing in with GitHub still links to an existing account that has the same
+  GitHub e-mail address, and "Connect GitHub" in the settings is unchanged.
+- The sign-in page asks `GET /api/auth/registration` (public; the answer is
+  `{ "open": true|false }` and nothing else) and hides "No account yet? Create
+  one" when it says closed. If that request fails, the page behaves as on an
+  open instance; the backend refuses regardless.
+
+**SSO is not covered.** A team admin who turned on `autoProvision` for the
+team's SSO connection (`docs/enterprise-sso.md`) did so on purpose: a login
+through that team's identity provider still creates the user, closed or not.
+To stop that too, switch `autoProvision` off on the connection.
+
 ## Outbound traffic: build time, not start time
 
 The `migrate` image downloads the Prisma engines (schema engine and query

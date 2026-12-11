@@ -58,6 +58,8 @@ vi.mock("../../src/services/user.js", () => ({
   getUserByEmail: vi.fn(),
   createLocalUser: vi.fn(),
   updateUserDelegation: vi.fn(),
+  isRegistrationOpen: () => true,
+  RegistrationClosedError: class RegistrationClosedError extends Error {},
 }));
 
 import { authRouter } from "../../src/routes/auth.js";

@@ -556,6 +556,20 @@ export async function register(body: {
   return data.user;
 }
 
+/**
+ * Whether this instance creates new accounts (`GET /api/auth/registration`).
+ * Only an explicit `open: false` answers closed: a failed request or an
+ * answer of another shape leaves the sign-in page as it always was.
+ */
+export async function getRegistrationOpen(): Promise<boolean> {
+  try {
+    const data = await request<{ open?: boolean }>("/api/auth/registration");
+    return data.open !== false;
+  } catch {
+    return true;
+  }
+}
+
 export async function login(body: { email: string; password: string }): Promise<User> {
   const data = await request<{ user: User }>("/api/auth/login", {
     method: "POST",

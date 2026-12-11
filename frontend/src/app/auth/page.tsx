@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   discoverSso,
   getCurrentUser,
+  getRegistrationOpen,
   login,
   register,
   type SsoDiscoverResult,
@@ -64,6 +65,8 @@ function AuthPageInner() {
   const [error, setError] = useState<string | null>(null);
   const [ssoMatch, setSsoMatch] = useState<SsoDiscoverResult | null>(null);
   const [redirectingToGithub, setRedirectingToGithub] = useState(false);
+  // Open until the instance says otherwise: a lookup that fails keeps "Create one".
+  const [registrationOpen, setRegistrationOpen] = useState(true);
 
   // Reset the GitHub redirect button when the user navigates back from the
   // OAuth page (bfcache restore fires pageshow with persisted=true).
@@ -118,6 +121,14 @@ function AuthPageInner() {
       setCheckingSession(false);
     })();
   }, [router, redirectTarget]);
+
+  useEffect(() => {
+    void (async () => {
+      if (await getRegistrationOpen()) return;
+      setRegistrationOpen(false);
+      setMode("login");
+    })();
+  }, []);
 
   // Clear SSO match when switching to register mode.
   function switchMode(next: Mode) {
@@ -280,16 +291,18 @@ function AuthPageInner() {
           </Button>
         </form>
 
-        <p className="auth-mode-toggle">
-          {mode === "login" ? "No account yet?" : "Already have an account?"}{" "}
-          <button
-            type="button"
-            className="auth-mode-toggle-btn"
-            onClick={() => switchMode(mode === "login" ? "register" : "login")}
-          >
-            {mode === "login" ? "Create one" : "Sign in"}
-          </button>
-        </p>
+        {(registrationOpen || mode === "register") && (
+          <p className="auth-mode-toggle">
+            {mode === "login" ? "No account yet?" : "Already have an account?"}{" "}
+            <button
+              type="button"
+              className="auth-mode-toggle-btn"
+              onClick={() => switchMode(mode === "login" ? "register" : "login")}
+            >
+              {mode === "login" ? "Create one" : "Sign in"}
+            </button>
+          </p>
+        )}
       </div>
     </AuthShell>
   );

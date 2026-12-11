@@ -165,7 +165,13 @@ describe("producer parity with the backend redirects", () => {
       ]),
     );
     expect(new Set(gh)).toEqual(
-      new Set(["bad_request", "state_mismatch", "session_mismatch", "callback_failed"]),
+      new Set([
+        "bad_request",
+        "state_mismatch",
+        "session_mismatch",
+        "registration_closed",
+        "callback_failed",
+      ]),
     );
   });
 

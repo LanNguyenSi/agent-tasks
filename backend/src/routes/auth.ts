@@ -24,6 +24,8 @@ import {
   createLocalUser,
   connectGitHubToExistingUser,
   updateUserDelegation,
+  isRegistrationOpen,
+  RegistrationClosedError,
 } from "../services/user.js";
 import { fakeVerifyPassword, verifyPassword } from "../services/password.js";
 import { getTokenHealth } from "../services/github-health.js";
@@ -125,8 +127,8 @@ function clearOAuthCookies(c: CookieWriter): void {
 
 // Reason codes the GitHub callback hands to the frontend error page
 // (`/auth/error?reason=<code>`): `bad_request`, `state_mismatch`,
-// `session_mismatch`, `callback_failed`, or GitHub's own sanitised `error`
-// value (for example `access_denied`). The page maps each code to a
+// `session_mismatch`, `registration_closed`, `callback_failed`, or GitHub's
+// own sanitised `error` value (for example `access_denied`). The page maps each code to a
 // user-facing message (frontend/src/app/auth/error/messages.ts); the SSO
 // callback uses the same parameter name.
 //
@@ -190,6 +192,28 @@ function buildUserResponse(user: {
 }
 
 // ── Register / Login ─────────────────────────────────────────────────────────
+
+// Public and read-only: tells the sign-in page whether to offer "Create one".
+// It carries nothing but the switch.
+authRouter.get("/registration", (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json({ open: isRegistrationOpen() });
+});
+
+function registrationClosedResponse(c: { json: (body: unknown, status: 403) => Response }): Response {
+  return c.json(
+    { error: "registration_closed", message: "Registration is closed on this instance" },
+    403,
+  );
+}
+
+// On a closed instance the answer comes before body validation, the e-mail
+// lookup and the password hashing, so a known and an unknown address (and a
+// valid and an invalid body) cannot be told apart by status, body or timing.
+authRouter.post("/register", async (c, next) => {
+  if (!isRegistrationOpen()) return registrationClosedResponse(c);
+  await next();
+});
 
 authRouter.post("/register", zValidate("json", registerSchema), async (c) => {
   const body = c.req.valid("json");
@@ -328,6 +352,12 @@ authRouter.get("/github/callback", async (c) => {
     const landing = safeAuthRedirect(storedRedirect) ?? "/home";
     return c.redirect(`${config.FRONTEND_URL}${landing}`);
   } catch (err) {
+    if (err instanceof RegistrationClosedError) {
+      // Only a GitHub account with no user here gets this far, and the
+      // message says no more than that registration is closed.
+      logger.info({ component: "oauth" }, "OAuth sign-in refused: registration is closed");
+      return redirectToAuthError(c, "registration_closed");
+    }
     logger.error(
       { component: "oauth", err, errMessage: err instanceof Error ? err.message : String(err) },
       "OAuth callback error",
@@ -416,7 +446,15 @@ authRouter.post(
       select: { id: true },
     });
 
-    const user = await upsertUserFromGitHub(githubUser, body.githubAccessToken);
+    // On a closed instance a login that has no user yet stops here (the
+    // upsert refuses before it inserts); returning users pass.
+    let user;
+    try {
+      user = await upsertUserFromGitHub(githubUser, body.githubAccessToken);
+    } catch (err) {
+      if (err instanceof RegistrationClosedError) return registrationClosedResponse(c);
+      throw err;
+    }
     const apiToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);
 
     void logAuditEvent({

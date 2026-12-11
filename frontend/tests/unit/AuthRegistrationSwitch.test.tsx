@@ -1,0 +1,65 @@
+/** @vitest-environment jsdom */
+/**
+ * The sign-in page and the registration switch: "No account yet? Create one"
+ * is offered while the instance is open and gone once it says closed. A new
+ * file because AuthRedirect.test.tsx covers the redirect decisions only.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(""),
+}));
+
+vi.mock("../../src/lib/api", () => ({
+  getCurrentUser: vi.fn(),
+  login: vi.fn(),
+  register: vi.fn(),
+  discoverSso: vi.fn(),
+  getRegistrationOpen: vi.fn(),
+}));
+
+import AuthPage from "../../src/app/auth/page";
+import { getCurrentUser, getRegistrationOpen } from "../../src/lib/api";
+
+beforeEach(() => {
+  vi.mocked(getCurrentUser).mockResolvedValue(null);
+});
+afterEach(cleanup);
+
+describe("sign-in page registration link", () => {
+  it("open instance: offers Create one", async () => {
+    vi.mocked(getRegistrationOpen).mockResolvedValue(true);
+    render(<AuthPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Create one" }));
+    // The way back to sign in stays offered in the register form.
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getByText(/Already have an account\?/)).toBeTruthy();
+  });
+
+  it("closed instance: no Create one, the sign-in form stays", async () => {
+    vi.mocked(getRegistrationOpen).mockResolvedValue(false);
+    render(<AuthPage />);
+    await screen.findByRole("button", { name: "Sign in" });
+    await waitFor(() => expect(vi.mocked(getRegistrationOpen)).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Create one" })).toBeNull());
+    expect(screen.queryByText(/No account yet\?/)).toBeNull();
+    expect(screen.getByRole("link", { name: /Continue with GitHub/ })).toBeTruthy();
+  });
+
+  it("closed answer arriving after the visitor opened the register form: back to sign in, no toggle", async () => {
+    let answer: (open: boolean) => void = () => {};
+    vi.mocked(getRegistrationOpen).mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+    render(<AuthPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Create one" }));
+    await screen.findByRole("heading", { name: "Create your account" });
+
+    answer(false);
+
+    await screen.findByRole("heading", { name: "Sign in" });
+    expect(screen.queryByRole("button", { name: "Create one" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeNull();
+  });
+});

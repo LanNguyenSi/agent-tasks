@@ -27,6 +27,10 @@ const MESSAGES: ReadonlyMap<string, string> = new Map([
     "session_mismatch",
     "Your session changed while connecting GitHub. Sign in again, then retry from Settings.",
   ],
+  [
+    "registration_closed",
+    "New accounts are not being created on this instance. If you already have an account, sign in with the method you used before; otherwise ask the instance admin.",
+  ],
   // Shared by the GitHub and SSO callbacks
   ["bad_request", "The sign-in response was incomplete. Please start the sign-in again."],
   [

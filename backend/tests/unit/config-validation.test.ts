@@ -252,3 +252,54 @@ describe("backend config: zod 4 env coercions and defaults", () => {
     await loadFails({ IDEMPOTENCY_TTL_DAYS: "1.5" });
   });
 });
+
+// ALLOW_REGISTRATION is an optional switch whose default keeps registration
+// open. It must not be parsed with z.coerce.boolean() (the string "false" is
+// truthy there), and a value that is neither "true" nor "false" must stop the
+// start with a message that names the variable, not fall back to open.
+describe("backend config: ALLOW_REGISTRATION", () => {
+  const origEnv = { ...process.env };
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    process.env = { ...origEnv };
+    vi.restoreAllMocks();
+  });
+
+  async function load(value: string | undefined) {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+    process.env.SESSION_SECRET = "a".repeat(32);
+    if (value === undefined) delete process.env.ALLOW_REGISTRATION;
+    else process.env.ALLOW_REGISTRATION = value;
+    return import("../../src/config/index.js");
+  }
+
+  it.each<[string, string | undefined, boolean]>([
+    ["unset", undefined, true],
+    ["empty (the compose forward of an unset variable)", "", true],
+    ["whitespace only", "  ", true],
+    ["true", "true", true],
+    ["TRUE", "TRUE", true],
+    ["false", "false", false],
+    ["FALSE", "FALSE", false],
+    ["False with surrounding whitespace", " False ", false],
+  ])("%s -> registration open: %s", async (_name, value, open) => {
+    expect((await load(value)).config.ALLOW_REGISTRATION).toBe(open);
+  });
+
+  it.each([["no"], ["0"], ["1"], ["yes"], ["falsey"], ["off"]])(
+    "%j refuses startup and names the variable",
+    async (value) => {
+      const mockExit = vi.spyOn(process, "exit").mockImplementation(() => {
+        throw new Error("exit");
+      });
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      await expect(load(value)).rejects.toThrow("exit");
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(JSON.stringify(errors.mock.calls)).toContain("ALLOW_REGISTRATION must be");
+    },
+  );
+});
