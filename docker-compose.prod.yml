@@ -139,7 +139,7 @@ services:
       # default (back-compat accept-any); set in prod .env to restrict.
       ALLOWED_GITHUB_LOGINS: ${ALLOWED_GITHUB_LOGINS:-}
       # Optional: "false" closes the creation of new accounts (register,
-      # first GitHub sign-in, identity broker); empty or unset keeps it open.
+      # first GitHub sign-in, identity broker, first SSO login); empty or unset keeps it open.
       # See docs/self-hosting.md ("Closing registration").
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-}
       # Disk location for human-uploaded task attachments (image + text). The

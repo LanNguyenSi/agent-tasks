@@ -204,8 +204,8 @@ By default anyone who can reach the instance can create an account:
 `POST /api/auth/register` (the "Create one" link on the sign-in page), the
 first GitHub sign-in, the identity-broker endpoint
 `POST /api/auth/register-from-project-pilot` and the first SSO login through
-a connection with `autoProvision` on each create a user when none exists. A self-hosted instance that should only serve people it already
-knows turns this off with `ALLOW_REGISTRATION=false`.
+a connection with `autoProvision` on each create a user when none exists. A
+self-hosted instance that should only serve people it already knows turns this off with `ALLOW_REGISTRATION=false`.
 
 **Values.** Unset or empty means open, the behaviour of every earlier
 version, so an existing instance changes only when you set the variable.
@@ -239,8 +239,9 @@ docker compose -f docker-compose.prod.yml exec db \
 
 To admit a new person later, reopen briefly: remove the variable (or set it
 to `true`), recreate the backend as in step 3 (`docker compose restart` keeps
-the old value), let them register or sign in with GitHub, then close it again
-the same way.
+the old value), let them register or sign in with GitHub or SSO, then close it again
+the same way. This applies to every new member of a team that uses SSO too.
+Adding a person to the team does not need it once they have an account.
 
 **What closed means.**
 
@@ -265,8 +266,9 @@ the same way.
 **SSO on a closed instance.** A login through a team's SSO connection
 (`docs/enterprise-sso.md`) that would create a user ends on
 `/auth/error?reason=registration_closed` and writes nothing: no user, no
-identity, no team membership, no session. This holds whatever the connection's
-`autoProvision` says. Existing users keep signing in through SSO, including a
+identity, no team membership, no session. That is the case with the
+connection's `autoProvision` on; with it off such a login ends on
+`not_provisioned`, as on an open instance. Existing users keep signing in through SSO, including a
 first SSO login of a team member who is matched by a verified e-mail on a
 claimed domain, and the refusals `not_provisioned` and
 `sso_identity_conflict` are unchanged. `SSO_ENCRYPTION_KEY` needs no change.

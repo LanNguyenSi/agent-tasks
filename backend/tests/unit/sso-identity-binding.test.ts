@@ -893,9 +893,9 @@ describe("upsertUserFromOidc: no identity for the sub", () => {
   });
 });
 
-// ALLOW_REGISTRATION=false stops SSO from creating a user, and only that: the
-// four kinds of login below are the ones that never create one. `unset` and
-// `true` are open; both give the open result for every row.
+// ALLOW_REGISTRATION=false stops SSO from creating a user, and only that: every
+// login that creates none behaves the same with the switch open or closed.
+// `unset` and `true` are open; both give the open result for every row.
 type RegistrationSwitch = "unset" | "true" | "false";
 const SWITCHES: RegistrationSwitch[] = ["unset", "true", "false"];
 
@@ -908,8 +908,10 @@ interface ProvisioningCase {
   open: unknown;
   /** The result on a closed instance. */
   closed: unknown;
-  /** Writes on an open instance: the new user, identity and membership. */
+  /** An open instance creates the user. */
   createsAccount: boolean;
+  /** An open instance signs the person in: one identity write and one membership write. */
+  signsIn: boolean;
 }
 
 const LOGGED_IN_VICTIM = { id: VICTIM.id, login: VICTIM.login, email: VICTIM.email };
@@ -925,15 +927,19 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: NEW_USER,
     closed: RegistrationClosedError,
     createsAccount: true,
+    signsIn: true,
   },
   {
     label: "no identity, the email matches a user but is on no claimed address, auto-provisioning on",
     autoProvision: true,
     claims: { ...CLAIMS, email: "alice@other.example" },
-    setup: () => {},
+    setup: () => {
+      db.users = [{ ...VICTIM, email: "alice@other.example" }];
+    },
     open: NEW_USER,
     closed: RegistrationClosedError,
     createsAccount: true,
+    signsIn: true,
   },
   {
     label: "no identity, no linkable account, auto-provisioning off",
@@ -944,6 +950,7 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: null,
     closed: null,
     createsAccount: false,
+    signsIn: false,
   },
   {
     label: "existing identity of this connection",
@@ -954,6 +961,7 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: LOGGED_IN_VICTIM,
     closed: LOGGED_IN_VICTIM,
     createsAccount: false,
+    signsIn: true,
   },
   {
     label: "first login of a team member found by verified, claimed email",
@@ -964,6 +972,7 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: LOGGED_IN_VICTIM,
     closed: LOGGED_IN_VICTIM,
     createsAccount: false,
+    signsIn: true,
   },
   {
     label: "email of a user outside the team",
@@ -972,6 +981,7 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: NOT_A_MEMBER_REFUSAL,
     closed: NOT_A_MEMBER_REFUSAL,
     createsAccount: false,
+    signsIn: false,
   },
   {
     label: "email of a user outside the team, auto-provisioning off",
@@ -980,6 +990,7 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: NOT_A_MEMBER_REFUSAL,
     closed: NOT_A_MEMBER_REFUSAL,
     createsAccount: false,
+    signsIn: false,
   },
   {
     label: "identity of another issuer",
@@ -996,6 +1007,7 @@ const PROVISIONING_CASES: ProvisioningCase[] = [
     open: { refused: "identity_conflict" },
     closed: { refused: "identity_conflict" },
     createsAccount: false,
+    signsIn: false,
   },
 ];
 
@@ -1016,7 +1028,14 @@ describe("upsertUserFromOidc: ALLOW_REGISTRATION covers SSO provisioning", () =>
       expect(mocks.transaction).toHaveBeenCalledTimes(1);
     } else {
       expect(await upsertUserFromOidc(LOGIN, claims)).toEqual(expected);
+      if (!c.signsIn) {
+        expectNothingWritten();
+        return;
+      }
       expect(mocks.userCreate).toHaveBeenCalledTimes(c.createsAccount ? 1 : 0);
+      const identityWrites = mocks.identityCreate.mock.calls.length + mocks.identityUpdate.mock.calls.length;
+      expect(identityWrites).toBe(1);
+      expect(mocks.teamMemberUpsert).toHaveBeenCalledTimes(1);
     }
   });
 });
