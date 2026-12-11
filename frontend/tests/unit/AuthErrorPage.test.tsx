@@ -161,6 +161,7 @@ describe("producer parity with the backend redirects", () => {
         "sso_not_configured",
         "not_provisioned",
         "sso_identity_conflict",
+        "registration_closed",
         "sso_failed",
       ]),
     );

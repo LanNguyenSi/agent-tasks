@@ -174,10 +174,11 @@ Residual, domain claims: a domain claim carries no proof of DNS ownership
 not own as long as no other connection holds it. That team can route
 `GET /auth/sso/discover` for the domain to its own IdP, and, with
 `autoProvision` on, provision new users with an address on that domain
-(not with `ALLOW_REGISTRATION=false`). The answers also tell that team which
-addresses on the domain have an account: an existing account outside the team
-ends on `not_provisioned`, an unknown address signs in as a new user or, on a
-closed instance, ends on `registration_closed`.
+(not with `ALLOW_REGISTRATION=false`). With `autoProvision` on, the answers
+also tell that team which addresses on the domain have an account: an
+existing account outside the team ends on `not_provisioned`, an unknown
+address signs in as a new user or, on a closed instance, ends on
+`registration_closed`.
 
 Team membership consent: a user becomes a member only by accepting an invite. `POST /api/teams/:id/members` (team
 `ADMIN` only) no longer adds a user who is not a member: it creates, or
@@ -391,7 +392,7 @@ Login-flow endpoints are public:
 | Login redirect lands on `/auth/error?reason=sso_unavailable` | OIDC discovery failed at login time (network, IdP outage). Check backend logs for the sanitized error message. |
 | Login redirect lands on `/auth/error?reason=state_mismatch` | State/nonce cookies were dropped or tampered with. Usually means a cross-origin cookie issue — verify `BACKEND_URL` matches the origin serving the backend. |
 | Login redirect lands on `/auth/error?reason=not_provisioned` | The SSO connection has `autoProvision=false` and the user isn't already a member of the team (also when the user already has an SSO identity or a matching account), or the login matched an existing account only by its verified, claimed email and that account is not a member of the team (with `autoProvision` on or off; a `user.sso_email_link_refused` audit event is written). Have a team admin invite them (`POST /api/teams/:id/members`) and accept the invite first. |
-| Login redirect lands on `/auth/error?reason=registration_closed` | The person has no account and the instance has `ALLOW_REGISTRATION=false`, so the login would have had to create one. Reopen registration for the first login of that person, see [self-hosting.md](self-hosting.md#closing-registration). |
+| Login redirect lands on `/auth/error?reason=registration_closed` | The instance has `ALLOW_REGISTRATION=false` and the login found no account to sign in to. Either the person has none: reopen registration for their first login, see [self-hosting.md](self-hosting.md#closing-registration). Or they have one that could not be matched, because the IdP sent no email or no `email_verified=true`, or the email's domain is not claimed by the connection: fix that and keep registration closed, since reopening would give them a second account. |
 | Login redirect lands on `/auth/error?reason=sso_identity_conflict` | The IdP's `sub` already belongs to an identity minted by a connection with a different issuer, or the identity's connection is unset, was deleted (also deleted and recreated) or changed its issuer. The login is refused on purpose (see "What stops account takeover"); an operator rebinds the identity row by hand. |
 | Login redirect lands on `/auth/error?reason=sso_failed` | Generic fall-through; check backend logs. ID token verification failures (bad signature, wrong audience, expired, nonce mismatch) land here, and so does a login that was in flight while its connection's issuer was changed or the connection was deleted (`SSO connection changed during login`), and the second of two parallel first logins of one new user (unique constraint on the login name); the user starts the login again. |
 | Login redirect lands on `/auth/error?reason=bad_request` | The callback arrived without a `code`, or without the transient state/nonce/PKCE cookies. Usually a cookie that was blocked or expired (the cookies live 10 minutes), or the callback URL was opened directly. |
