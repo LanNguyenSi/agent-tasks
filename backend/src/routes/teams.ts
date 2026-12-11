@@ -318,8 +318,27 @@ teamRouter.delete("/teams/:id/members/:userId", async (c) => {
         },
         409,
       );
-    case "merge_in_progress":
-      return c.json(mergeInProgressBody(), 409);
+    case "merge_in_progress": {
+      const body = mergeInProgressBody();
+      const task = result.taskTitle ? ` (task "${result.taskTitle}")` : "";
+      return c.json(
+        {
+          ...body,
+          message: selfRemoval
+            ? `You cannot leave the team right now: a pull request merge is in progress for a task you hold${task}. Retry once the merge has finished.`
+            : `This person cannot be removed right now: a pull request merge is in progress for a task they hold${task}. Retry once the merge has finished.`,
+        },
+        409,
+      );
+    }
+    case "grounding_finalization_pending":
+      return c.json(
+        {
+          error: "grounding_finalization_pending",
+          message: "A task of this person has a grounding result that is still being finalized. Retry in a moment.",
+        },
+        409,
+      );
     case "conflict":
       return conflict(c, "The team changed while the member was being removed. Try again.");
   }

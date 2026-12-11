@@ -26,6 +26,8 @@ import { GroundingAccessError } from "./grounding-context.js";
 import { mutateGroundingContext } from "./grounding-context-mutation.js";
 import { groundingTransaction } from "./grounding-transaction.js";
 import { releaseHeldClaims, selectHeldClaimTaskIds } from "./member-claims.js";
+import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
+import { withNoLiveMergeReservation } from "./task-merge-reservation.js";
 
 type Db = Prisma.TransactionClient;
 
@@ -39,7 +41,9 @@ export type RemoveTeamMemberResult =
       agentTokensRevoked: number;
       agentClaimsReleased: number;
     }
-  | { ok: false; reason: "not_found" | "forbidden" | "last_admin" | "merge_in_progress" | "conflict" };
+  | { ok: false; reason: "not_found" | "forbidden" | "last_admin" | "conflict" | "grounding_finalization_pending" }
+  /** `taskTitle` names one task a running merge holds. */
+  | { ok: false; reason: "merge_in_progress"; taskTitle: string | null };
 
 /** What one removal touches, read to know which projects to lock. */
 interface Scope {
@@ -88,11 +92,19 @@ export async function removeTeamMember(opts: {
     } catch (err) {
       if (err instanceof GroundingAccessError) {
         if (err.code === "forbidden") return { ok: false, reason: "forbidden" };
-        if (err.code === "merge_in_progress") return { ok: false, reason: "merge_in_progress" };
+        if (err.code === "merge_in_progress") return { ok: false, reason: "merge_in_progress", taskTitle: err.detail ?? null };
+        // A task of the person has a grounding reservation that is being finalized.
+        if (err.code === "grounding_finalization_pending") return { ok: false, reason: "grounding_finalization_pending" };
         if (err.code === "precondition_failed" && err.detail === "last_admin") return { ok: false, reason: "last_admin" };
         if (err.code === "not_found" && err.detail === "member") return { ok: false, reason: "not_found" };
         // A project of the scope vanished: read the scope again.
         if (err.code === "not_found") continue;
+      }
+      // The grounding transaction turns every error that survives its three
+      // serialization retries into this one: the team kept changing under the
+      // removal, the caller may try again.
+      if (err instanceof GroundingReceiptVerificationError && err.code === "grounding_verification_unavailable") {
+        return { ok: false, reason: "conflict" };
       }
       throw err;
     }
@@ -144,7 +156,14 @@ async function removeWithScope(input: {
     const userReleased = await releaseHeldClaims(db, userClaimIds, { userId: targetUserId });
     const agentReleased = await releaseHeldClaims(db, agentClaimIds, { agentIds: tokenIds });
     // A task a merge holds keeps its claims; then nothing of this removal stands.
-    if (userReleased !== userClaimIds.length || agentReleased !== agentClaimIds.length) throw refuse("merge_in_progress", 409);
+    if (userReleased !== userClaimIds.length || agentReleased !== agentClaimIds.length) {
+      const all = [...userClaimIds, ...agentClaimIds];
+      const writable = await db.task.findMany({ where: withNoLiveMergeReservation({ id: { in: all } }), select: { id: true } });
+      const writableIds = new Set(writable.map((t) => t.id));
+      const held = all.find((id) => !writableIds.has(id));
+      const blocking = held ? await db.task.findUnique({ where: { id: held }, select: { title: true } }) : null;
+      throw refuse("merge_in_progress", 409, blocking?.title);
+    }
 
     const grants = await db.projectMember.findMany({
       where: { userId: targetUserId, project: { teamId } },
@@ -154,7 +173,21 @@ async function removeWithScope(input: {
     const revoked = tokenIds.length
       ? await db.agentToken.updateMany({ where: { id: { in: tokenIds }, revokedAt: null }, data: { revokedAt: new Date() } })
       : { count: 0 };
-    await db.teamInvite.deleteMany({ where: { teamId, userId: targetUserId } });
+    // The person's open invitations in this team: the one for them, and the
+    // ones they sent (the accept route already refuses those, this takes them
+    // out of the admins' list too). Open project links they made in this
+    // team's projects end now; a link also dies at redemption once its creator
+    // lost the right to make it.
+    await db.teamInvite.deleteMany({ where: { teamId, OR: [{ userId: targetUserId }, { invitedById: targetUserId }] } });
+    const endedLinks = await db.projectInvite.updateMany({
+      where: { createdById: targetUserId, project: { teamId }, consumedAt: null, expiresAt: { gt: new Date() } },
+      data: { expiresAt: new Date() },
+    });
+    // Signals still waiting for the person in this team's projects would be
+    // handed out by the next pickup.
+    const signals = await db.signal.deleteMany({
+      where: { recipientUserId: targetUserId, acknowledgedAt: null, project: { teamId } },
+    });
     const row = await db.teamMember.findUnique({ where: { teamId_userId: { teamId, userId: targetUserId } }, select: { role: true } });
     const gone = await db.teamMember.deleteMany({ where: { teamId, userId: targetUserId } });
     if (!row || gone.count !== 1) throw refuse("not_found", 404, "member");
@@ -165,6 +198,8 @@ async function removeWithScope(input: {
       projectIds: grants.map((g) => g.projectId),
       tokensRevoked: revoked.count,
       tokenIds,
+      projectLinksEnded: endedLinks.count,
+      signalsRemoved: signals.count,
     };
   };
 
@@ -196,6 +231,8 @@ async function removeWithScope(input: {
       agentTokensRevoked: result.tokensRevoked,
       agentTokenIds: result.tokenIds,
       agentClaimsReleased: result.agentClaims,
+      projectLinksEnded: result.projectLinksEnded,
+      signalsRemoved: result.signalsRemoved,
     },
   });
   return {

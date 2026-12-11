@@ -53,9 +53,11 @@ export async function selectHeldClaimTaskIds(
  * recorded, so such a task is not written and the count falls short of
  * `taskIds.length`; the caller then refuses the whole operation.
  *
- * A person's release clears the person's work and review columns of the task.
- * An agent token's release clears only the columns that name one of the
- * tokens, so a different agent that reviews the task keeps its review claim.
+ * A release clears only the columns that name the holder: the person's work
+ * claim (with its `claimedAt`) and review claim (with its `reviewClaimedAt`),
+ * or the columns that name one of the agent tokens. A different person or
+ * agent that holds the other claim on the same task keeps it, and so does the
+ * timestamp that belongs to it.
  */
 export async function releaseHeldClaims(
   db: Prisma.TransactionClient,
@@ -64,21 +66,16 @@ export async function releaseHeldClaims(
 ): Promise<number> {
   if (taskIds.length === 0) return 0;
   const id = { in: [...taskIds] };
-  if ("userId" in holder) {
-    const { count } = await db.task.updateMany({
-      where: withNoLiveMergeReservation({ id }),
-      data: { claimedByUserId: null, claimedAt: null, reviewClaimedByUserId: null, reviewClaimedAt: null },
-    });
-    return count;
-  }
-  const agentIds = { in: [...holder.agentIds] };
-  await db.task.updateMany({
-    where: withNoLiveMergeReservation({ id, claimedByAgentId: agentIds }),
-    data: { claimedByAgentId: null, claimedAt: null },
-  });
-  await db.task.updateMany({
-    where: withNoLiveMergeReservation({ id, reviewClaimedByAgentId: agentIds }),
-    data: { reviewClaimedByAgentId: null, reviewClaimedAt: null },
-  });
+  const [work, review] =
+    "userId" in holder
+      ? [{ claimedByUserId: holder.userId }, { reviewClaimedByUserId: holder.userId }]
+      : [{ claimedByAgentId: { in: [...holder.agentIds] } }, { reviewClaimedByAgentId: { in: [...holder.agentIds] } }];
+  const clearWork = "userId" in holder ? { claimedByUserId: null, claimedAt: null } : { claimedByAgentId: null, claimedAt: null };
+  const clearReview =
+    "userId" in holder
+      ? { reviewClaimedByUserId: null, reviewClaimedAt: null }
+      : { reviewClaimedByAgentId: null, reviewClaimedAt: null };
+  await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...work }), data: clearWork });
+  await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...review }), data: clearReview });
   return db.task.count({ where: withNoLiveMergeReservation({ id }) });
 }

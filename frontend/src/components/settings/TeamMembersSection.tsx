@@ -5,7 +5,7 @@
 // invite a person by exact login name and remove members. Removing a member
 // ends all of their access to the team, so the dialog says what goes with it.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getTeamInvites,
   getTeamMembers,
@@ -34,6 +34,8 @@ interface TeamMembersSectionProps {
   team: Team;
   /** The signed-in person: their own row has no Remove button. */
   currentUserId: string | null;
+  /** Called after a member was removed, so what hung on them (their tokens) can be read again. */
+  onMemberRemoved?: () => void;
 }
 
 interface Loaded {
@@ -43,7 +45,7 @@ interface Loaded {
 }
 
 function displayName(person: { login: string; name: string | null }) {
-  return person.name ?? person.login;
+  return person.name?.trim() || person.login;
 }
 
 function statusOf(err: unknown): number | undefined {
@@ -54,7 +56,7 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-export default function TeamMembersSection({ team, currentUserId }: TeamMembersSectionProps) {
+export default function TeamMembersSection({ team, currentUserId, onMemberRemoved }: TeamMembersSectionProps) {
   const isAdmin = team.role === "ADMIN";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // The failure of one particular load; a later load (a retry, another team) outdates it.
@@ -71,6 +73,16 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
   const [removeTarget, setRemoveTarget] = useState<TeamMemberEntry | null>(null);
   const [removing, setRemoving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  // A refusal of the removal stays in the dialog, next to the button that was pressed.
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  // Results show above a long list, possibly far off screen: they take the focus.
+  const messageRef = useRef<HTMLDivElement>(null);
+  // Set at once, unlike state: two events of one tick both see the closure of the same render.
+  const busy = useRef({ invite: false, withdraw: false, remove: false });
+
+  useEffect(() => {
+    if (notice || actionError) messageRef.current?.focus();
+  }, [notice, actionError]);
 
   const reload = useCallback(() => setReloadKey((n) => n + 1), []);
 
@@ -100,7 +112,8 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
   async function handleInvite(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = login.trim();
-    if (inviting || !trimmed) return;
+    if (busy.current.invite || !trimmed) return;
+    busy.current.invite = true;
     setInviting(true);
     setInviteError(null);
     setNotice(null);
@@ -120,12 +133,14 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
           : messageOf(err, "The invitation could not be sent."),
       );
     } finally {
+      busy.current.invite = false;
       setInviting(false);
     }
   }
 
   async function handleWithdraw(invite: OpenTeamInvite) {
-    if (withdrawingId) return;
+    if (busy.current.withdraw) return;
+    busy.current.withdraw = true;
     setWithdrawingId(invite.id);
     setActionError(null);
     setNotice(null);
@@ -140,15 +155,18 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
         setActionError(messageOf(err, "The invitation could not be withdrawn."));
       }
     } finally {
+      busy.current.withdraw = false;
       setWithdrawingId(null);
     }
   }
 
   async function handleConfirmRemove() {
-    if (!removeTarget || removing) return;
+    if (!removeTarget || busy.current.remove) return;
     const target = removeTarget;
+    busy.current.remove = true;
     setRemoving(true);
     setActionError(null);
+    setRemoveError(null);
     setNotice(null);
     try {
       const result = await removeTeamMember(team.id, target.userId);
@@ -158,6 +176,7 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
       );
       setRemoveTarget(null);
       reload();
+      onMemberRemoved?.();
     } catch (err) {
       const status = statusOf(err);
       if (status === 404) {
@@ -165,12 +184,13 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
         setRemoveTarget(null);
         reload();
       } else {
-        // 409: the last admin, or a pull request merge in progress. The server's
-        // message says which; the dialog closes and the message stays on the card.
-        setActionError(messageOf(err, "The member could not be removed."));
-        setRemoveTarget(null);
+        // 409: the last admin, a pull request merge in progress and the like. The
+        // server's message says which. The dialog stays open with it, so it is in
+        // view however long the list is; Keep member closes it.
+        setRemoveError(messageOf(err, "The member could not be removed."));
       }
     } finally {
+      busy.current.remove = false;
       setRemoving(false);
     }
   }
@@ -186,16 +206,18 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
             : " Only team admins can invite or remove people."}
         </p>
 
-        {notice && (
-          <AlertBanner tone="success" onDismiss={() => setNotice(null)}>
-            {notice}
-          </AlertBanner>
-        )}
-        {actionError && (
-          <AlertBanner tone="danger" title="Not done" onDismiss={() => setActionError(null)}>
-            {actionError}
-          </AlertBanner>
-        )}
+        <div ref={messageRef} tabIndex={-1} className="settings-member-messages">
+          {notice && (
+            <AlertBanner tone="success" onDismiss={() => setNotice(null)}>
+              {notice}
+            </AlertBanner>
+          )}
+          {actionError && (
+            <AlertBanner tone="danger" title="Not done" onDismiss={() => setActionError(null)}>
+              {actionError}
+            </AlertBanner>
+          )}
+        </div>
 
         {loadError && (
           <>
@@ -238,6 +260,7 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
                           aria-label={`Remove ${displayName(member.user)} from the team`}
                           onClick={() => {
                             setActionError(null);
+                            setRemoveError(null);
                             setNotice(null);
                             setRemoveTarget(member);
                           }}
@@ -336,7 +359,7 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
       <ConfirmDialog
         open={removeTarget !== null}
         title={removeTarget ? `Remove ${displayName(removeTarget.user)} from the team?` : "Remove member?"}
-        message={removeTarget ? <RemoveMessage team={team} member={removeTarget} /> : ""}
+        message={removeTarget ? <RemoveMessage team={team} member={removeTarget} error={removeError} /> : ""}
         confirmLabel="Remove from team"
         cancelLabel="Keep member"
         tone="danger"
@@ -345,19 +368,21 @@ export default function TeamMembersSection({ team, currentUserId }: TeamMembersS
         onCancel={() => {
           if (removing) return;
           setRemoveTarget(null);
+          setRemoveError(null);
         }}
       />
     </Card>
   );
 }
 
-function RemoveMessage({ team, member }: { team: Team; member: TeamMemberEntry }) {
+function RemoveMessage({ team, member, error }: { team: Team; member: TeamMemberEntry; error: string | null }) {
   const tokens = member.agentTokenCount ?? 0;
   return (
     <>
       <p className="settings-remove-note">
         {displayName(member.user)} ({member.user.login}) loses all access to {team.name} and its
-        projects, and their claims on tasks of those projects are released.
+        projects, and their claims on tasks of those projects are released. Project links and
+        invitations they sent stop working.
       </p>
       <p className="settings-remove-note">
         {tokens === 0
@@ -368,6 +393,11 @@ function RemoveMessage({ team, member }: { team: Team; member: TeamMemberEntry }
         If single sign-on with automatic joining is switched on for this team, they are added again
         the next time they sign in through it.
       </p>
+      {error && (
+        <AlertBanner tone="danger" title="Not removed">
+          {error}
+        </AlertBanner>
+      )}
     </>
   );
 }

@@ -595,10 +595,10 @@ const taskIn = (projectId: string, data: Record<string, unknown> = {}) =>
   db.task.create({ data: { projectId, title: `Task ${U()}`, ...data } as never });
 
 /** An agent token that `creator` made for `teamId`; `agent` is its bearer secret. */
-async function tokenOf(creator: Person, teamId: string) {
+async function tokenOf(creator: Person, teamId: string, extra: { expiresAt?: Date } = {}) {
   const raw = `team-remove-agent-${randomUUID()}`;
   const row = await db.agentToken.create({
-    data: { teamId, createdById: creator.id, name: "agent", tokenHash: createHash("sha256").update(raw).digest("hex"), scopes: [] },
+    data: { teamId, createdById: creator.id, name: "agent", tokenHash: createHash("sha256").update(raw).digest("hex"), scopes: [], ...extra },
   });
   return { agent: raw, id: row.id };
 }
@@ -634,6 +634,8 @@ describe("DELETE /teams/:id/members/:userId", () => {
     await db.projectMember.create({ data: { projectId: foreign.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: colleague.id } });
     const mine = await tokenOf(leaver, teamId);
     const mineElsewhere = await tokenOf(leaver, otherTeamId);
+    // A token with an expiry date is still a live token until it runs out.
+    const expiring = await tokenOf(leaver, teamId, { expiresAt: new Date(Date.now() + 86_400_000) });
     const colleaguesToken = await tokenOf(colleague, teamId);
     const now = new Date();
     const work = await taskIn(p1.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: now });
@@ -642,6 +644,8 @@ describe("DELETE /teams/:id/members/:userId", () => {
     const byToken = await taskIn(p2.id, { status: "in_progress", claimedByAgentId: mine.id, claimedAt: now, reviewClaimedByAgentId: colleaguesToken.id, reviewClaimedAt: now });
     const tokenReview = await taskIn(p1.id, { status: "review", claimedByAgentId: colleaguesToken.id, reviewClaimedByAgentId: mine.id, reviewClaimedAt: now, claimedAt: now });
     const colleaguesTask = await taskIn(p1.id, { status: "in_progress", claimedByAgentId: colleaguesToken.id, claimedAt: now });
+    // A review claim of the token on a task that is not in review is not a live claim.
+    const staleReview = await taskIn(p1.id, { status: "in_progress", reviewClaimedByAgentId: mine.id, reviewClaimedAt: now });
     // In the other team's project: the revoked token's claim goes, the person's own claim there stays.
     const foreignByToken = await taskIn(foreign.id, { status: "in_progress", claimedByAgentId: mine.id, claimedAt: now });
     const foreignByPerson = await taskIn(foreign.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: now });
@@ -658,7 +662,7 @@ describe("DELETE /teams/:id/members/:userId", () => {
       success: true,
       projectMembershipsRemoved: 1,
       claimsReleased: 2,
-      agentTokensRevoked: 1,
+      agentTokensRevoked: 2,
       agentClaimsReleased: 3,
     });
     // The membership and what hung on it.
@@ -675,7 +679,9 @@ describe("DELETE /teams/:id/members/:userId", () => {
     expect((await claims(foreignByPerson.id)).claimedByUserId).toBe(leaver.id);
     expect(await claims(tokenReview.id)).toMatchObject({ reviewClaimedByAgentId: null, claimedByAgentId: colleaguesToken.id });
     expect((await claims(colleaguesTask.id)).claimedByAgentId).toBe(colleaguesToken.id);
+    expect((await claims(staleReview.id)).reviewClaimedByAgentId).toBe(mine.id);
     expect((await db.agentToken.findUniqueOrThrow({ where: { id: mine.id } })).revokedAt).toBeInstanceOf(Date);
+    expect((await db.agentToken.findUniqueOrThrow({ where: { id: expiring.id } })).revokedAt).toBeInstanceOf(Date);
     expect((await db.agentToken.findUniqueOrThrow({ where: { id: mineElsewhere.id } })).revokedAt).toBeNull();
     expect((await db.agentToken.findUniqueOrThrow({ where: { id: colleaguesToken.id } })).revokedAt).toBeNull();
     // HTTP: the person and their token are out of this team, every other access stays.
@@ -700,9 +706,11 @@ describe("DELETE /teams/:id/members/:userId", () => {
       projectMembershipsRemoved: 1,
       projectIds: [p1.id],
       claimsReleased: 2,
-      agentTokensRevoked: 1,
-      agentTokenIds: [mine.id],
+      agentTokensRevoked: 2,
+      agentTokenIds: [mine.id, expiring.id].sort(),
       agentClaimsReleased: 3,
+      projectLinksEnded: 0,
+      signalsRemoved: 0,
     });
   });
 
@@ -761,10 +769,16 @@ describe("DELETE /teams/:id/members/:userId", () => {
     const soleTeam = await team(sole);
     const removeSole = await remove(sole, soleTeam, sole.id);
 
+    const bodies: { error: string; message: string }[] = [];
     for (const res of [demote, leave, removeSole]) {
       expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toBe("last_admin");
+      bodies.push((await res.json()) as { error: string; message: string });
     }
+    expect(bodies.map((b) => b.error)).toEqual(["last_admin", "last_admin", "last_admin"]);
+    // Leaving is addressed to the person leaving. (The wording for removing someone else is only
+    // reachable when the acting admin is not the last one, so a request cannot produce it.)
+    expect(bodies[1]!.message).toMatch(/^You are the last admin of this team\./);
+    expect(bodies[2]!.message).toMatch(/^You are the last admin of this team\./);
     expect(await adminCount(teamId)).toBe(1);
     expect(await adminCount(soleTeam)).toBe(1);
     expect(await audit("team.member_role_changed", teamId)).toHaveLength(0);
@@ -790,7 +804,11 @@ describe("DELETE /teams/:id/members/:userId", () => {
     const res = await remove(admin, teamId, leaver.id);
 
     expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toBe("merge_in_progress");
+    const refusal = (await res.json()) as { error: string; message: string };
+    expect(refusal.error).toBe("merge_in_progress");
+    // The message is about removing the person and names the task the merge holds.
+    expect(refusal.message).toMatch(/^This person cannot be removed right now/);
+    expect(refusal.message).toContain(`(task "${held.title}")`);
     expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
     expect(await db.projectMember.count({ where: { projectId: p.id, userId: leaver.id } })).toBe(1);
     expect((await db.agentToken.findUniqueOrThrow({ where: { id: mine.id } })).revokedAt).toBeNull();
@@ -832,6 +850,349 @@ describe("DELETE /teams/:id/members/:userId", () => {
     expect(res.status).toBe(200);
     expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(0);
     expect((await db.task.findUniqueOrThrow({ where: { id: work.id } })).claimedByUserId).toBeNull();
+  });
+});
+
+// ── What a person made before the removal ───────────────────────────────────
+
+const mintLink = async (who: Person, projectId: string, role: string) => {
+  const res = await call(who, "POST", `/api/projects/${projectId}/invites`, { role });
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { plainToken: string }).plainToken;
+};
+const redeem = (who: Person, token: string) => call(who, "POST", "/api/invites/accept", { token });
+const preview = (who: Person, token: string) => call(who, "POST", "/api/invites/preview", { token });
+
+describe("a project link outlives its creator's right to make it only until it is redeemed", () => {
+  it.each([
+    { name: "a PROJECT_ADMIN link of a team admin who is still an admin", role: "PROJECT_ADMIN", change: "none", by: "guest", status: 201 },
+    { name: "a PROJECT_ADMIN link redeemed by the removed admin himself", role: "PROJECT_ADMIN", change: "removed", by: "creator", status: 400 },
+    { name: "a PROJECT_ADMIN link redeemed by someone else after the admin was removed", role: "PROJECT_ADMIN", change: "removed", by: "guest", status: 400 },
+    { name: "a PROJECT_ADMIN link after the admin was demoted to member", role: "PROJECT_ADMIN", change: "demoted", by: "guest", status: 400 },
+    { name: "a contributor link after the team admin was removed", role: "PROJECT_CONTRIBUTOR", change: "removed", by: "guest", status: 400 },
+    { name: "a contributor link of a project admin whose grant was removed", role: "PROJECT_CONTRIBUTOR", change: "grant-removed", by: "guest", status: 400 },
+    { name: "a contributor link of a project admin who still has the grant", role: "PROJECT_CONTRIBUTOR", change: "none-grant", by: "guest", status: 201 },
+  ])("$name: $status", async ({ role, change, by, status }) => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const guest = await person("guest");
+    const viaGrant = change === "grant-removed" || change === "none-grant";
+    const teamId = await team(admin, viaGrant ? [] : [{ id: eve.id, role: "ADMIN" }]);
+    const p = await project(teamId);
+    if (viaGrant) await db.projectMember.create({ data: { projectId: p.id, userId: eve.id, role: "PROJECT_ADMIN", invitedById: admin.id } });
+    const token = await mintLink(eve, p.id, role);
+    if (change === "removed") expect((await remove(admin, teamId, eve.id)).status).toBe(200);
+    if (change === "demoted") expect((await invite(admin, teamId, eve.id, "HUMAN_MEMBER")).status).toBe(201);
+    if (change === "grant-removed") expect((await call(admin, "DELETE", `/api/projects/${p.id}/members/${eve.id}`)).status).toBe(200);
+    const redeemer = by === "creator" ? eve : guest;
+
+    const res = await redeem(redeemer, token);
+    const previewed = await preview(redeemer, token);
+
+    expect(res.status).toBe(status);
+    if (status === 201) {
+      expect((await call(redeemer, "GET", `/api/projects/${p.id}`)).status).toBe(200);
+      return;
+    }
+    // Dead like an expired link: same answer, not consumed, no access.
+    expect(await res.json()).toEqual({ error: "expired", message: "Invite has expired" });
+    expect(previewed.status).toBe(400);
+    expect((await db.projectInvite.findFirstOrThrow({ where: { projectId: p.id } })).consumedAt).toBeNull();
+    expect(await db.projectMember.count({ where: { projectId: p.id, userId: redeemer.id } })).toBe(0);
+    expect((await call(redeemer, "GET", `/api/projects/${p.id}`)).status).toBe(403);
+  });
+
+  it("a redeem that waits for the creator's membership row reads the removal that follows and is refused", async () => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const guest = await person("guest");
+    const teamId = await team(admin, [{ id: eve.id, role: "ADMIN" }]);
+    const p = await project(teamId);
+    const token = await mintLink(eve, p.id, "PROJECT_ADMIN");
+    let holderPid = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.$transaction(
+      async (tx) => {
+        holderPid = Number((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid);
+        await tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${eve.id} FOR UPDATE`;
+        locked();
+        await gate;
+        await tx.teamMember.deleteMany({ where: { teamId, userId: eve.id } });
+      },
+      { timeout: 30_000 },
+    );
+    await lockTaken;
+
+    const pending = redeem(guest, token);
+    await waitUntilBlockedBy(holderPid);
+    release();
+    await holder;
+    const res = await pending;
+
+    expect(res.status).toBe(400);
+    expect(await db.projectMember.count({ where: { projectId: p.id, userId: guest.id } })).toBe(0);
+    expect((await db.projectInvite.findFirstOrThrow({ where: { projectId: p.id } })).consumedAt).toBeNull();
+  });
+
+  it("ends the open links, invitations and waiting signals the person made or has in this team, and only those", async () => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const guest = await person("guest");
+    const teamId = await team(admin, [{ id: eve.id, role: "ADMIN" }]);
+    const otherTeamId = await team(eve);
+    const p = await project(teamId);
+    const elsewhere = await project(otherTeamId);
+    const eves = await mintLink(eve, p.id, "PROJECT_CONTRIBUTOR");
+    const eveElsewhere = await mintLink(eve, elsewhere.id, "PROJECT_CONTRIBUTOR");
+    const admins = await mintLink(admin, p.id, "PROJECT_CONTRIBUTOR");
+    const sent = await db.teamInvite.create({ data: { teamId, userId: guest.id, role: "ADMIN", invitedById: eve.id, expiresAt: new Date(Date.now() + 86_400_000) } });
+    const task = await taskIn(p.id);
+    const otherTask = await taskIn(elsewhere.id);
+    const signal = (userId: string, taskId: string, projectId: string, acknowledgedAt: Date | null = null) =>
+      db.signal.create({ data: { type: "review_needed", taskId, projectId, recipientUserId: userId, context: {}, acknowledgedAt } });
+    const waiting = await signal(eve.id, task.id, p.id);
+    const read = await signal(eve.id, task.id, p.id, new Date());
+    const otherTeams = await signal(eve.id, otherTask.id, elsewhere.id);
+    const colleagues = await signal(admin.id, task.id, p.id);
+
+    const res = await remove(admin, teamId, eve.id);
+
+    expect(res.status).toBe(200);
+    const linkEnds = async (token: string) => (await db.projectInvite.findFirstOrThrow({ where: { tokenHash: createHash("sha256").update(token).digest("hex") } })).expiresAt;
+    expect((await linkEnds(eves)).getTime()).toBeLessThanOrEqual(Date.now());
+    expect((await linkEnds(eveElsewhere)).getTime()).toBeGreaterThan(Date.now());
+    expect((await linkEnds(admins)).getTime()).toBeGreaterThan(Date.now());
+    expect(await db.teamInvite.count({ where: { id: sent.id } })).toBe(0);
+    expect(await db.signal.findMany({ where: { id: { in: [waiting.id, read.id, otherTeams.id, colleagues.id] } }, select: { id: true }, orderBy: { id: "asc" } }))
+      .toEqual([read.id, otherTeams.id, colleagues.id].sort().map((id) => ({ id })));
+    expect((await audit("team.member_removed", teamId))[0]!.payload).toMatchObject({ projectLinksEnded: 1, signalsRemoved: 1 });
+  });
+});
+
+describe("an agent token made while the creator is being removed", () => {
+  const tokenBody = (teamId: string) => ({ teamId, name: "late", scopes: [] });
+
+  it("is revoked with the rest when the removal started first and waits for a project lock", async () => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const teamId = await team(admin, [{ id: eve.id, role: "ADMIN" }]);
+    const p = await project(teamId);
+    let holderPid = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.$transaction(
+      async (tx) => {
+        holderPid = Number((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid);
+        await tx.$queryRaw`SELECT id FROM projects WHERE id = ${p.id} FOR UPDATE`;
+        locked();
+        await gate;
+      },
+      { timeout: 30_000 },
+    );
+    await lockTaken;
+    const removal = remove(admin, teamId, eve.id);
+    await waitUntilBlockedBy(holderPid);
+
+    // The removal has its snapshot and no token yet; the person makes one now.
+    const made = await call(eve, "POST", "/api/agent-tokens", tokenBody(teamId));
+    expect(made.status).toBe(201);
+    release();
+    await holder;
+    const res = await removal;
+
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { agentTokensRevoked: number }).agentTokensRevoked).toBe(1);
+    expect(await db.agentToken.count({ where: { createdById: eve.id, teamId, revokedAt: null } })).toBe(0);
+  });
+
+  it("is refused when the removal commits between the admin check and the insert", async () => {
+    const admin = await person("admin");
+    const eve = await person("eve");
+    const teamId = await team(admin, [{ id: eve.id, role: "ADMIN" }]);
+    let holderPid = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.$transaction(
+      async (tx) => {
+        holderPid = Number((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid);
+        await tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${eve.id} FOR UPDATE`;
+        locked();
+        await gate;
+        await tx.teamMember.deleteMany({ where: { teamId, userId: eve.id } });
+      },
+      { timeout: 30_000 },
+    );
+    await lockTaken;
+
+    const pending = call(eve, "POST", "/api/agent-tokens", tokenBody(teamId));
+    await waitUntilBlockedBy(holderPid);
+    release();
+    await holder;
+    const res = await pending;
+
+    expect(res.status).toBe(403);
+    expect(await db.agentToken.count({ where: { createdById: eve.id } })).toBe(0);
+  });
+
+  it("is made normally by an admin who stays", async () => {
+    const admin = await person("admin");
+    const teamId = await team(admin);
+
+    const res = await call(admin, "POST", "/api/agent-tokens", tokenBody(teamId));
+
+    expect(res.status).toBe(201);
+    expect(await db.agentToken.count({ where: { createdById: admin.id, teamId, revokedAt: null } })).toBe(1);
+  });
+});
+
+describe("claims of other people on the same task", () => {
+  const fixture = async () => {
+    const admin = await person("admin");
+    const worker = await person("worker");
+    const reviewer = await person("reviewer");
+    const teamId = await team(admin, [{ id: worker.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "REVIEWER" }]);
+    const p = await project(teamId);
+    await db.project.update({ where: { id: p.id }, data: { governanceMode: "REQUIRES_DISTINCT_REVIEWER", requireDistinctReviewer: true } });
+    const worked = new Date(Date.now() - 3_600_000);
+    const t = await taskIn(p.id, { status: "review", claimedByUserId: worker.id, claimedAt: worked, reviewClaimedByUserId: reviewer.id, reviewClaimedAt: new Date() });
+    return { admin, worker, reviewer, teamId, p, t, worked };
+  };
+  const removals = [
+    { via: "the team", run: (f: Awaited<ReturnType<typeof fixture>>, id: string) => remove(f.admin, f.teamId, id) },
+    { via: "the project", run: (f: Awaited<ReturnType<typeof fixture>>, id: string) => call(f.admin, "DELETE", `/api/projects/${f.p.id}/members/${id}`) },
+  ];
+
+  it.each(removals)("removing the reviewer from $via leaves the worker's claim, with its time", async ({ run }) => {
+    const f = await fixture();
+    // Through the project route the person needs a grant of their own.
+    await db.projectMember.create({ data: { projectId: f.p.id, userId: f.reviewer.id, role: "PROJECT_CONTRIBUTOR", invitedById: f.admin.id } });
+
+    const res = await run(f, f.reviewer.id);
+
+    expect(res.status).toBe(200);
+    const after = await db.task.findUniqueOrThrow({ where: { id: f.t.id } });
+    expect(after).toMatchObject({ claimedByUserId: f.worker.id, reviewClaimedByUserId: null, reviewClaimedAt: null });
+    expect(after.claimedAt?.getTime()).toBe(f.worked.getTime());
+  });
+
+  it.each(removals)("removing the worker from $via leaves the reviewer's claim", async ({ run }) => {
+    const f = await fixture();
+    await db.projectMember.create({ data: { projectId: f.p.id, userId: f.worker.id, role: "PROJECT_CONTRIBUTOR", invitedById: f.admin.id } });
+
+    const res = await run(f, f.worker.id);
+
+    expect(res.status).toBe(200);
+    const after = await db.task.findUniqueOrThrow({ where: { id: f.t.id } });
+    expect(after).toMatchObject({ claimedByUserId: null, claimedAt: null, reviewClaimedByUserId: f.reviewer.id });
+    expect(after.reviewClaimedAt).toBeInstanceOf(Date);
+  });
+
+  it("removing a reviewer leaves the time of the work claim of an agent token on the task", async () => {
+    const f = await fixture();
+    const agent = await tokenOf(f.admin, f.teamId);
+    await db.task.update({ where: { id: f.t.id }, data: { claimedByUserId: null, claimedByAgentId: agent.id } });
+
+    const res = await remove(f.admin, f.teamId, f.reviewer.id);
+
+    expect(res.status).toBe(200);
+    const after = await db.task.findUniqueOrThrow({ where: { id: f.t.id } });
+    expect(after).toMatchObject({ claimedByAgentId: agent.id, reviewClaimedByUserId: null });
+    expect(after.claimedAt?.getTime()).toBe(f.worked.getTime());
+  });
+});
+
+describe("refusals of the removal that are not about the last admin", () => {
+  it("leaving while a merge holds one's task: 409 in the words of someone leaving", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: member.id, claimedAt: new Date(), mergeReservedAt: new Date(), mergeReservedByUserId: admin.id });
+
+    const res = await remove(member, teamId, member.id);
+
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("merge_in_progress");
+    expect(body.message).toMatch(/^You cannot leave the team right now/);
+    expect(body.message).toContain(`(task "${held.title}")`);
+    expect(await db.teamMember.count({ where: { teamId, userId: member.id } })).toBe(1);
+  });
+
+  it("a running grounding reservation on a task of the person: 409 grounding_finalization_pending, nothing changes", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const task = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const operation = await db.groundingOperation.create({
+      data: { taskId: task.id, key: randomUUID(), actorType: "human", actorId: admin.id, fingerprint: "a".repeat(64), request: { intent: "merge" }, decision: {}, state: "RESERVED" },
+    });
+    await db.groundingCohort.create({ data: { taskId: task.id, projectId: p.id, mode: "OFF", protected: false, provenance: "test", reservationId: operation.id } });
+
+    const res = await remove(admin, teamId, leaver.id);
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("grounding_finalization_pending");
+    expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
+    expect((await db.task.findUniqueOrThrow({ where: { id: task.id } })).claimedByUserId).toBe(leaver.id);
+  });
+
+  it("serialization failures that outlast the retries: 409 conflict, not a 500, and nothing changes", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    await project(teamId);
+    const { Prisma } = await import("@prisma/client");
+    const failing = vi.spyOn(db, "$transaction").mockRejectedValue(new Prisma.PrismaClientKnownRequestError("could not serialize", { code: "P2034", clientVersion: "test" }));
+    let res: Response;
+    try {
+      res = await remove(admin, teamId, leaver.id);
+    } finally {
+      failing.mockRestore();
+    }
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("conflict");
+    expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
+  });
+});
+
+describe("a removal that drops claims also drops the grounding context built on them", () => {
+  it("supersedes the active attempt of a released task and raises the context revision", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const claimed = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const untouched = await taskIn(p.id, { status: "in_progress" });
+    const seed = async (taskId: string) => {
+      await db.groundingBinding.create({
+        data: { taskId, projectId: p.id, audience: "a", subjectMode: "TASK_SPEC", policyId: "p", policyRevision: "1", policySha256: "b".repeat(64), contextRevision: 1, contextDigest: "d" },
+      });
+      const attempt = await db.groundingAttempt.create({
+        data: { taskId, contextRevision: 1, contextDigest: "d", contextBytes: Buffer.from("x"), target: {}, intent: "i", nonce: randomUUID(), actorType: "human", actorId: admin.id, createdAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) },
+      });
+      await db.groundingBinding.update({ where: { taskId }, data: { activeAttemptId: attempt.id } });
+      return attempt.id;
+    };
+    const claimedAttempt = await seed(claimed.id);
+    await seed(untouched.id);
+
+    const res = await remove(admin, teamId, leaver.id);
+
+    expect(res.status).toBe(200);
+    expect(await db.groundingAttempt.findUniqueOrThrow({ where: { id: claimedAttempt } })).toMatchObject({ state: "SUPERSEDED" });
+    expect(await db.groundingBinding.findUniqueOrThrow({ where: { taskId: claimed.id } })).toMatchObject({ activeAttemptId: null, contextRevision: 2 });
+    // A task nobody released keeps its context.
+    expect(await db.groundingBinding.findUniqueOrThrow({ where: { taskId: untouched.id } })).toMatchObject({ contextRevision: 1 });
   });
 });
 
@@ -971,7 +1332,8 @@ describe("GET /teams/:id", () => {
   it("shows an admin how many agent tokens each member made for the team, and shows a plain member no token data", async () => {
     const admin = await person("admin");
     const member = await person("member");
-    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+    const reviewer = await person("reviewer");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "REVIEWER" }]);
     await tokenOf(member, teamId);
     await tokenOf(member, teamId);
     const revoked = await tokenOf(member, teamId);
@@ -981,9 +1343,12 @@ describe("GET /teams/:id", () => {
     const asAdmin = (await (await call(admin, "GET", `/api/teams/${teamId}`)).json()) as View;
     const asMember = (await (await call(member, "GET", `/api/teams/${teamId}`)).json()) as View;
 
-    expect(Object.fromEntries(asAdmin.team.members.map((m) => [m.userId, m.agentTokenCount]))).toEqual({ [admin.id]: 0, [member.id]: 2 });
-    expect(asMember.team.members.map((m) => m.user.login).sort()).toEqual([admin.login, member.login].sort());
-    expect(asMember.team.members.every((m) => !("agentTokenCount" in m))).toBe(true);
+    const asReviewer = (await (await call(reviewer, "GET", `/api/teams/${teamId}`)).json()) as View;
+
+    expect(Object.fromEntries(asAdmin.team.members.map((m) => [m.userId, m.agentTokenCount]))).toEqual({ [admin.id]: 0, [member.id]: 2, [reviewer.id]: 0 });
+    expect(asMember.team.members.map((m) => m.user.login).sort()).toEqual([admin.login, member.login, reviewer.login].sort());
+    // Only admins see token data, whatever else a role may do.
+    for (const view of [asMember, asReviewer]) expect(view.team.members.every((m) => !("agentTokenCount" in m))).toBe(true);
   });
 });
 

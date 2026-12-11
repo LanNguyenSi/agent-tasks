@@ -284,7 +284,12 @@ export default function TeamSettingsPage() {
                 team={team}
                 onRenamed={() => void refreshTeams()}
               />
-              <TeamMembersSection key={`members:${team.id}`} team={team} currentUserId={currentUserId} />
+              <TeamMembersSection
+                key={`members:${team.id}`}
+                team={team}
+                currentUserId={currentUserId}
+                onMemberRemoved={() => setRetryToken((n) => n + 1)}
+              />
             </div>
           )}
 

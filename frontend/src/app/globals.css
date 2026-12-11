@@ -7904,6 +7904,11 @@ a.proj-chip:hover {
   margin: var(--space-4) 0 var(--space-2) 0;
 }
 
+/* Holds the result banners; focusable so a result far above the fold can take the focus. */
+.settings-member-messages:focus {
+  outline: none;
+}
+
 .settings-member-invite-form {
   max-width: 28rem;
 }

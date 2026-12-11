@@ -30,12 +30,12 @@ import type { Actor } from "../types/auth.js";
 import type { AppVariables } from "../types/hono.js";
 import { forbidden, mergeInProgressBody, notFound } from "../middleware/error.js";
 import { hasProjectAccess, hasProjectRole, isProjectAdmin } from "../services/team-access.js";
-import { getUserRoleInTeam } from "../repositories/team-repository.js";
 import { logAuditEvent } from "../services/audit.js";
 import { mutateGroundingContext } from "../services/grounding-context-mutation.js";
 import { GroundingAccessError } from "../services/grounding-context.js";
 import { releaseHeldClaims, selectHeldClaimTaskIds } from "../services/member-claims.js";
 import { lockGroundingAuthority } from "../services/grounding-direct-authority.js";
+import { projectInviteRight } from "../services/project-invite-right.js";
 
 export const projectInviteAdminRouter = new Hono<{ Variables: AppVariables }>();
 export const inviteAcceptRouter = new Hono<{ Variables: AppVariables }>();
@@ -109,27 +109,19 @@ projectInviteAdminRouter.post(
     });
     if (!project) return notFound(c);
 
-    if (!(await isProjectAdmin(actor, projectId))) {
-      return forbidden(c, "Only project admins can create invites");
-    }
-
     const body = c.req.valid("json");
 
-    // Privilege-escalation guard: granting PROJECT_ADMIN must require team-
-    // ADMIN authority, not just project-admin authority. Otherwise a
-    // PROJECT_ADMIN (who themselves got there via a per-project invite)
-    // could mint additional admin invites and the role would multiply
-    // outside team oversight. Aligns with the rule that team-level role
-    // assignment stays gated to team admins.
-    if (body.role === "PROJECT_ADMIN") {
-      const teamRole = await getUserRoleInTeam(project.teamId, actor.userId);
-      if (teamRole !== "ADMIN") {
-        return forbidden(
-          c,
-          "Only team admins can mint PROJECT_ADMIN invites",
-        );
-      }
-    }
+    // The same rule decides at redemption (see /accept) whether the link still
+    // counts: PROJECT_ADMIN links need team-admin authority, not only project
+    // admin, so the role cannot multiply outside team oversight.
+    const right = await projectInviteRight(prisma, {
+      userId: actor.userId,
+      projectId,
+      teamId: project.teamId,
+      role: body.role,
+    });
+    if (right === "not_project_admin") return forbidden(c, "Only project admins can create invites");
+    if (right === "not_team_admin") return forbidden(c, "Only team admins can mint PROJECT_ADMIN invites");
 
     const ttlDays = body.expiresInDays ?? DEFAULT_TTL_DAYS;
     const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000);
@@ -353,6 +345,16 @@ inviteAcceptRouter.post(
     if (invite.expiresAt < new Date()) {
       return c.json({ error: "expired", message: "Invite has expired" }, 400);
     }
+    // A link whose creator no longer may hand it out reads like an expired one.
+    const right = await projectInviteRight(prisma, {
+      userId: invite.createdById,
+      projectId: invite.project.id,
+      teamId: invite.project.teamId,
+      role: invite.role,
+    });
+    if (right !== "ok") {
+      return c.json({ error: "expired", message: "Invite has expired" }, 400);
+    }
 
     return c.json({
       preview: {
@@ -380,6 +382,7 @@ inviteAcceptRouter.post(
     const hash = hashToken(token);
     const invite = await prisma.projectInvite.findUnique({
       where: { tokenHash: hash },
+      include: { project: { select: { teamId: true } } },
     });
 
     if (!invite) {
@@ -407,20 +410,44 @@ inviteAcceptRouter.post(
     // still claimable" state. The invite's tokenHash unique constraint
     // is the additional anti-replay guarantee at the DB level.
     try {
-      await prisma.$transaction([
-        prisma.projectMember.create({
+      const redeemed = await prisma.$transaction(async (tx) => {
+        // The right that made the link must still stand when it is redeemed.
+        // The rows it comes from are locked first, so a removal or demotion of
+        // the creator at this moment is ordered either before (the link is
+        // dead) or after (the link was good).
+        await tx.$queryRaw`
+          SELECT id FROM team_members
+          WHERE "teamId" = ${invite.project.teamId} AND "userId" = ${invite.createdById}
+          FOR UPDATE`;
+        await tx.$queryRaw`
+          SELECT id FROM project_members
+          WHERE "projectId" = ${invite.projectId} AND "userId" = ${invite.createdById}
+          FOR UPDATE`;
+        const right = await projectInviteRight(tx, {
+          userId: invite.createdById,
+          projectId: invite.projectId,
+          teamId: invite.project.teamId,
+          role: invite.role,
+        });
+        // Not consumed: the link stays as it is and reads as expired.
+        if (right !== "ok") return false;
+        await tx.projectMember.create({
           data: {
             projectId: invite.projectId,
             userId: actor.userId,
             role: invite.role,
             invitedById: invite.createdById,
           },
-        }),
-        prisma.projectInvite.update({
+        });
+        await tx.projectInvite.update({
           where: { id: invite.id },
           data: { consumedAt: new Date(), consumedById: actor.userId },
-        }),
-      ]);
+        });
+        return true;
+      });
+      if (!redeemed) {
+        return c.json({ error: "expired", message: "Invite has expired" }, 400);
+      }
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
         return c.json(

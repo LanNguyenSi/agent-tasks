@@ -27,6 +27,7 @@ const prismaMocks = vi.hoisted(() => ({
   projectMemberDelete: vi.fn(),
   teamMemberFindMany: vi.fn(),
   taskUpdateMany: vi.fn(),
+  taskCount: vi.fn(),
   $transaction: vi.fn(),
 }));
 
@@ -62,6 +63,9 @@ const teamAccessMocks = vi.hoisted(() => ({
 
 vi.mock("../../src/services/team-access.js", () => ({
   isProjectAdmin: teamAccessMocks.isProjectAdmin,
+  // The shared invite right asks for the ADMIN role through hasProjectRole; the
+  // fixtures here steer both with the one isProjectAdmin mock.
+  hasProjectRole: (actor: unknown, projectId: string) => teamAccessMocks.isProjectAdmin(actor, projectId),
   hasProjectAccess: teamAccessMocks.hasProjectAccess,
 }));
 
@@ -87,7 +91,7 @@ vi.mock("../../src/services/audit.js", () => ({
 const lockedTasks = vi.hoisted(() => ({ list: [{ id: "task-1" }] as Array<{ id: string }> }));
 vi.mock("../../src/services/grounding-context-mutation.js", () => ({
   mutateGroundingContext: async (_client: unknown, input: { mutate: (db: unknown, tasks: Array<{ id: string }>) => Promise<unknown> }) =>
-    input.mutate({ projectMember: { findUnique: prismaMocks.projectMemberFindUnique, delete: prismaMocks.projectMemberDelete }, task: { updateMany: prismaMocks.taskUpdateMany } }, lockedTasks.list),
+    input.mutate({ projectMember: { findUnique: prismaMocks.projectMemberFindUnique, delete: prismaMocks.projectMemberDelete }, task: { updateMany: prismaMocks.taskUpdateMany, count: prismaMocks.taskCount } }, lockedTasks.list),
 }));
 
 import {
@@ -133,6 +137,8 @@ function makeSharesAdminApp(actor: Actor) {
 beforeEach(() => {
   vi.clearAllMocks();
   lockedTasks.list = [{ id: "task-1" }];
+  // Every selected task could be written: none is held by a merge.
+  prismaMocks.taskCount.mockImplementation(async () => lockedTasks.list.length);
   prismaMocks.projectFindUnique.mockResolvedValue({
     id: PROJECT_ID,
     teamId: "team-A",
