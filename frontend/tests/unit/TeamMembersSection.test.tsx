@@ -61,6 +61,8 @@ function team(role: string): Team {
   return { id: "team-1", name: "Pandora", slug: "pandora", role, createdAt: "2026-01-01T00:00:00Z" };
 }
 
+const PENDING = { taskId: "t-1", title: "Ship it", reason: "merge_in_progress" as const, retryAfterSeconds: 120 };
+
 function apiError(status: number, message: string) {
   return Object.assign(new Error(message), { status });
 }
@@ -354,7 +356,7 @@ describe("removing a member", () => {
   });
 
   it("removes on confirm, reports the revoked tokens, reloads the members, tells the page and takes the focus to the result", async () => {
-    mockRemove.mockResolvedValue({ projectMembershipsRemoved: 1, claimsReleased: 1, agentTokensRevoked: 2, agentClaimsReleased: 0 });
+    mockRemove.mockResolvedValue({ projectMembershipsRemoved: 1, claimsReleased: 1, agentTokensRevoked: 2, agentClaimsReleased: 0, claimsPending: [] });
     const onMemberRemoved = vi.fn();
     const user = userEvent.setup();
     await renderSection("ADMIN", onMemberRemoved);
@@ -370,10 +372,38 @@ describe("removing a member", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(onMemberRemoved).toHaveBeenCalledTimes(1);
     expect(messages(/was removed from the team/)).toHaveFocus();
+    expect(screen.queryByText(/not released yet/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "releases them", second: () => Promise.resolve({ alreadyRemoved: true as const, projectMembershipsRemoved: 0, claimsReleased: 2, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] }), after: /The remaining task claims of Ada Lovelace were released./, kept: false },
+    { name: "finds nothing left (404)", second: () => Promise.reject(apiError(404, "Resource not found")), after: /No task claims of Ada Lovelace are left./, kept: false },
+    { name: "finds one still held", second: () => Promise.resolve({ alreadyRemoved: true as const, projectMembershipsRemoved: 0, claimsReleased: 1, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [PENDING] }), after: /The tasks are still held/, kept: true },
+  ])("a removal that left claims pending says how many and offers to release them; the second call $name", async ({ second, after, kept }) => {
+    mockRemove
+      .mockResolvedValueOnce({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [PENDING, { ...PENDING, taskId: "t-2" }] })
+      .mockImplementationOnce(second);
+    const { user, dialog } = await openDialog("Ada Lovelace");
+    mockMembers.mockResolvedValue(MEMBERS.filter((m) => m.userId !== "u-ada"));
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
+
+    // Removed, and told so; the claims a merge still holds are a warning of their own.
+    expect(await screen.findByText(/Ada Lovelace was removed from the team/)).toBeInTheDocument();
+    const warning = (await screen.findByText("2 task claims not released yet")).closest(".alert-banner") as HTMLElement;
+    expect(warning).toHaveTextContent("Ada Lovelace has no access to the team any more.");
+    expect(warning).toHaveTextContent(/pull request merge or another running change/);
+    await user.click(within(warning).getByRole("button", { name: "Release the claims now" }));
+
+    await waitFor(() => expect(mockRemove).toHaveBeenCalledTimes(2));
+    expect(mockRemove).toHaveBeenLastCalledWith("team-1", "u-ada");
+    expect(await screen.findByText(after)).toBeInTheDocument();
+    if (kept) expect(screen.getByText("1 task claim not released yet")).toBeInTheDocument();
+    else expect(screen.queryByText(/not released yet/)).not.toBeInTheDocument();
   });
 
   it("sends one removal while it runs, blocks both dialog buttons and keeps the dialog open", async () => {
-    let finish!: (v: { projectMembershipsRemoved: number; claimsReleased: number; agentTokensRevoked: number; agentClaimsReleased: number }) => void;
+    let finish!: (v: { projectMembershipsRemoved: number; claimsReleased: number; agentTokensRevoked: number; agentClaimsReleased: number; claimsPending: never[] }) => void;
     mockRemove.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const { user, dialog } = await openDialog("Ada Lovelace");
     const confirm = within(dialog).getByRole("button", { name: /Please wait|Remove from team/ });
@@ -387,7 +417,7 @@ describe("removing a member", () => {
     expect(mockRemove).toHaveBeenCalledTimes(1);
     expect(within(dialog).getByRole("button", { name: "Keep member" })).toBeDisabled();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    finish({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0 });
+    finish({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
@@ -400,7 +430,7 @@ describe("removing a member", () => {
 
   it.each([
     { name: "the last admin", error: apiError(409, "This person is the last admin of the team. Make someone else an admin first."), shown: /last admin of the team/ },
-    { name: "a merge in progress", error: apiError(409, "A pull request merge is in progress for this task."), shown: /merge is in progress/ },
+    { name: "the members being changed by someone else", error: apiError(409, "The team's members are being changed by someone else right now. Nothing was changed. Try again."), shown: /being changed by someone else/ },
   ])("shows the server's words for a 409 ($name) inside the dialog, which stays open, and keeps the member", async ({ error, shown }) => {
     mockRemove.mockRejectedValue(error);
     const { user, dialog } = await openDialog("Ada Lovelace");
@@ -419,19 +449,19 @@ describe("removing a member", () => {
   });
 
   it("removes on a second try after a refusal: a second request, no old refusal while it runs", async () => {
-    let finish!: (v: { projectMembershipsRemoved: number; claimsReleased: number; agentTokensRevoked: number; agentClaimsReleased: number }) => void;
+    let finish!: (v: { projectMembershipsRemoved: number; claimsReleased: number; agentTokensRevoked: number; agentClaimsReleased: number; claimsPending: never[] }) => void;
     mockRemove
-      .mockRejectedValueOnce(apiError(409, "A pull request merge is in progress for this task."))
+      .mockRejectedValueOnce(apiError(409, "The team's members are being changed by someone else right now. Nothing was changed. Try again."))
       .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const { user, dialog } = await openDialog("Ada Lovelace");
 
     await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
-    expect(await within(dialog).findByText(/merge is in progress/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/being changed by someone else/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Remove from team" }));
 
     expect(mockRemove).toHaveBeenCalledTimes(2);
-    expect(within(dialog).queryByText(/merge is in progress/)).not.toBeInTheDocument();
-    finish({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0 });
+    expect(within(dialog).queryByText(/being changed by someone else/)).not.toBeInTheDocument();
+    finish({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] });
     expect(await screen.findByText(/Ada Lovelace was removed from the team/)).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

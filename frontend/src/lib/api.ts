@@ -509,15 +509,31 @@ export async function withdrawTeamInvite(teamId: string, inviteId: string): Prom
   );
 }
 
+/** A claim the removal could not release yet, and why. */
+export interface TeamMemberPendingClaim {
+  taskId: string;
+  title: string;
+  reason: "merge_in_progress" | "grounding_finalization_pending" | "retry";
+  retryAfterSeconds: number;
+}
+
 /** What removing a member changed, as the server counted it. */
 export interface TeamMemberRemoval {
+  /** Set when the person was no longer a member and only claims left from an earlier removal were handled. */
+  alreadyRemoved?: true;
   projectMembershipsRemoved: number;
   claimsReleased: number;
   agentTokensRevoked: number;
   agentClaimsReleased: number;
+  /** Claims that are still there; the same call again releases them once nothing holds their tasks. */
+  claimsPending: TeamMemberPendingClaim[];
 }
 
-/** Remove a member from the team (team admins; 409 for the last admin). */
+/**
+ * Remove a member from the team (team admins; 409 for the last admin). Called
+ * again for someone who is no longer a member it releases the claims an
+ * earlier removal left pending, and answers 404 when there are none.
+ */
 export async function removeTeamMember(teamId: string, userId: string): Promise<TeamMemberRemoval> {
   return request<TeamMemberRemoval>(
     `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,

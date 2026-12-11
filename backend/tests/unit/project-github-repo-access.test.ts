@@ -38,9 +38,11 @@ vi.mock("../../src/lib/prisma.js", () => {
     project: { findUnique: mocks.projectFindUnique, create: mocks.projectCreate, update: mocks.projectUpdate },
     user: { findUnique: mocks.userFindUnique },
     teamMember: { findUnique: mocks.teamMemberFindUnique },
-    // A new project is written in a transaction (lock, membership, insert):
-    // it runs on the same stubs, and the lock statement does nothing here.
+    // A new project is written in a transaction (lock wait limit, own team
+    // row, insert): it runs on the same stubs, the limit does nothing here
+    // and the creator has a team row.
     $executeRaw: async () => 0,
+    $queryRaw: async () => [{ id: "member-row" }],
     $transaction: async (run: (tx: unknown) => unknown) => run(prisma),
   };
   return { prisma };

@@ -7761,7 +7761,18 @@ taskRouter.post(
       taskId: task.id, projectId: task.projectId, actor, reason: "admin_reassign",
       revalidate: async (db, lockedTask) => {
         if (!(await hasProjectRole(actor, lockedTask.projectId, "ADMIN", db))) throw new GroundingAccessError("forbidden", 403);
-        // The target may have been removed or its token revoked since the check above.
+        // The target may have been removed or its token revoked since the check
+        // above. Its access rows are locked in share mode before they are read:
+        // a removal of the target (services/team-member-removal.ts) takes them
+        // for update, so it has either not started, and will find the claim
+        // written here, or it has committed, and this transaction then fails
+        // on the changed row, runs again and finds the target not eligible.
+        if (target.type === "human") {
+          await db.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${lockedTask.project.teamId} AND "userId" = ${target.id} FOR SHARE`;
+          await db.$queryRaw`SELECT id FROM project_members WHERE "projectId" = ${lockedTask.projectId} AND "userId" = ${target.id} FOR SHARE`;
+        } else {
+          await db.$queryRaw`SELECT id FROM agent_tokens WHERE id = ${target.id} FOR SHARE`;
+        }
         const eligibleNow = await listEligibleActors(lockedTask.projectId, db);
         if (!eligibleNow || !isEligibleTarget(eligibleNow, target)) throw new GroundingAccessError("bad_state", 409);
         if (reassignBreaksDistinctReviewer(isWork, lockedTask, target)) {

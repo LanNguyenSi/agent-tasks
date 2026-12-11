@@ -171,7 +171,7 @@ describe("team name card: who can edit", () => {
       agentTokenCount: 1,
     });
     vi.mocked(getTeamMembers).mockResolvedValue([entry("u-1", "lan", "ADMIN"), entry("u-2", "ada", "HUMAN_MEMBER")]);
-    vi.mocked(removeTeamMember).mockResolvedValue({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 1, agentClaimsReleased: 0 });
+    vi.mocked(removeTeamMember).mockResolvedValue({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 1, agentClaimsReleased: 0, claimsPending: [] });
     await renderPage("ADMIN");
     await screen.findByRole("list", { name: "Team members" });
     expect(getAgentTokens).toHaveBeenCalledTimes(1);

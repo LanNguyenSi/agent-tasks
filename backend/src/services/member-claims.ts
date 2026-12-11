@@ -79,3 +79,120 @@ export async function releaseHeldClaims(
   await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...review }), data: clearReview });
   return db.task.count({ where: withNoLiveMergeReservation({ id }) });
 }
+
+/** A person who has been removed from a team, or is being removed. */
+export type FormerMember = { teamId: string; userId: string };
+
+/** A task with a claim that its holder can no longer give back. */
+export interface OrphanedClaim {
+  id: string;
+  projectId: string;
+  title: string;
+  mergeReservedAt: Date | null;
+  groundingReserved: boolean;
+}
+
+/**
+ * Whose claims count as orphaned after a removal from a team, as conditions on
+ * a task. Each is decided by the database in the statement that uses it, from
+ * the rows as they are then, not from a list read earlier:
+ *
+ *   - the person, on a task of one of the team's projects, while they have
+ *     neither a row in the team nor a grant in that project (someone who was
+ *     let in again keeps their claims);
+ *   - a revoked token the person created for the team, on a task of any
+ *     project (a revoked token can never release a claim itself).
+ */
+function orphanedHolders(scope: FormerMember) {
+  const lostProject: Prisma.ProjectWhereInput = {
+    teamId: scope.teamId,
+    projectMembers: { none: { userId: scope.userId } },
+    team: { members: { none: { userId: scope.userId } } },
+  };
+  const revokedToken: Prisma.AgentTokenWhereInput = {
+    teamId: scope.teamId,
+    createdById: scope.userId,
+    revokedAt: { not: null },
+  };
+  return {
+    userWork: { claimedByUserId: scope.userId, project: lostProject },
+    userReview: { reviewClaimedByUserId: scope.userId, project: lostProject },
+    agentWork: { claimedByAgent: { is: revokedToken } },
+    agentReview: { reviewClaimedByAgent: { is: revokedToken } },
+  } satisfies Record<string, Prisma.TaskWhereInput>;
+}
+
+/** Projects with a task that names an orphaned holder, whether or not that claim still counts. */
+export async function orphanedClaimProjectIds(
+  db: Pick<Prisma.TransactionClient, "task">,
+  scope: FormerMember,
+): Promise<string[]> {
+  const holders = orphanedHolders(scope);
+  const tasks = await db.task.findMany({
+    where: { OR: Object.values(holders) },
+    select: { projectId: true },
+    distinct: ["projectId"],
+    orderBy: { projectId: "asc" },
+  });
+  return tasks.map((task) => task.projectId);
+}
+
+/**
+ * The tasks of `projectIds` with an orphaned claim that still counts, by the
+ * rule of `selectHeldClaimTaskIds` (work claim until a terminal state, review
+ * claim while in a review-like state). The holder condition and the claim are
+ * read in one statement.
+ */
+export async function selectOrphanedClaims(
+  db: Pick<Prisma.TransactionClient, "task" | "workflow">,
+  scope: FormerMember,
+  projectIds: readonly string[],
+): Promise<OrphanedClaim[]> {
+  if (projectIds.length === 0) return [];
+  const workflowRows = await loadWorkflowRows(db, { projectId: { in: [...projectIds] } });
+  const notTerminal = buildTaskStatusFilter(workflowRows, { kind: "terminal", match: "notIn" });
+  const inReview = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
+  const holders = orphanedHolders(scope);
+  const userClaim = [
+    { ...holders.userWork, AND: [notTerminal] },
+    { ...holders.userReview, AND: [inReview] },
+  ];
+  const agentClaim = [
+    { ...holders.agentWork, AND: [notTerminal] },
+    { ...holders.agentReview, AND: [inReview] },
+  ];
+  const projectId = { in: [...projectIds] };
+  const select = { id: true, projectId: true, title: true, mergeReservedAt: true, groundingCohort: { select: { reservationId: true } } } as const;
+  const tasks = await db.task.findMany({ where: { projectId, OR: [...userClaim, ...agentClaim] }, select, orderBy: { id: "asc" } });
+  return tasks.map((task) => ({
+    id: task.id,
+    projectId: task.projectId,
+    title: task.title,
+    mergeReservedAt: task.mergeReservedAt,
+    groundingReserved: Boolean(task.groundingCohort?.reservationId),
+  }));
+}
+
+/**
+ * Clears the orphaned claims on `taskIds`. Every write carries the holder
+ * condition itself, so a claim whose holder got access back in the meantime
+ * stays, and so does the claim of anyone else on the same task. A task a merge
+ * currently holds is not written (see `releaseHeldClaims`). Claims that no
+ * longer count (a work claim on a finished task) are left as they are, as a
+ * record of who did the work. Returns how many claims were cleared, the
+ * person's own and those of their tokens.
+ */
+export async function releaseOrphanedClaims(
+  db: Prisma.TransactionClient,
+  scope: FormerMember,
+  taskIds: readonly string[],
+): Promise<{ user: number; agent: number }> {
+  if (taskIds.length === 0) return { user: 0, agent: 0 };
+  const id = { in: [...taskIds] };
+  const holders = orphanedHolders(scope);
+  const userWork = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.userWork }), data: { claimedByUserId: null, claimedAt: null } });
+  const userReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.userReview }), data: { reviewClaimedByUserId: null, reviewClaimedAt: null } });
+  const agentWork = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.agentWork }), data: { claimedByAgentId: null, claimedAt: null } });
+  const agentReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.agentReview }), data: { reviewClaimedByAgentId: null, reviewClaimedAt: null } });
+  return { user: userWork.count + userReview.count, agent: agentWork.count + agentReview.count };
+}

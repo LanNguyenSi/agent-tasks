@@ -14,12 +14,7 @@ import { groundingTransaction, lockGroundingProjects, lockGroundingTaskUnderProj
  * task reassignment must join the same parent-before-task protocol.
  */
 export async function mutateGroundingContext<T>(client: PrismaClient, input: {
-  /**
-   * The parents to lock. A function runs first in the transaction and returns
-   * the parents it found there (none is allowed), for a caller whose set of
-   * parents is only known under a lock of its own.
-   */
-  projectIds: readonly string[] | ((db: Prisma.TransactionClient) => Promise<readonly string[]>);
+  projectIds: readonly string[];
   audit: { actor: Actor; reason: string };
   selectAndAuthorize: (db: Prisma.TransactionClient) => Promise<readonly string[]>;
   mutate: (db: Prisma.TransactionClient, tasks: readonly GroundingTask[]) => Promise<T>;
@@ -27,10 +22,17 @@ export async function mutateGroundingContext<T>(client: PrismaClient, input: {
   didMutate?: (result: T) => boolean;
   /** Serializable unless a caller that locks what it decides from names another level. */
   isolationLevel?: Prisma.TransactionIsolationLevel;
+  /**
+   * Longest wait for each lock of this transaction, for a caller that would
+   * rather fail and come back than wait. A wait beyond it ends the transaction
+   * with the database's lock_not_available error.
+   */
+  lockTimeoutMs?: number;
 }): Promise<T> {
   return groundingTransaction(client, async db => {
-    if ((typeof input.projectIds !== "function" && !input.projectIds.length) || !z.string().trim().min(1).max(2000).safeParse(input.audit.reason).success) mismatch();
-    const projectIds = typeof input.projectIds === "function" ? await input.projectIds(db) : input.projectIds;
+    if (!input.projectIds.length || !z.string().trim().min(1).max(2000).safeParse(input.audit.reason).success) mismatch();
+    const projectIds = input.projectIds;
+    if (input.lockTimeoutMs !== undefined) await db.$executeRaw`SELECT set_config('lock_timeout', ${String(Math.max(1, Math.floor(input.lockTimeoutMs)))}, true)`;
     await lockGroundingProjects(db, projectIds);
     const ids = [...new Set(await input.selectAndAuthorize(db))].sort();
     const tasks: GroundingTask[] = [];

@@ -111,11 +111,11 @@ describe("team admin api helpers (members, invitations, removal)", () => {
     {
       name: "removeTeamMember DELETEs the member and returns the counts",
       run: () => removeTeamMember("t1", "u/1"),
-      reply: { success: true, agentTokensRevoked: 2 },
+      reply: { success: true, agentTokensRevoked: 2, claimsPending: [{ taskId: "t1", title: "T", reason: "merge_in_progress", retryAfterSeconds: 120 }] },
       url: /\/api\/teams\/t1\/members\/u%2F1$/,
       method: "DELETE",
       body: undefined,
-      result: { success: true, agentTokensRevoked: 2 },
+      result: { success: true, agentTokensRevoked: 2, claimsPending: [{ taskId: "t1", title: "T", reason: "merge_in_progress", retryAfterSeconds: 120 }] },
     },
   ])("$name", async ({ run, reply, url, method, body, result }) => {
     const seen = stubFetch(200, reply);

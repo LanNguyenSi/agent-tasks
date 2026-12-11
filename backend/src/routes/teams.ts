@@ -5,7 +5,7 @@ import { teamNameSchema } from "../lib/team-name.js";
 import { prisma } from "../lib/prisma.js";
 import type { Actor } from "../types/auth.js";
 import type { AppVariables } from "../types/hono.js";
-import { conflict, forbidden, mergeInProgressBody, notFound } from "../middleware/error.js";
+import { conflict, forbidden, notFound } from "../middleware/error.js";
 import { logAuditEvent } from "../services/audit.js";
 import { inviteOrChangeRole } from "../services/team-invites.js";
 import { removeTeamMember } from "../services/team-member-removal.js";
@@ -15,7 +15,7 @@ import { ensureDefaultBoardForProject } from "../services/board-default.js";
 import { githubRepoEqualsInsensitive } from "../lib/github-repo-match.js";
 import { isGithubFenceConflict } from "../services/grounding-github-fence.js";
 import { deleteProjectWithSafeguards, removeStoredAttachments } from "../services/project-deletion.js";
-import { createProjectAsMember } from "../services/team-project-set.js";
+import { createProjectAsMember } from "../services/member-project-create.js";
 
 /** Why a stale project survived the prune; the codes `DELETE /projects/:id` answers with. */
 type PruneRetainedReason = "grounding_history_retained" | "grounding_finalization_pending";
@@ -298,10 +298,12 @@ teamRouter.delete("/teams/:id/members/:userId", async (c) => {
   if (result.ok) {
     return c.json({
       success: true,
+      ...(result.alreadyRemoved ? { alreadyRemoved: true } : {}),
       projectMembershipsRemoved: result.projectMembershipsRemoved,
       claimsReleased: result.claimsReleased,
       agentTokensRevoked: result.agentTokensRevoked,
       agentClaimsReleased: result.agentClaimsReleased,
+      claimsPending: result.claimsPending,
     });
   }
   switch (result.reason) {
@@ -319,29 +321,8 @@ teamRouter.delete("/teams/:id/members/:userId", async (c) => {
         },
         409,
       );
-    case "merge_in_progress": {
-      const body = mergeInProgressBody();
-      const task = result.taskTitle ? ` (task "${result.taskTitle}")` : "";
-      return c.json(
-        {
-          ...body,
-          message: selfRemoval
-            ? `You cannot leave the team right now: a pull request merge is in progress for a task you hold${task}. Retry once the merge has finished.`
-            : `This person cannot be removed right now: a pull request merge is in progress for a task they hold${task}. Retry once the merge has finished.`,
-        },
-        409,
-      );
-    }
-    case "grounding_finalization_pending":
-      return c.json(
-        {
-          error: "grounding_finalization_pending",
-          message: "A task of this person has a grounding result that is still being finalized. Retry in a moment.",
-        },
-        409,
-      );
     case "conflict":
-      return conflict(c, "The team changed while the member was being removed. Try again.");
+      return conflict(c, "The team's members are being changed by someone else right now. Nothing was changed. Try again.");
   }
 });
 
@@ -430,10 +411,10 @@ teamRouter.post("/teams/:id/sync", async (c) => {
       }
 
       const slug = await ensureUniqueProjectSlug(teamId, repo.name);
-      // Each new project is written under the team's project set lock with
-      // the membership read again (services/team-project-set.ts); the GitHub
-      // list above was fetched before, outside any lock.
-      const project = await createProjectAsMember(actor.userId, {
+      // Each new project is written with the caller's team row locked and
+      // read again (services/member-project-create.ts); the GitHub list above
+      // was fetched before, outside any lock.
+      const made = await createProjectAsMember(actor.userId, {
         teamId,
         name: repo.name,
         slug,
@@ -441,10 +422,16 @@ teamRouter.post("/teams/:id/sync", async (c) => {
         githubRepo: repo.full_name,
         githubSyncAt: now,
       });
-      // Removed from the team while the sync ran: nothing more is written.
-      if (!project) return forbidden(c, "Not a member of this team");
+      if (!made.ok) {
+        // Removed from the team while the sync ran: no further project is created.
+        if (made.reason === "not_member") return forbidden(c, "Not a member of this team");
+        // The team's members are being changed: skip this repo like a fenced
+        // one, the next sync retries it.
+        fenced += 1;
+        continue;
+      }
 
-      await ensureDefaultBoardForProject(project.id);
+      await ensureDefaultBoardForProject(made.project.id);
       created += 1;
     } catch (err) {
       // An active repository fence refuses the write. Skip this repo and keep

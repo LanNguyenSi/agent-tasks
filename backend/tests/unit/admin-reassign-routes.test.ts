@@ -95,6 +95,8 @@ vi.mock("../../src/services/grounding-route-context.js", () => ({
     const db = {
       task: { updateMany: prismaMocks.taskUpdateMany, findFirst: prismaMocks.taskFindFirst },
       workflow: { findMany: vi.fn().mockResolvedValue([]) },
+      // The share locks the revalidate takes on the target's access rows.
+      $queryRaw: async () => [],
     };
     await input.revalidate(db, task);
     return input.mutate(db, task);
