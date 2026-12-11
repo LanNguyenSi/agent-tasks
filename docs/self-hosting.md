@@ -198,6 +198,18 @@ instance that wrote the dump. If the key may have leaked, change both
 unreadable and users reconnect GitHub (revoke the old tokens on GitHub too if
 the database content may have leaked as well).
 
+## Outbound traffic: build time, not start time
+
+The `migrate` image downloads the Prisma engines (schema engine and query
+engine) while it is built, so building it needs outbound HTTPS to the Prisma
+CDN (`binaries.prisma.sh`). Starting it does not: `prisma db push` finds the
+engines in the image, so a CDN outage or a host without outbound traffic no
+longer fails `migrate` at deploy time, and a rollback to an already built
+image works offline, provided that image was built with the engines baked in
+(an image built before that change still downloads them at start). A
+host that builds on the deploy machine still needs that egress for the build
+step.
+
 ## Moving an existing install to the non-root images
 
 The `backend`, `frontend` and `migrate` images run as the unprivileged `node`
