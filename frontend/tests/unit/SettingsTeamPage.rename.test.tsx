@@ -30,6 +30,8 @@ vi.mock("next/navigation", async () => {
 
 vi.mock("../../src/lib/api", () => ({
   getCurrentUser: vi.fn(),
+  getTeamMembers: vi.fn(async () => []),
+  getTeamInvites: vi.fn(async () => []),
   getTeams: vi.fn(),
   getAgentTokens: vi.fn(),
   createAgentToken: vi.fn(),
@@ -47,6 +49,7 @@ import {
   getCurrentUser,
   getTeams,
   getAgentTokens,
+  getTeamMembers,
   renameTeam,
   getAvailableScopes,
 } from "../../src/lib/api";
@@ -136,6 +139,23 @@ describe("team name card: who can edit", () => {
   it("lists the section in the side-nav", async () => {
     await renderPage("ADMIN");
     expect(screen.getByRole("link", { name: "Team name" })).toHaveAttribute("href", "#team-name");
+  });
+
+  it("shows the Members section for the current team and links it in the side-nav", async () => {
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-1",
+        userId: "u-1",
+        role: "ADMIN",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    await renderPage("ADMIN");
+
+    expect(screen.getByRole("link", { name: "Members" })).toHaveAttribute("href", "#members");
+    expect(await screen.findByRole("list", { name: "Team members" })).toHaveTextContent("lan (you)");
+    expect(getTeamMembers).toHaveBeenCalledWith("team-1");
   });
 });
 

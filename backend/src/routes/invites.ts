@@ -34,8 +34,7 @@ import { getUserRoleInTeam } from "../repositories/team-repository.js";
 import { logAuditEvent } from "../services/audit.js";
 import { mutateGroundingContext } from "../services/grounding-context-mutation.js";
 import { GroundingAccessError } from "../services/grounding-context.js";
-import { withNoLiveMergeReservation } from "../services/task-merge-reservation.js";
-import { buildTaskStatusFilter, loadWorkflowRows } from "../services/workflow-status-filter.js";
+import { releaseHeldClaims, selectHeldClaimTaskIds } from "../services/member-claims.js";
 import { lockGroundingAuthority } from "../services/grounding-direct-authority.js";
 
 export const projectInviteAdminRouter = new Hono<{ Variables: AppVariables }>();
@@ -248,23 +247,7 @@ projectInviteAdminRouter.delete("/projects/:id/members/:userId", async (c) => {
         if (!selfRemoval && !await hasProjectRole(actor, projectId, "ADMIN", db)) {
           throw new GroundingAccessError("forbidden", 403);
         }
-        // A work claim counts until the task reaches a terminal state of its
-        // own workflow, a review claim while it sits in a review-like state of
-        // it (`done` and `review` in the built-in workflow).
-        const workflowRows = await loadWorkflowRows(db, { projectId });
-        const notTerminal = buildTaskStatusFilter(workflowRows, { kind: "terminal", match: "notIn" });
-        const inReview = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
-        const tasks = await db.task.findMany({
-          where: {
-            projectId,
-            OR: [
-              { claimedByUserId: targetUserId, AND: [notTerminal] },
-              { reviewClaimedByUserId: targetUserId, AND: [inReview] },
-            ],
-          },
-          select: { id: true },
-        });
-        return tasks.map(task => task.id);
+        return selectHeldClaimTaskIds(db, [projectId], { userId: targetUserId });
       },
       mutate: async (db, tasks) => {
         const member = await db.projectMember.findUnique({
@@ -272,25 +255,13 @@ projectInviteAdminRouter.delete("/projects/:id/members/:userId", async (c) => {
           select: { id: true, role: true },
         });
         if (!member) throw new GroundingAccessError("not_found", 404);
-        const releasedClaims = tasks.length
-          ? await db.task.updateMany({
-              // A task a merge currently holds keeps its claims: the claims the
-              // merge gates decided from must not move before the merge is
-              // recorded, so such a task matches no row here.
-              where: withNoLiveMergeReservation({ id: { in: tasks.map(task => task.id) } }),
-              data: {
-                claimedByUserId: null,
-                claimedAt: null,
-                reviewClaimedByUserId: null,
-                reviewClaimedAt: null,
-              },
-            })
-          : { count: 0 };
+        // A task a merge currently holds keeps its claims (see releaseHeldClaims).
+        const releasedClaims = await releaseHeldClaims(db, tasks.map(task => task.id), { userId: targetUserId });
         // Some claim could not be released because a merge holds its task:
         // refuse the whole removal (the member stays, nothing is released).
-        if (releasedClaims.count !== tasks.length) throw new GroundingAccessError("merge_in_progress", 409);
+        if (releasedClaims !== tasks.length) throw new GroundingAccessError("merge_in_progress", 409);
         await db.projectMember.delete({ where: { id: member.id } });
-        return { member, releasedClaims: releasedClaims.count };
+        return { member, releasedClaims };
       },
     });
 

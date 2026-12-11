@@ -1,0 +1,210 @@
+/**
+ * Removing a person from a team (`DELETE /api/teams/:id/members/:userId`).
+ *
+ * Removing ends all access the membership gave, in one transaction: the
+ * `TeamMember` row, the person's per-project grants in this team's projects,
+ * their work and review claims on tasks of those projects (the rule of
+ * `DELETE /projects/:id/members/:userId`, services/member-claims.ts), the
+ * agent tokens they created for this team (revoked, and the claims those
+ * tokens hold released: a revoked token can never release them itself), and
+ * an open invite addressed to them. Grants in other teams stay.
+ *
+ * The team never loses its last admin. Every writer that can take an admin
+ * away (this one and the role change in services/team-invites.ts) first
+ * locks, in one statement ordered by id, the admin rows of the team plus the
+ * rows of the two people involved. A second writer waits there; under the
+ * serializable isolation of the grounding transaction it then fails with a
+ * serialization error and runs again on fresh rows, under read committed it
+ * simply reads them fresh. Either way it counts the admins that are really
+ * left.
+ */
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../lib/prisma.js";
+import type { Actor } from "../types/auth.js";
+import { logAuditEvent } from "./audit.js";
+import { GroundingAccessError } from "./grounding-context.js";
+import { mutateGroundingContext } from "./grounding-context-mutation.js";
+import { groundingTransaction } from "./grounding-transaction.js";
+import { releaseHeldClaims, selectHeldClaimTaskIds } from "./member-claims.js";
+
+type Db = Prisma.TransactionClient;
+
+export type RemoveTeamMemberResult =
+  | {
+      ok: true;
+      role: string;
+      selfRemoval: boolean;
+      projectMembershipsRemoved: number;
+      claimsReleased: number;
+      agentTokensRevoked: number;
+      agentClaimsReleased: number;
+    }
+  | { ok: false; reason: "not_found" | "forbidden" | "last_admin" | "merge_in_progress" | "conflict" };
+
+/** What one removal touches, read to know which projects to lock. */
+interface Scope {
+  teamProjectIds: string[];
+  tokenIds: string[];
+  /** Projects (of any team) where one of those tokens holds a claim. */
+  tokenClaimProjectIds: string[];
+}
+
+async function readScope(db: Pick<Db, "project" | "agentToken" | "task">, teamId: string, userId: string): Promise<Scope> {
+  const [projects, tokens] = await Promise.all([
+    db.project.findMany({ where: { teamId }, select: { id: true } }),
+    db.agentToken.findMany({ where: { teamId, createdById: userId, revokedAt: null }, select: { id: true } }),
+  ]);
+  const tokenIds = tokens.map((t) => t.id).sort();
+  const claimed =
+    tokenIds.length === 0
+      ? []
+      : await db.task.findMany({
+          where: { OR: [{ claimedByAgentId: { in: tokenIds } }, { reviewClaimedByAgentId: { in: tokenIds } }] },
+          select: { projectId: true },
+          distinct: ["projectId"],
+        });
+  return {
+    teamProjectIds: projects.map((p) => p.id).sort(),
+    tokenIds,
+    tokenClaimProjectIds: claimed.map((t) => t.projectId).sort(),
+  };
+}
+
+const refuse = (code: ConstructorParameters<typeof GroundingAccessError>[0], status: 403 | 404 | 409, detail?: string) =>
+  new GroundingAccessError(code, status, detail);
+
+export async function removeTeamMember(opts: {
+  teamId: string;
+  actor: Extract<Actor, { type: "human" }>;
+  targetUserId: string;
+}): Promise<RemoveTeamMemberResult> {
+  const { teamId, actor, targetUserId } = opts;
+  // A project deleted between this read and the locks makes the lock step
+  // answer "not found": the whole removal runs again on a fresh read.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const scope = await readScope(prisma, teamId, targetUserId);
+    try {
+      return await removeWithScope({ teamId, actor, targetUserId, scope });
+    } catch (err) {
+      if (err instanceof GroundingAccessError) {
+        if (err.code === "forbidden") return { ok: false, reason: "forbidden" };
+        if (err.code === "merge_in_progress") return { ok: false, reason: "merge_in_progress" };
+        if (err.code === "precondition_failed" && err.detail === "last_admin") return { ok: false, reason: "last_admin" };
+        if (err.code === "not_found" && err.detail === "member") return { ok: false, reason: "not_found" };
+        // A project of the scope vanished: read the scope again.
+        if (err.code === "not_found") continue;
+      }
+      throw err;
+    }
+  }
+  return { ok: false, reason: "conflict" };
+}
+
+async function removeWithScope(input: {
+  teamId: string;
+  actor: Extract<Actor, { type: "human" }>;
+  targetUserId: string;
+  scope: Scope;
+}): Promise<RemoveTeamMemberResult> {
+  const { teamId, actor, targetUserId, scope } = input;
+  const locked = [...new Set([...scope.teamProjectIds, ...scope.tokenClaimProjectIds])].sort();
+  const selfRemoval = actor.userId === targetUserId;
+
+  // Filled by the selection step, read by the write step of the same transaction.
+  let userClaimIds: string[] = [];
+  let agentClaimIds: string[] = [];
+  let tokenIds: string[] = [];
+
+  const select = async (db: Db): Promise<string[]> => {
+    const rows = await db.$queryRaw<{ id: string; userId: string; role: string }[]>`
+      SELECT id, "userId", role::text AS role FROM team_members
+      WHERE "teamId" = ${teamId} AND (role = 'ADMIN' OR "userId" IN (${actor.userId}, ${targetUserId}))
+      ORDER BY id FOR UPDATE`;
+    const actorRow = rows.find((r) => r.userId === actor.userId);
+    if (!actorRow || (!selfRemoval && actorRow.role !== "ADMIN")) throw refuse("forbidden", 403);
+    const target = rows.find((r) => r.userId === targetUserId);
+    if (!target) throw refuse("not_found", 404, "member");
+    if (target.role === "ADMIN" && rows.filter((r) => r.role === "ADMIN").length === 1) {
+      throw refuse("precondition_failed", 409, "last_admin");
+    }
+
+    // The tokens are read again under the locks: exactly these are revoked, and
+    // only claims in the projects locked above are selected.
+    const tokens = await db.agentToken.findMany({
+      where: { teamId, createdById: targetUserId, revokedAt: null },
+      select: { id: true },
+    });
+    tokenIds = tokens.map((t) => t.id).sort();
+    userClaimIds = await selectHeldClaimTaskIds(db, scope.teamProjectIds, { userId: targetUserId });
+    agentClaimIds = await selectHeldClaimTaskIds(db, locked, { agentIds: tokenIds });
+    return [...userClaimIds, ...agentClaimIds];
+  };
+
+  const write = async (db: Db) => {
+    const userReleased = await releaseHeldClaims(db, userClaimIds, { userId: targetUserId });
+    const agentReleased = await releaseHeldClaims(db, agentClaimIds, { agentIds: tokenIds });
+    // A task a merge holds keeps its claims; then nothing of this removal stands.
+    if (userReleased !== userClaimIds.length || agentReleased !== agentClaimIds.length) throw refuse("merge_in_progress", 409);
+
+    const grants = await db.projectMember.findMany({
+      where: { userId: targetUserId, project: { teamId } },
+      select: { projectId: true },
+    });
+    await db.projectMember.deleteMany({ where: { userId: targetUserId, project: { teamId } } });
+    const revoked = tokenIds.length
+      ? await db.agentToken.updateMany({ where: { id: { in: tokenIds }, revokedAt: null }, data: { revokedAt: new Date() } })
+      : { count: 0 };
+    await db.teamInvite.deleteMany({ where: { teamId, userId: targetUserId } });
+    const row = await db.teamMember.findUnique({ where: { teamId_userId: { teamId, userId: targetUserId } }, select: { role: true } });
+    const gone = await db.teamMember.deleteMany({ where: { teamId, userId: targetUserId } });
+    if (!row || gone.count !== 1) throw refuse("not_found", 404, "member");
+    return {
+      role: row.role,
+      userClaims: userClaimIds.length,
+      agentClaims: agentClaimIds.length,
+      projectIds: grants.map((g) => g.projectId),
+      tokensRevoked: revoked.count,
+      tokenIds,
+    };
+  };
+
+  const result =
+    locked.length > 0
+      ? await mutateGroundingContext(prisma, {
+          projectIds: locked,
+          audit: { actor, reason: "team_member_remove_grounding_context" },
+          selectAndAuthorize: select,
+          mutate: (db) => write(db),
+          didMutate: (r) => r.userClaims + r.agentClaims > 0,
+        })
+      : await groundingTransaction(prisma, async (db) => {
+          await select(db);
+          return write(db);
+        });
+
+  await logAuditEvent({
+    action: "team.member_removed",
+    actorId: actor.userId,
+    payload: {
+      teamId,
+      userId: targetUserId,
+      role: result.role,
+      selfRemoval,
+      projectMembershipsRemoved: result.projectIds.length,
+      projectIds: result.projectIds,
+      claimsReleased: result.userClaims,
+      agentTokensRevoked: result.tokensRevoked,
+      agentTokenIds: result.tokenIds,
+      agentClaimsReleased: result.agentClaims,
+    },
+  });
+  return {
+    ok: true,
+    role: result.role,
+    selfRemoval,
+    projectMembershipsRemoved: result.projectIds.length,
+    claimsReleased: result.userClaims,
+    agentTokensRevoked: result.tokensRevoked,
+    agentClaimsReleased: result.agentClaims,
+  };
+}

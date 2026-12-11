@@ -23,9 +23,10 @@ GET  /api/auth/github/callback
 # Teams (humans)
 GET  /api/teams
 POST /api/teams                   # Create (body { name, slug }; name rule below)
-GET  /api/teams/:id
+GET  /api/teams/:id              # { team } with members (user id, login, name, role); a team admin also gets agentTokenCount per member, the unrevoked agent tokens that member created for the team
 PATCH /api/teams/:id              # Rename (team admins; body { name }, same name rule; the slug never changes)
-POST /api/teams/:id/members       # Team admins; body { userId, role? } (default HUMAN_MEMBER). A user who is not a member gets an open invite (201 { invite }, 7 days, one per team and user, renewed on repeat), no membership; a member's role changes at once (201 { member }); an unknown user is 404
+POST /api/teams/:id/members       # Team admins; body { userId | login, role? }: exactly one of userId or login (else 400), role default HUMAN_MEMBER. A login is matched exactly (no partial match, no suggestions). A user who is not a member gets an open invite (201 { invite }, 7 days, one per team and user, renewed on repeat), no membership; a member's role changes at once (201 { member }), except that the last admin cannot be demoted (409 last_admin); an unknown user or login is 404
+DELETE /api/teams/:id/members/:userId   # Remove a member (team admins, humans only) or leave the team (any member, own id). 200 { success, projectMembershipsRemoved, claimsReleased, agentTokensRevoked, agentClaimsReleased }. 404: unknown team or the person is not a member; 403: not an admin and not your own id, or an agent token; 409 last_admin: the team's last admin cannot be removed or leave; 409 merge_in_progress: a PR merge holds one of the person's tasks, nothing is changed. In one transaction: the membership, the person's per-project grants in this team's projects, their work and review claims on tasks of those projects (as DELETE /api/projects/:id/members/:userId does), the agent tokens they created for this team (revoked, and the claims those tokens hold released) and an open invite for them in this team go. Access in other teams stays; tokens of other members stay
 GET  /api/teams/:id/invites       # Team admins: the team's open invites { invites }
 DELETE /api/teams/:id/invites/:inviteId   # Team admins: withdraw an invite ({ success }; 404 when it is gone)
 # The invited user (humans only, only their own invites; an unknown, foreign, expired, withdrawn or used invite is the same 404)

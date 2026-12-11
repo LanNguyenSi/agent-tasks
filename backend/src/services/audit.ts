@@ -90,12 +90,17 @@ export type AuditAction =
   // decline, `invitedRole` on accept (`role` is then the role the user holds),
   // and `refreshed` on create. `team.member_role_changed` is an
   // admin changing the role of someone who already is a member:
-  // { teamId, userId, from, to }.
+  // { teamId, userId, from, to }. `team.member_removed` is a member removed by
+  // a team admin or leaving on their own (`DELETE /api/teams/:id/members/:userId`):
+  // { teamId, userId, role, selfRemoval, projectMembershipsRemoved, projectIds,
+  // claimsReleased, agentTokensRevoked, agentTokenIds, agentClaimsReleased },
+  // ids and counts only, never an email.
   | "team.invite_created"
   | "team.invite_accepted"
   | "team.invite_declined"
   | "team.invite_revoked"
   | "team.member_role_changed"
+  | "team.member_removed"
   // Team lifecycle on the team itself: `team.created` from `POST /api/teams`
   // (payload `{ teamId, teamName }`) and `team.renamed` from
   // `PATCH /api/teams/:id` (payload `{ teamId, from, to }`). Both carry no

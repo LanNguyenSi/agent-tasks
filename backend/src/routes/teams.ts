@@ -5,9 +5,10 @@ import { teamNameSchema } from "../lib/team-name.js";
 import { prisma } from "../lib/prisma.js";
 import type { Actor } from "../types/auth.js";
 import type { AppVariables } from "../types/hono.js";
-import { forbidden, notFound } from "../middleware/error.js";
+import { conflict, forbidden, mergeInProgressBody, notFound } from "../middleware/error.js";
 import { logAuditEvent } from "../services/audit.js";
 import { inviteOrChangeRole } from "../services/team-invites.js";
+import { removeTeamMember } from "../services/team-member-removal.js";
 import { listUserRepos } from "../services/github-sync.js";
 import { readGithubToken } from "../services/github-token-crypto.js";
 import { ensureDefaultBoardForProject } from "../services/board-default.js";
@@ -149,10 +150,22 @@ teamRouter.get("/teams/:id", async (c) => {
   if (!team) return notFound(c);
 
   // Check membership
-  const isMember = team.members.some((m) => m.userId === actor.userId);
-  if (!isMember) return forbidden(c, "Not a member of this team");
+  const actorMember = team.members.find((m) => m.userId === actor.userId);
+  if (!actorMember) return forbidden(c, "Not a member of this team");
 
-  return c.json({ team });
+  // A team admin also learns how many agent tokens each member created for the
+  // team (the ones removing that member revokes, see services/team-member-removal.ts);
+  // other members do not see token data.
+  if (actorMember.role !== "ADMIN") return c.json({ team });
+  const counts = await prisma.agentToken.groupBy({
+    by: ["createdById"],
+    where: { teamId: team.id, revokedAt: null },
+    _count: { _all: true },
+  });
+  const byCreator = new Map(counts.map((row) => [row.createdById, row._count._all]));
+  return c.json({
+    team: { ...team, members: team.members.map((m) => ({ ...m, agentTokenCount: byCreator.get(m.userId) ?? 0 })) },
+  });
 });
 
 // ── Rename team ───────────────────────────────────────────────────────────────
@@ -201,42 +214,116 @@ teamRouter.patch("/teams/:id", zValidate("json", renameTeamSchema, { message: tr
 // Nobody is put into a team without their consent: for a user who is not a
 // member this creates (or renews) an open invite that the user accepts or
 // declines themselves (routes/team-invites.ts). A member's role change takes
-// effect at once, since they agreed to the team already.
+// effect at once, since they agreed to the team already. The person is named
+// by `userId` or by exact `login`, one of the two.
 
-teamRouter.post(
-  "/teams/:id/members",
-  zValidate("json", z.object({ userId: z.guid(), role: z.enum(["HUMAN_MEMBER", "REVIEWER", "ADMIN"]).default("HUMAN_MEMBER") })),
-  async (c) => {
-    const actor = c.get("actor");
+const addMemberSchema = z
+  .object({
+    userId: z.guid().optional(),
+    login: z.string().min(1).max(200).optional(),
+    role: z.enum(["HUMAN_MEMBER", "REVIEWER", "ADMIN"]).default("HUMAN_MEMBER"),
+  })
+  .refine((body) => (body.userId === undefined) !== (body.login === undefined), {
+    message: "Give either userId or login, not both and not neither",
+  });
 
-    if (actor.type !== "human") {
-      return forbidden(c);
-    }
+teamRouter.post("/teams/:id/members", zValidate("json", addMemberSchema, { message: true }), async (c) => {
+  const actor = c.get("actor");
 
-    const team = await prisma.team.findUnique({ where: { id: c.req.param("id") } });
-    if (!team) return notFound(c);
+  if (actor.type !== "human") {
+    return forbidden(c);
+  }
 
-    // Only ADMIN can add members
-    const actorMembership = await prisma.teamMember.findUnique({
-      where: { teamId_userId: { teamId: team.id, userId: actor.userId } },
+  const team = await prisma.team.findUnique({ where: { id: c.req.param("id") } });
+  if (!team) return notFound(c);
+
+  // Only ADMIN can add members
+  const actorMembership = await prisma.teamMember.findUnique({
+    where: { teamId_userId: { teamId: team.id, userId: actor.userId } },
+  });
+  if (!actorMembership || actorMembership.role !== "ADMIN") {
+    return forbidden(c, "Only team admins can add members");
+  }
+
+  const { userId, login, role } = c.req.valid("json");
+
+  const result = await inviteOrChangeRole({
+    teamId: team.id,
+    actorUserId: actor.userId,
+    who: userId !== undefined ? { userId } : { login: login! },
+    role,
+  });
+  if (result.kind === "user_not_found") return notFound(c);
+  if (result.kind === "not_admin") return forbidden(c, "Only team admins can add members");
+  if (result.kind === "last_admin") {
+    return c.json(
+      { error: "last_admin", message: "A team needs at least one admin. Make someone else an admin first." },
+      409,
+    );
+  }
+  if (result.kind === "member") return c.json({ member: result.member }, 201);
+  return c.json({ invite: result.invite }, 201);
+});
+
+// ── Remove a member, or leave the team ───────────────────────────────────────
+//
+// A team admin removes anyone; every member can remove themselves. Removing
+// ends all access the membership gave (project grants, claims, the agent
+// tokens the person created for this team), see services/team-member-removal.ts.
+
+teamRouter.delete("/teams/:id/members/:userId", async (c) => {
+  const actor = c.get("actor");
+  if (actor.type !== "human") {
+    return forbidden(c, "Agents cannot remove team members");
+  }
+
+  const teamId = c.req.param("id");
+  const targetUserId = c.req.param("userId");
+
+  const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true } });
+  if (!team) return notFound(c);
+
+  const actorMembership = await prisma.teamMember.findUnique({
+    where: { teamId_userId: { teamId, userId: actor.userId } },
+    select: { role: true },
+  });
+  if (!actorMembership) return forbidden(c, "Not a member of this team");
+  const selfRemoval = actor.userId === targetUserId;
+  if (!selfRemoval && actorMembership.role !== "ADMIN") {
+    return forbidden(c, "Only team admins can remove members");
+  }
+
+  const result = await removeTeamMember({ teamId, actor, targetUserId });
+  if (result.ok) {
+    return c.json({
+      success: true,
+      projectMembershipsRemoved: result.projectMembershipsRemoved,
+      claimsReleased: result.claimsReleased,
+      agentTokensRevoked: result.agentTokensRevoked,
+      agentClaimsReleased: result.agentClaimsReleased,
     });
-    if (!actorMembership || actorMembership.role !== "ADMIN") {
-      return forbidden(c, "Only team admins can add members");
-    }
-
-    const { userId, role } = c.req.valid("json");
-
-    const result = await inviteOrChangeRole({
-      teamId: team.id,
-      actorUserId: actor.userId,
-      userId,
-      role,
-    });
-    if (result.kind === "user_not_found") return notFound(c);
-    if (result.kind === "member") return c.json({ member: result.member }, 201);
-    return c.json({ invite: result.invite }, 201);
-  },
-);
+  }
+  switch (result.reason) {
+    case "not_found":
+      return notFound(c);
+    case "forbidden":
+      return forbidden(c, "Only team admins can remove members");
+    case "last_admin":
+      return c.json(
+        {
+          error: "last_admin",
+          message: selfRemoval
+            ? "You are the last admin of this team. Make someone else an admin before you leave."
+            : "This person is the last admin of the team. Make someone else an admin first.",
+        },
+        409,
+      );
+    case "merge_in_progress":
+      return c.json(mergeInProgressBody(), 409);
+    case "conflict":
+      return conflict(c, "The team changed while the member was being removed. Try again.");
+  }
+});
 
 // ── Sync team projects from connected GitHub account ─────────────────────────
 

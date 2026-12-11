@@ -7843,6 +7843,84 @@ a.proj-chip:hover {
   gap: var(--space-2);
 }
 
+/* Team members and open invitations on /settings/team: name and login on the left, role and actions on the right, wrapping under the text on narrow screens. */
+.settings-member-list {
+  list-style: none;
+  margin: 0 0 var(--space-4) 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.settings-member-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.settings-member-row + .settings-member-row {
+  border-top: 1px solid var(--border);
+}
+
+.settings-member-text {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+.settings-member-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+  margin: 0 0 var(--space-1) 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-member-self {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.settings-member-meta {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-member-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-subsection-heading {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+  margin: var(--space-4) 0 var(--space-2) 0;
+}
+
+.settings-member-invite-form {
+  max-width: 28rem;
+}
+
+/* Paragraphs of the remove-member dialog: the dialog's own message block sets none. */
+.settings-remove-note {
+  margin: 0 0 var(--space-2) 0;
+}
+
+.settings-remove-note:last-child {
+  margin-bottom: 0;
+}
+
+.settings-member-invite-form .form-field + .form-field {
+  margin-top: var(--space-3);
+}
+
 /* SSO page */
 .settings-breadcrumb {
   color: var(--muted);

@@ -584,6 +584,409 @@ describe("concurrent changes to one invite end in one consistent state", () => {
   });
 });
 
+// ── Removing a member, and the last admin ───────────────────────────────────
+
+async function project(teamId: string) {
+  const id = randomUUID();
+  return db.project.create({ data: { id, teamId, name: `Project ${id.slice(0, 6)}`, slug: id } });
+}
+
+const taskIn = (projectId: string, data: Record<string, unknown> = {}) =>
+  db.task.create({ data: { projectId, title: `Task ${U()}`, ...data } as never });
+
+/** An agent token that `creator` made for `teamId`; `agent` is its bearer secret. */
+async function tokenOf(creator: Person, teamId: string) {
+  const raw = `team-remove-agent-${randomUUID()}`;
+  const row = await db.agentToken.create({
+    data: { teamId, createdById: creator.id, name: "agent", tokenHash: createHash("sha256").update(raw).digest("hex"), scopes: [] },
+  });
+  return { agent: raw, id: row.id };
+}
+
+const remove = (who: Person | "anonymous" | { agent: string }, teamId: string, userId: string) =>
+  call(who, "DELETE", `/api/teams/${teamId}/members/${userId}`);
+
+const adminCount = (teamId: string) => db.teamMember.count({ where: { teamId, role: "ADMIN" } });
+
+/** Polls until some statement is waiting for a lock that backend `pid` holds. */
+async function waitUntilBlockedBy(pid: number) {
+  for (let i = 0; i < 200; i++) {
+    const rows = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))`;
+    if (Number(rows[0]!.n) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("no statement waited for the lock within 5 s");
+}
+
+describe("DELETE /teams/:id/members/:userId", () => {
+  it("ends the person's access to this team and nothing else: grants, claims, their tokens; other members, tokens and teams stay", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const colleague = await person("colleague");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }, { id: colleague.id, role: "HUMAN_MEMBER" }]);
+    const otherTeamId = await team(colleague, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p1 = await project(teamId);
+    const p2 = await project(teamId);
+    const elsewhere = await project(otherTeamId);
+    await db.projectMember.create({ data: { projectId: p1.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: admin.id } });
+    // A grant in a team the person does not belong to: their only access to that project.
+    const foreign = await project(await team(colleague));
+    await db.projectMember.create({ data: { projectId: foreign.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: colleague.id } });
+    const mine = await tokenOf(leaver, teamId);
+    const mineElsewhere = await tokenOf(leaver, otherTeamId);
+    const colleaguesToken = await tokenOf(colleague, teamId);
+    const now = new Date();
+    const work = await taskIn(p1.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: now });
+    const review = await taskIn(p2.id, { status: "review", reviewClaimedByUserId: leaver.id, reviewClaimedAt: now });
+    const finished = await taskIn(p2.id, { status: "done", claimedByUserId: leaver.id, claimedAt: now });
+    const byToken = await taskIn(p2.id, { status: "in_progress", claimedByAgentId: mine.id, claimedAt: now, reviewClaimedByAgentId: colleaguesToken.id, reviewClaimedAt: now });
+    const tokenReview = await taskIn(p1.id, { status: "review", claimedByAgentId: colleaguesToken.id, reviewClaimedByAgentId: mine.id, reviewClaimedAt: now, claimedAt: now });
+    const colleaguesTask = await taskIn(p1.id, { status: "in_progress", claimedByAgentId: colleaguesToken.id, claimedAt: now });
+    // In the other team's project: the revoked token's claim goes, the person's own claim there stays.
+    const foreignByToken = await taskIn(foreign.id, { status: "in_progress", claimedByAgentId: mine.id, claimedAt: now });
+    const foreignByPerson = await taskIn(foreign.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: now });
+    const strayInvite = await db.teamInvite.create({
+      data: { teamId, userId: leaver.id, role: "ADMIN", invitedById: admin.id, expiresAt: new Date(Date.now() + 86_400_000) },
+    });
+    expect((await call(leaver, "GET", `/api/projects/${p1.id}`)).status).toBe(200);
+    expect((await call(mine, "GET", `/api/projects/${p1.id}`)).status).toBe(200);
+
+    const res = await remove(admin, teamId, leaver.id);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      success: true,
+      projectMembershipsRemoved: 1,
+      claimsReleased: 2,
+      agentTokensRevoked: 1,
+      agentClaimsReleased: 3,
+    });
+    // The membership and what hung on it.
+    expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(0);
+    expect(await db.projectMember.count({ where: { projectId: p1.id, userId: leaver.id } })).toBe(0);
+    expect(await db.teamInvite.count({ where: { id: strayInvite.id } })).toBe(0);
+    const claims = async (id: string) => db.task.findUniqueOrThrow({ where: { id } });
+    expect(await claims(work.id)).toMatchObject({ claimedByUserId: null, claimedAt: null });
+    expect(await claims(review.id)).toMatchObject({ reviewClaimedByUserId: null, reviewClaimedAt: null });
+    expect((await claims(finished.id)).claimedByUserId).toBe(leaver.id); // terminal: not a live claim
+    // Claims of the revoked token are free; a different agent's claim on the same task is not touched.
+    expect(await claims(byToken.id)).toMatchObject({ claimedByAgentId: null, reviewClaimedByAgentId: colleaguesToken.id });
+    expect((await claims(foreignByToken.id)).claimedByAgentId).toBeNull();
+    expect((await claims(foreignByPerson.id)).claimedByUserId).toBe(leaver.id);
+    expect(await claims(tokenReview.id)).toMatchObject({ reviewClaimedByAgentId: null, claimedByAgentId: colleaguesToken.id });
+    expect((await claims(colleaguesTask.id)).claimedByAgentId).toBe(colleaguesToken.id);
+    expect((await db.agentToken.findUniqueOrThrow({ where: { id: mine.id } })).revokedAt).toBeInstanceOf(Date);
+    expect((await db.agentToken.findUniqueOrThrow({ where: { id: mineElsewhere.id } })).revokedAt).toBeNull();
+    expect((await db.agentToken.findUniqueOrThrow({ where: { id: colleaguesToken.id } })).revokedAt).toBeNull();
+    // HTTP: the person and their token are out of this team, every other access stays.
+    expect((await call(leaver, "GET", `/api/teams/${teamId}`)).status).toBe(403);
+    expect((await call(leaver, "GET", `/api/projects/${p1.id}`)).status).toBe(403);
+    expect((await call(mine, "GET", `/api/projects/${p1.id}`)).status).toBe(401);
+    expect((await call(colleaguesToken, "GET", `/api/projects/${p1.id}`)).status).toBe(200);
+    expect((await call(leaver, "GET", `/api/teams/${otherTeamId}`)).status).toBe(200);
+    expect((await call(leaver, "GET", `/api/projects/${elsewhere.id}`)).status).toBe(200);
+    expect((await call(mineElsewhere, "GET", `/api/projects/${elsewhere.id}`)).status).toBe(200);
+    expect(await db.projectMember.count({ where: { projectId: foreign.id, userId: leaver.id } })).toBe(1);
+    expect((await call(leaver, "GET", `/api/projects/${foreign.id}`)).status).toBe(200);
+    // One audit event: ids and counts, no e-mail.
+    const events = await audit("team.member_removed", teamId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ actorId: admin.id });
+    expect(events[0]!.payload).toEqual({
+      teamId,
+      userId: leaver.id,
+      role: "HUMAN_MEMBER",
+      selfRemoval: false,
+      projectMembershipsRemoved: 1,
+      projectIds: [p1.id],
+      claimsReleased: 2,
+      agentTokensRevoked: 1,
+      agentTokenIds: [mine.id],
+      agentClaimsReleased: 3,
+    });
+  });
+
+  it.each([
+    { name: "an unknown team", status: 404, as: "admin", team: "unknown", target: "leaver" },
+    { name: "an anonymous caller", status: 401, as: "anonymous", team: "mine", target: "leaver" },
+    { name: "a person who is not in the team", status: 403, as: "outsider", team: "mine", target: "leaver" },
+    { name: "a plain member removing someone else", status: 403, as: "member", team: "mine", target: "leaver" },
+    { name: "an agent token, even of the team", status: 403, as: "agent", team: "mine", target: "leaver" },
+    { name: "an admin removing a person who is not a member", status: 404, as: "admin", team: "mine", target: "outsider" },
+    { name: "an admin removing an unknown user id", status: 404, as: "admin", team: "mine", target: "nobody" },
+  ])("refuses $name with $status and changes nothing", async ({ status, as, team: which, target }) => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const leaver = await person("leaver");
+    const outsider = await person("outsider");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }, { id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const caller = { admin, member, outsider, anonymous: "anonymous" as const, agent: await tokenOf(admin, teamId) }[as]!;
+    const targetId = { leaver: leaver.id, outsider: outsider.id, nobody: randomUUID() }[target]!;
+
+    const res = await remove(caller, which === "mine" ? teamId : randomUUID(), targetId);
+
+    expect(res.status).toBe(status);
+    expect((await members(teamId)).map((m) => m.userId).sort()).toEqual([admin.id, member.id, leaver.id].sort());
+    expect(await audit("team.member_removed", teamId)).toHaveLength(0);
+  });
+
+  it("lets any member leave on their own, with selfRemoval in the audit event", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "REVIEWER" }]);
+
+    const res = await remove(member, teamId, member.id);
+
+    expect(res.status).toBe(200);
+    expect((await members(teamId)).map((m) => m.userId)).toEqual([admin.id]);
+    expect((await audit("team.member_removed", teamId))[0]!.payload).toMatchObject({ userId: member.id, role: "REVIEWER", selfRemoval: true });
+  });
+
+  it("an admin can remove another admin while a second admin stays", async () => {
+    const admin = await person("admin");
+    const second = await person("admin2");
+    const teamId = await team(admin, [{ id: second.id, role: "ADMIN" }]);
+
+    expect((await remove(admin, teamId, second.id)).status).toBe(200);
+    expect(await adminCount(teamId)).toBe(1);
+  });
+
+  it("never takes the last admin: leaving, being removed and being demoted all answer 409 last_admin", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+    const demote = await call(admin, "POST", `/api/teams/${teamId}/members`, { userId: admin.id, role: "HUMAN_MEMBER" });
+    const leave = await remove(admin, teamId, admin.id);
+    const sole = await person("sole");
+    const soleTeam = await team(sole);
+    const removeSole = await remove(sole, soleTeam, sole.id);
+
+    for (const res of [demote, leave, removeSole]) {
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toBe("last_admin");
+    }
+    expect(await adminCount(teamId)).toBe(1);
+    expect(await adminCount(soleTeam)).toBe(1);
+    expect(await audit("team.member_role_changed", teamId)).toHaveLength(0);
+  });
+
+  it.each([
+    { name: "a work claim of the person", claim: { claimedByUserId: "person" } },
+    { name: "a review claim of the person", claim: { status: "review", reviewClaimedByUserId: "person" } },
+    { name: "a claim of one of the person's agent tokens", claim: { claimedByAgentId: "token" } },
+  ])("answers 409 merge_in_progress and changes nothing while a merge holds a task with $name", async ({ claim }) => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    await db.projectMember.create({ data: { projectId: p.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: admin.id } });
+    const mine = await tokenOf(leaver, teamId);
+    const ordinary = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const resolved = Object.fromEntries(
+      Object.entries(claim).map(([key, value]) => [key, value === "person" ? leaver.id : value === "token" ? mine.id : value]),
+    );
+    const held = await taskIn(p.id, { status: "in_progress", claimedAt: new Date(), ...resolved, mergeReservedAt: new Date(), mergeReservedByUserId: admin.id });
+
+    const res = await remove(admin, teamId, leaver.id);
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("merge_in_progress");
+    expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
+    expect(await db.projectMember.count({ where: { projectId: p.id, userId: leaver.id } })).toBe(1);
+    expect((await db.agentToken.findUniqueOrThrow({ where: { id: mine.id } })).revokedAt).toBeNull();
+    expect((await db.task.findUniqueOrThrow({ where: { id: ordinary.id } })).claimedByUserId).toBe(leaver.id);
+    expect(await db.task.findUniqueOrThrow({ where: { id: held.id } })).toMatchObject(resolved);
+    expect(await audit("team.member_removed", teamId)).toHaveLength(0);
+  });
+
+  it("a project deleted while the removal waits for its lock does not fail the removal", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const doomed = await project(teamId);
+    const staying = await project(teamId);
+    const work = await taskIn(staying.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    let holderPid = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.$transaction(
+      async (tx) => {
+        holderPid = Number((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid);
+        await tx.$queryRaw`SELECT id FROM projects WHERE id = ${doomed.id} FOR UPDATE`;
+        locked();
+        await gate;
+        await tx.project.delete({ where: { id: doomed.id } });
+      },
+      { timeout: 30_000 },
+    );
+    await lockTaken;
+
+    const pending = remove(admin, teamId, leaver.id);
+    await waitUntilBlockedBy(holderPid);
+    release();
+    await holder;
+    const res = await pending;
+
+    expect(res.status).toBe(200);
+    expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(0);
+    expect((await db.task.findUniqueOrThrow({ where: { id: work.id } })).claimedByUserId).toBeNull();
+  });
+});
+
+describe("the last admin under concurrent changes", () => {
+  const ROUNDS = 12;
+
+  it("two admins leaving at the same moment: one leaves, the other is the last admin and stays", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const first = await person("admin");
+      const second = await person("admin2");
+      const teamId = await team(first, [{ id: second.id, role: "ADMIN" }]);
+
+      const results = await Promise.all([remove(first, teamId, first.id), remove(second, teamId, second.id)]);
+
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await adminCount(teamId)).toBe(1);
+    }
+  });
+
+  it("two admins removing or demoting each other at the same moment never leave the team without an admin", async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const first = await person("admin");
+      const second = await person("admin2");
+      const teamId = await team(first, [{ id: second.id, role: "ADMIN" }]);
+
+      const results = await Promise.all([
+        remove(first, teamId, second.id),
+        call(second, "POST", `/api/teams/${teamId}/members`, { userId: first.id, role: "HUMAN_MEMBER" }),
+      ]);
+
+      expect(results.every((r) => r.status < 500)).toBe(true);
+      expect(await adminCount(teamId)).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  /** Writes the demotion of `who` in a transaction that stays open until the returned `commit()`. */
+  async function demotionInFlight(teamId: string, who: Person) {
+    let pid = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let written!: () => void;
+    const demotionWritten = new Promise<void>((resolve) => { written = resolve; });
+    const holder = db.$transaction(
+      async (tx) => {
+        pid = Number((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid);
+        await tx.teamMember.update({ where: { teamId_userId: { teamId, userId: who.id } }, data: { role: "HUMAN_MEMBER" } });
+        written();
+        await gate;
+      },
+      { timeout: 30_000 },
+    );
+    await demotionWritten;
+    return {
+      /** Waits until a statement hangs on the open demotion, then commits it. */
+      async commitOnceBlocked() {
+        await waitUntilBlockedBy(pid);
+        release();
+        await holder;
+      },
+    };
+  }
+
+  it("a removal that waits for a demotion of the acting admin reads the demotion and is refused", async () => {
+    const first = await person("admin");
+    const second = await person("admin2");
+    const teamId = await team(first, [{ id: second.id, role: "ADMIN" }]);
+    const demotion = await demotionInFlight(teamId, second);
+
+    const pending = remove(second, teamId, first.id);
+    await demotion.commitOnceBlocked();
+    const res = await pending;
+
+    expect(res.status).toBe(403);
+    expect(await adminCount(teamId)).toBe(1);
+    expect(await db.teamMember.count({ where: { teamId, userId: first.id } })).toBe(1);
+  });
+
+  it("a role change that waits for a demotion of the acting admin reads the demotion and is refused", async () => {
+    const first = await person("admin");
+    const second = await person("admin2");
+    const teamId = await team(first, [{ id: second.id, role: "ADMIN" }]);
+    const demotion = await demotionInFlight(teamId, second);
+
+    const pending = call(second, "POST", `/api/teams/${teamId}/members`, { userId: first.id, role: "HUMAN_MEMBER" });
+    await demotion.commitOnceBlocked();
+    const res = await pending;
+
+    expect(res.status).toBe(403);
+    expect((await members(teamId)).find((m) => m.userId === first.id)!.role).toBe("ADMIN");
+  });
+});
+
+describe("POST /teams/:id/members names the person by exact login", () => {
+  it("invites by login like by user id, and answers 404 for any login that is not exactly a user's", async () => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+
+    const byLogin = await call(admin, "POST", `/api/teams/${teamId}/members`, { login: target.login, role: "REVIEWER" });
+    expect(byLogin.status).toBe(201);
+    expect(await byLogin.json()).toMatchObject({ invite: { teamId, userId: target.id, role: "REVIEWER", invitedById: admin.id } });
+
+    for (const login of [target.login.slice(0, -1), target.login.toUpperCase(), ` ${target.login}`, `${target.login}%`, "%"]) {
+      expect((await call(admin, "POST", `/api/teams/${teamId}/members`, { login })).status).toBe(404);
+    }
+    expect(await db.teamInvite.count({ where: { teamId } })).toBe(1);
+  });
+
+  it.each([
+    { name: "both userId and login", body: (p: Person) => ({ userId: p.id, login: p.login }) },
+    { name: "neither", body: () => ({ role: "ADMIN" }) },
+    { name: "an empty login", body: () => ({ login: "" }) },
+  ])("answers 400 for $name and writes nothing", async ({ body }) => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+
+    const res = await call(admin, "POST", `/api/teams/${teamId}/members`, body(target));
+
+    expect(res.status).toBe(400);
+    expect(await db.teamInvite.count({ where: { teamId } })).toBe(0);
+  });
+
+  it("changes the role of a member named by login at once", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+
+    const res = await call(admin, "POST", `/api/teams/${teamId}/members`, { login: member.login, role: "REVIEWER" });
+
+    expect(res.status).toBe(201);
+    expect((await members(teamId)).find((m) => m.userId === member.id)!.role).toBe("REVIEWER");
+  });
+});
+
+describe("GET /teams/:id", () => {
+  it("shows an admin how many agent tokens each member made for the team, and shows a plain member no token data", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+    await tokenOf(member, teamId);
+    await tokenOf(member, teamId);
+    const revoked = await tokenOf(member, teamId);
+    await db.agentToken.update({ where: { id: revoked.id }, data: { revokedAt: new Date() } });
+    type View = { team: { members: { userId: string; agentTokenCount?: number; user: { login: string } }[] } };
+
+    const asAdmin = (await (await call(admin, "GET", `/api/teams/${teamId}`)).json()) as View;
+    const asMember = (await (await call(member, "GET", `/api/teams/${teamId}`)).json()) as View;
+
+    expect(Object.fromEntries(asAdmin.team.members.map((m) => [m.userId, m.agentTokenCount]))).toEqual({ [admin.id]: 0, [member.id]: 2 });
+    expect(asMember.team.members.map((m) => m.user.login).sort()).toEqual([admin.login, member.login].sort());
+    expect(asMember.team.members.every((m) => !("agentTokenCount" in m))).toBe(true);
+  });
+});
+
 // The raw statements bind their timestamps independent of the session time zone
 // of the connection: the columns are timestamp without time zone, which Prisma
 // reads and writes as UTC, so a Date or now() bound raw is shifted by the zone
