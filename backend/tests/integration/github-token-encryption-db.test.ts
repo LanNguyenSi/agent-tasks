@@ -136,6 +136,22 @@ describe("writes store ciphertext", () => {
     expect((await db.user.findUnique({ where: { id: holderId } }))!.email).toBe(taken);
   });
 
+  it("parallel first logins of one GitHub user end with one row and no refusal", async () => {
+    // Real unique indexes decide who wins: the losers find the winner's row by
+    // GitHub id and sign in to it, whatever step of the login they were on.
+    for (let i = 0; i < 20; i++) {
+      const gh = { ...githubUser(920000 + i), email: `race-${randomUUID()}@example.test` };
+      const results = await Promise.allSettled([
+        upsertUserFromGitHub(gh, TOKEN),
+        upsertUserFromGitHub(gh, TOKEN),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+      const ids = results.map((r) => (r as PromiseFulfilledResult<{ id: string }>).value.id);
+      expect(ids[0]).toBe(ids[1]);
+      expect(await db.user.count({ where: { githubId: String(gh.id) } })).toBe(1);
+    }
+  });
+
   it("connecting GitHub to an existing user encrypts the token", async () => {
     const id = await seedUser(null);
     await connectGitHubToExistingUser(id, githubUser(910004), TOKEN);

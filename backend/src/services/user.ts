@@ -37,7 +37,9 @@ export class GitHubEmailLinkRefusedError extends Error {
 }
 
 function isUniqueViolation(err: unknown): boolean {
-  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
+  );
 }
 
 /**
@@ -128,9 +130,11 @@ export async function upsertUserFromGitHub(
     githubTokenLastCheckedAt: null,
   };
 
-  if (byGithubId) {
+  const signInKnownGithubUser = async (
+    known: NonNullable<typeof byGithubId>,
+  ) => {
     const profile = {
-      name: githubUser.name ?? byGithubId.name,
+      name: githubUser.name ?? known.name,
       avatarUrl: githubUser.avatar_url,
       ...tokenFields,
     };
@@ -140,22 +144,30 @@ export async function upsertUserFromGitHub(
     if (email !== null) {
       try {
         return await prisma.user.update({
-          where: { id: byGithubId.id },
+          where: { id: known.id },
           data: { ...profile, email },
         });
       } catch (err) {
         if (!isUniqueViolation(err)) throw err;
       }
     }
-    return prisma.user.update({ where: { id: byGithubId.id }, data: profile });
-  }
+    return prisma.user.update({ where: { id: known.id }, data: profile });
+  };
+
+  if (byGithubId) return signInKnownGithubUser(byGithubId);
 
   // No user is tied to this GitHub id. An address another user holds is
   // refused, whatever that user's account is and whether registration is open:
   // the refusal comes before the registration check on purpose.
   if (email) {
     const holder = await prisma.user.findUnique({ where: { email } });
-    if (holder) throw new GitHubEmailLinkRefusedError(holder.id);
+    if (holder) {
+      // The row a parallel first login of this same person just wrote: it is
+      // tied to this GitHub id, so it is no one else's account. The link is
+      // always the GitHub id, never the address.
+      if (holder.githubId === githubId) return signInKnownGithubUser(holder);
+      throw new GitHubEmailLinkRefusedError(holder.id);
+    }
   }
 
   // Nobody has the address (or GitHub sent none): the next step creates a user.
@@ -173,14 +185,16 @@ export async function upsertUserFromGitHub(
       },
     });
   } catch (err) {
-    // A parallel request took the address between the lookup and the insert:
-    // the same refusal as above, not a 500. A row tied to this very GitHub id
-    // (two first logins of one person in parallel) is not a refusal; that
-    // error stays as it was.
-    if (email && isUniqueViolation(err)) {
-      const holder = await prisma.user.findUnique({ where: { email } });
-      if (holder && holder.githubId !== githubId) {
-        throw new GitHubEmailLinkRefusedError(holder.id);
+    // A parallel request wrote a row between the lookups and the insert. A row
+    // tied to this very GitHub id (two first logins of one person in parallel)
+    // is the known-id case. An address held by someone else is the refusal
+    // above, not a 500. The comparison is always the GitHub id.
+    if (isUniqueViolation(err)) {
+      const raced = await prisma.user.findUnique({ where: { githubId } });
+      if (raced) return signInKnownGithubUser(raced);
+      if (email) {
+        const holder = await prisma.user.findUnique({ where: { email } });
+        if (holder) throw new GitHubEmailLinkRefusedError(holder.id);
       }
     }
     throw err;

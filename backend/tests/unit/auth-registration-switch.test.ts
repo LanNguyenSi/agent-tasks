@@ -368,13 +368,31 @@ describe("a GitHub login whose e-mail another user holds", () => {
       expect(h.audit).toEqual(REFUSED_AUDIT("project-pilot"));
     });
 
-    it("two first logins of the same GitHub user: no refusal, the insert error stays an ordinary failure", async () => {
+    // The second of two parallel first logins of one person: the row the first
+    // one wrote carries this GitHub id, so it is no one else's account. Blind
+    // lookups place the miss: githubId 1 / email 0 finds the row by address at
+    // the check; githubId 1 / email 1 misses both and finds it after the
+    // insert failed. Both routes sign the person in to that one row.
+    it.each<[string, "callback" | "project-pilot", number, number]>([
+      ["callback, the address check finds the row of this GitHub id", "callback", 1, 0],
+      ["callback, the insert fails and the row of this GitHub id is there", "callback", 1, 1],
+      ["project-pilot, the address check finds the row of this GitHub id", "project-pilot", 1, 0],
+      ["project-pilot, the insert fails and the row of this GitHub id is there", "project-pilot", 1, 1],
+    ])("two first logins of the same GitHub user, %s: signed in, one row, no refusal", async (_name, route, blindGithubId, blindEmail) => {
       h.users.push({ id: "u1", login: "octocat", githubId: "7", email: "octo@example.com", sessionEpoch: 0 });
-      h.blind.githubId = 1;
-      h.blind.email = 1;
-      const res = await viaCallback();
-      expect(res.headers.get("Location")).toBe("http://localhost:3000/auth/error?reason=callback_failed");
-      expect(h.audit).toEqual([]);
+      h.blind.githubId = blindGithubId;
+      h.blind.email = blindEmail;
+      if (route === "callback") {
+        const res = await viaCallback();
+        expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
+        expect(hasSessionCookie(res)).toBe(true);
+      } else {
+        const res = await viaPilot();
+        expect(res.status).toBe(200);
+        expect(Boolean(((await res.json()) as { apiToken?: string }).apiToken)).toBe(true);
+      }
+      expect(h.users).toHaveLength(1);
+      expect(h.audit.map((e) => e.action)).not.toContain("user.github_email_link_refused");
     });
   });
 });

@@ -237,9 +237,12 @@ domain is what still lets a team create the row.
 
 Two points remain. First, an address held by someone else blocks the GitHub
 login of its real owner until an admin steps in: the owner cannot link by
-e-mail, and the holder's sign-in does not need the address, so the instance
-operator has to change or free the address (or remove the account) in the
-database. Second, accounts that GitHub was linked to by e-mail before this
+e-mail. What the operator has to do depends on the holder. A password account
+signs in with the address, so changing it changes how that person signs in. An
+SSO holder's next SSO login writes the address back, so freeing it does not hold:
+remove the holder's account or its IdP identity, or have the owner sign in with
+GitHub right after the address is freed. The database is where the operator does
+this. Second, accounts that GitHub was linked to by e-mail before this
 change stay linked, and so does the team's IdP identity on them; review the
 users of a team that claimed a domain and unlink by hand what should not be
 there.
