@@ -152,7 +152,6 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
   app.use("/api/workflows/*", authMiddleware);
   app.use("/api/boards/*", authMiddleware);
   app.use("/api/invites/*", authMiddleware);
-  app.use("/api/team-invites", authMiddleware);
   app.use("/api/team-invites/*", authMiddleware);
   app.use("/api/admin/*", authMiddleware);
   app.use("/api/github/*", authMiddleware);

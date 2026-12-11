@@ -344,6 +344,43 @@ describe("team admin invite routes", () => {
   });
 
   it.each([
+    ["GET", "/api/teams/UNKNOWN/invites"],
+    ["DELETE", "/api/teams/UNKNOWN/invites/UNKNOWN"],
+  ])("answers 404 for an unknown team on %s %s", async (method, path) => {
+    const admin = await person("admin");
+
+    const res = await call(admin, method, path.replaceAll("UNKNOWN", randomUUID()));
+
+    expect(res.status).toBe(404);
+  });
+
+  it("does not list an expired invite", async () => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
+    await db.teamInvite.update({ where: { id: created.invite.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+
+    expect(await (await call(admin, "GET", `/api/teams/${teamId}/invites`)).json()).toEqual({ invites: [] });
+  });
+
+  it.each([
+    ["GET", ""],
+    ["DELETE", "/INVITE"],
+  ])("refuses an agent token of the team on %s /api/teams/:id/invites%s even when its creator is an admin", async (method, suffix) => {
+    const admin = await person("admin");
+    const target = await person("target");
+    const teamId = await team(admin);
+    const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
+    const agent = await agentFor(admin, teamId);
+
+    const res = await call(agent, method, `/api/teams/${teamId}/invites${suffix.replace("INVITE", created.invite.id)}`);
+
+    expect(res.status).toBe(403);
+    expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(1);
+  });
+
+  it.each([
     ["a plain member", "member"],
     ["the invited user", "target"],
     ["a user outside the team", "outsider"],
