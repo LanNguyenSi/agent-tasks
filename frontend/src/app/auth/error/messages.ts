@@ -27,6 +27,10 @@ const MESSAGES: ReadonlyMap<string, string> = new Map([
     "session_mismatch",
     "Your session changed while connecting GitHub. Sign in again, then retry from Settings.",
   ],
+  [
+    "github_not_linked",
+    "This GitHub account could not be used to sign in. Sign in with the method you used before, then connect GitHub in the settings.",
+  ],
   // Shared by the GitHub and SSO callbacks
   [
     "registration_closed",

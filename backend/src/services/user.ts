@@ -1,6 +1,7 @@
 /**
  * User service
  */
+import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { config } from "../config/index.js";
 import type { GitHubUser } from "./github-oauth.js";
@@ -16,6 +17,29 @@ export class RegistrationClosedError extends Error {
     super("Registration is closed on this instance");
     this.name = "RegistrationClosedError";
   }
+}
+
+/**
+ * Thrown by `upsertUserFromGitHub` when a GitHub login that no user is tied to
+ * reports an e-mail address another user already holds. A GitHub login never
+ * links to a user by e-mail: the address is only as trustworthy as whoever set
+ * it on the account, and the account may have been made by SSO or by a
+ * password registration that checked nothing. The only way to tie GitHub to an
+ * existing user is `connectGitHubToExistingUser`, from that user's session.
+ * `userId` is the user holding the address (for the audit row; never the
+ * address itself).
+ */
+export class GitHubEmailLinkRefusedError extends Error {
+  constructor(readonly userId: string) {
+    super("GitHub login refused: its e-mail belongs to an existing user");
+    this.name = "GitHubEmailLinkRefusedError";
+  }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
+  );
 }
 
 /**
@@ -106,47 +130,75 @@ export async function upsertUserFromGitHub(
     githubTokenLastCheckedAt: null,
   };
 
-  if (byGithubId) {
-    return prisma.user.update({
-      where: { id: byGithubId.id },
-      data: {
-        name: githubUser.name ?? byGithubId.name,
-        avatarUrl: githubUser.avatar_url,
-        email: email ?? byGithubId.email,
-        ...tokenFields,
-      },
-    });
-  }
+  const signInKnownGithubUser = async (
+    known: NonNullable<typeof byGithubId>,
+  ) => {
+    const profile = {
+      name: githubUser.name ?? known.name,
+      avatarUrl: githubUser.avatar_url,
+      ...tokenFields,
+    };
+    // The e-mail GitHub reports is copied into the account unless another user
+    // holds it: the column is unique, and a login must not fail on that. An
+    // account that cannot take the address keeps its own.
+    if (email !== null) {
+      try {
+        return await prisma.user.update({
+          where: { id: known.id },
+          data: { ...profile, email },
+        });
+      } catch (err) {
+        if (!isUniqueViolation(err)) throw err;
+      }
+    }
+    return prisma.user.update({ where: { id: known.id }, data: profile });
+  };
 
+  if (byGithubId) return signInKnownGithubUser(byGithubId);
+
+  // No user is tied to this GitHub id. An address another user holds is
+  // refused, whatever that user's account is and whether registration is open:
+  // the refusal comes before the registration check on purpose.
   if (email) {
-    const byEmail = await prisma.user.findUnique({ where: { email } });
-    if (byEmail) {
-      return prisma.user.update({
-        where: { id: byEmail.id },
-        data: {
-          githubId,
-          avatarUrl: githubUser.avatar_url,
-          name: githubUser.name ?? byEmail.name,
-          ...tokenFields,
-        },
-      });
+    const holder = await prisma.user.findUnique({ where: { email } });
+    if (holder) {
+      // The row a parallel first login of this same person just wrote: it is
+      // tied to this GitHub id, so it is no one else's account. The link is
+      // always the GitHub id, never the address.
+      if (holder.githubId === githubId) return signInKnownGithubUser(holder);
+      throw new GitHubEmailLinkRefusedError(holder.id);
     }
   }
 
-  // No existing account matched (by GitHub id, nor by e-mail): the next step
-  // creates one.
+  // Nobody has the address (or GitHub sent none): the next step creates a user.
   assertRegistrationOpen();
   const githubLogin = await generateUniqueLogin(githubUser.login);
-  return prisma.user.create({
-    data: {
-      githubId,
-      login: githubLogin,
-      name: githubUser.name ?? undefined,
-      avatarUrl: githubUser.avatar_url,
-      email: email ?? undefined,
-      ...tokenFields,
-    },
-  });
+  try {
+    return await prisma.user.create({
+      data: {
+        githubId,
+        login: githubLogin,
+        name: githubUser.name ?? undefined,
+        avatarUrl: githubUser.avatar_url,
+        email: email ?? undefined,
+        ...tokenFields,
+      },
+    });
+  } catch (err) {
+    // A parallel request wrote a row between the lookups and the insert. A row
+    // tied to this very GitHub id (two first logins of one person in parallel)
+    // is the known-id case. An address held by someone else is the refusal
+    // above, not a 500. The comparison is always the GitHub id.
+    if (isUniqueViolation(err)) {
+      const raced = await prisma.user.findUnique({ where: { githubId } });
+      if (raced) return signInKnownGithubUser(raced);
+      if (email) {
+        const holder = await prisma.user.findUnique({ where: { email } });
+        if (holder) throw new GitHubEmailLinkRefusedError(holder.id);
+      }
+    }
+    throw err;
+  }
 }
 
 export async function updateUserDelegation(
