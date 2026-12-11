@@ -38,6 +38,10 @@ export type AuditAction =
   // existing user who is not a member of the connection's team. Payload
   // { userId, teamId, connectionId }; never the email or the sub.
   | "user.sso_email_link_refused"
+  // Emitted by the GitHub callback and the project-pilot registration route
+  // when a GitHub login with no user of its own reported an e-mail that an
+  // existing user holds. Payload { userId, source }; never the email.
+  | "user.github_email_link_refused"
   | "github.pr_created"
   | "github.pr_merged"
   | "github.pr_merge_failed"

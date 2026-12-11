@@ -12,7 +12,9 @@ is refused with `not_provisioned` (rules 1 and 4 below give the full rule).
 
 SSO is additive — existing email/password and GitHub login paths continue to
 work, and a user can log in to the same underlying account via any configured
-method.
+method once the methods are linked to it. SSO links by verified e-mail under the
+rules below; a GitHub login never links by e-mail (a user connects GitHub from a
+signed-in session, "Connect GitHub" in the settings).
 
 `ALLOW_REGISTRATION=false` also stops SSO from creating users: a login that
 would create one ends on `/auth/error?reason=registration_closed` and writes
@@ -220,11 +222,27 @@ a team with its own single sign-on can sign you in through it once you are a mem
 
 Residual, an address on a claimed domain: the SSO login of a team that claimed
 a domain can create a user with an address on that domain (`autoProvision`),
-whoever owns that address. When the real owner later signs in with GitHub, the
-sign-in adopts that user row by email (`backend/src/services/user.ts`) and the
-identity of the team's IdP keeps working on it. This route does not involve an
-invite and is not changed by the consent rule; the missing ownership proof for a
-claimed domain is what lets it happen.
+whoever owns that address. A GitHub sign-in no longer adopts such a row: a
+GitHub login that no user is tied to never links to a user by e-mail, whether
+the row came from SSO or from a password registration and whether registration is
+open (`backend/src/services/user.ts`). It creates nothing, changes nothing and
+issues no session; the callback ends on `/auth/error?reason=github_not_linked`
+and `POST /api/auth/register-from-project-pilot` answers `409 github_not_linked`.
+Each refusal writes a `user.github_email_link_refused` audit event with the
+holder's user id and no address. A user links GitHub to an account from a
+signed-in session (`GET /api/auth/github/connect`), and a user whose GitHub id
+is already linked signs in as before. This route does not involve an invite and
+is not changed by the consent rule; the missing ownership proof for a claimed
+domain is what still lets a team create the row.
+
+Two points remain. First, an address held by someone else blocks the GitHub
+login of its real owner until an admin steps in: the owner cannot link by
+e-mail, and the holder's sign-in does not need the address, so the instance
+operator has to change or free the address (or remove the account) in the
+database. Second, accounts that GitHub was linked to by e-mail before this
+change stay linked, and so does the team's IdP identity on them; review the
+users of a team that claimed a domain and unlink by hand what should not be
+there.
 
 Residual, no consent for SSO provisioning: `autoProvision` still adds a user
 who signs in through the team's own IdP as `HUMAN_MEMBER`; that is the user's
@@ -399,6 +417,8 @@ Login-flow endpoints are public:
 | Login redirect lands on `/auth/error?reason=bad_request` | The callback arrived without a `code`, or without the transient state/nonce/PKCE cookies. Usually a cookie that was blocked or expired (the cookies live 10 minutes), or the callback URL was opened directly. |
 | Login redirect lands on `/auth/error?reason=sso_not_configured` | The connection was disabled or deleted between the login redirect and the callback. |
 | Login redirect lands on `/auth/error?reason=access_denied` (or another OAuth code) | The IdP sent back an `error` instead of a `code`. The callback forwards the value after reducing it to `[A-Za-z0-9_-]` (40 characters at most); the error page has its own message for `access_denied`, `server_error`, `temporarily_unavailable`, `login_required`, `consent_required` and `interaction_required`, and a generic one for any other code. |
+
+The GitHub OAuth callback also sends `reason=github_not_linked`: the GitHub account reported an e-mail that an existing user holds and no user is tied to that GitHub id. The page says to sign in with the earlier method and connect GitHub in the settings; it names neither the e-mail nor the kind of account.
 
 The error page reads one query parameter, `reason`, for the SSO callback and the GitHub OAuth callback alike. Each known code has a user-facing message (`frontend/src/app/auth/error/messages.ts`); an unknown or malformed code shows the generic "Something went wrong during authentication" text, and only a code made of letters, digits, `_` and `-` (40 characters at most) is shown as the "Reference".
 

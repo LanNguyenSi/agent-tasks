@@ -256,8 +256,11 @@ Adding a person to the team does not need it once they have an account.
 - A first SSO login that would create a user ends on the same error page and
   creates nothing, see below.
 - People who already have an account sign in as before on every path.
-  Signing in with GitHub still links to an existing account that has the same
-  GitHub e-mail address, and "Connect GitHub" in the settings is unchanged.
+  "Connect GitHub" in the settings is unchanged. A GitHub sign-in never links
+  to an account by e-mail, on a closed instance or an open one: a GitHub login
+  with no user of its own whose e-mail an account holds ends on
+  `/auth/error?reason=github_not_linked` (the broker route answers `409
+  github_not_linked`), and nothing is created or changed.
 - The sign-in page asks `GET /api/auth/registration` (public; the answer is
   `{ "open": true|false }` and nothing else) and hides "No account yet? Create
   one" when it says closed. If that request fails, the page behaves as on an

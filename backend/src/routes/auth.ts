@@ -26,6 +26,7 @@ import {
   updateUserDelegation,
   isRegistrationOpen,
   RegistrationClosedError,
+  GitHubEmailLinkRefusedError,
 } from "../services/user.js";
 import { fakeVerifyPassword, verifyPassword } from "../services/password.js";
 import { getTokenHealth } from "../services/github-health.js";
@@ -127,9 +128,9 @@ function clearOAuthCookies(c: CookieWriter): void {
 
 // Reason codes the GitHub callback hands to the frontend error page
 // (`/auth/error?reason=<code>`): `bad_request`, `state_mismatch`,
-// `session_mismatch`, `registration_closed`, `callback_failed`, or GitHub's
-// own sanitised `error` value (for example `access_denied`). The page maps each code to a
-// user-facing message (frontend/src/app/auth/error/messages.ts); the SSO
+// `session_mismatch`, `registration_closed`, `github_not_linked`,
+// `callback_failed`, or GitHub's own sanitised `error` value (for example
+// `access_denied`). The page maps each code to a user-facing message (frontend/src/app/auth/error/messages.ts); the SSO
 // callback uses the same parameter name (and `registration_closed` too).
 //
 // Every failed callback ends here: the transient OAuth cookies are cleared
@@ -142,6 +143,24 @@ function redirectToAuthError(
 ): Response {
   clearOAuthCookies(c);
   return c.redirect(`${config.FRONTEND_URL}/auth/error?reason=${reason}`);
+}
+
+// A GitHub login whose e-mail belongs to an existing user is never linked to
+// it (see GitHubEmailLinkRefusedError). The refusal is recorded with the
+// holder's user id and where it came from, never the address; the caller turns
+// it into its own answer and issues no session.
+function recordGitHubEmailLinkRefusal(
+  err: GitHubEmailLinkRefusedError,
+  source: "github-callback" | "project-pilot",
+): void {
+  logger.warn(
+    { component: "oauth", phase: "email_link", source },
+    "GitHub sign-in refused: its e-mail matches an existing user",
+  );
+  void logAuditEvent({
+    action: "user.github_email_link_refused",
+    payload: { userId: err.userId, source },
+  });
 }
 
 // GitHub echoes `error` (for example `access_denied` when the user declines)
@@ -352,6 +371,10 @@ authRouter.get("/github/callback", async (c) => {
     const landing = safeAuthRedirect(storedRedirect) ?? "/home";
     return c.redirect(`${config.FRONTEND_URL}${landing}`);
   } catch (err) {
+    if (err instanceof GitHubEmailLinkRefusedError) {
+      recordGitHubEmailLinkRefusal(err, "github-callback");
+      return redirectToAuthError(c, "github_not_linked");
+    }
     if (err instanceof RegistrationClosedError) {
       // Only a GitHub account with no user here gets this far, and the
       // message says no more than that registration is closed.
@@ -453,6 +476,19 @@ authRouter.post(
       user = await upsertUserFromGitHub(githubUser, body.githubAccessToken);
     } catch (err) {
       if (err instanceof RegistrationClosedError) return registrationClosedResponse(c);
+      if (err instanceof GitHubEmailLinkRefusedError) {
+        recordGitHubEmailLinkRefusal(err, "project-pilot");
+        // No account detail in the answer: the broker's user signs in with the
+        // method they used before and connects GitHub in the settings.
+        return c.json(
+          {
+            error: "github_not_linked",
+            message:
+              "This GitHub account is not linked to a user here. Sign in with the method you used before, then connect GitHub in the settings.",
+          },
+          409,
+        );
+      }
       throw err;
     }
     const apiToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);

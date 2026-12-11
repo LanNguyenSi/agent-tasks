@@ -41,7 +41,11 @@ import {
   isEncryptedGithubToken,
   sweepLegacyGithubTokens,
 } from "../../src/services/github-token-crypto.js";
-import { connectGitHubToExistingUser, upsertUserFromGitHub } from "../../src/services/user.js";
+import {
+  GitHubEmailLinkRefusedError,
+  connectGitHubToExistingUser,
+  upsertUserFromGitHub,
+} from "../../src/services/user.js";
 
 const TOKEN = "gho_realisticLookingToken0123456789";
 const UNREADABLE_VALUE = "v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA:AAAA";
@@ -106,15 +110,30 @@ describe("writes store ciphertext", () => {
     expect(decryptGithubToken(rawSecond)).toBe("gho_second");
   });
 
-  it("a login that matches an existing user by email encrypts the token", async () => {
+  it("a login whose e-mail belongs to another user is refused and writes no token", async () => {
     const id = randomUUID();
     const email = `${id}@example.test`;
     await db.user.create({ data: { id, login: `u-${id}`, email } });
-    const user = await upsertUserFromGitHub({ ...githubUser(910003), email }, TOKEN);
-    expect(user.id).toBe(id);
-    const raw = await rawToken(id);
-    expect(raw!.startsWith("v1:")).toBe(true);
-    expect(raw).not.toContain(TOKEN);
+    await expect(upsertUserFromGitHub({ ...githubUser(910003), email }, TOKEN)).rejects.toBeInstanceOf(
+      GitHubEmailLinkRefusedError,
+    );
+    expect(await rawToken(id)).toBeNull();
+    const row = await db.user.findUnique({ where: { id } });
+    expect(row).toMatchObject({ githubId: null, email });
+  });
+
+  it("a repeat login whose GitHub e-mail another user holds still succeeds and keeps the account's own e-mail", async () => {
+    const first = await upsertUserFromGitHub(githubUser(910005), TOKEN);
+    const ownEmail = `${first.id}@example.test`;
+    await db.user.update({ where: { id: first.id }, data: { email: ownEmail } });
+    const holderId = randomUUID();
+    const taken = `${holderId}@example.test`;
+    await db.user.create({ data: { id: holderId, login: `u-${holderId}`, email: taken } });
+    const second = await upsertUserFromGitHub({ ...githubUser(910005), email: taken }, "gho_second");
+    expect(second.id).toBe(first.id);
+    expect(second.email).toBe(ownEmail);
+    expect(decryptGithubToken(await rawToken(first.id))).toBe("gho_second");
+    expect((await db.user.findUnique({ where: { id: holderId } }))!.email).toBe(taken);
   });
 
   it("connecting GitHub to an existing user encrypts the token", async () => {
