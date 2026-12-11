@@ -1474,6 +1474,35 @@ describe("refusals of the removal that are not about the last admin", () => {
     expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(1);
   });
 
+  it("the database fails while a pending claim is tried again after the answer: the fault is logged as an error with the people it concerned", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    await taskIn(p.id, {
+      status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date(),
+      mergeReservedAt: new Date(), mergeReservedByUserId: admin.id,
+    });
+    const { logger } = await import("../../src/lib/logger.js");
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const message = "team member removal: release after the answer failed";
+    const logs = () => logged.mock.calls.filter((call) => call[1] === message);
+    let failing: { mockRestore: () => void } | undefined;
+    onTestFinished(() => {
+      failing?.mockRestore();
+      logged.mockRestore();
+    });
+
+    const res = await remove(admin, teamId, leaver.id);
+    // The answer is out with the claim pending; from here on the tasks cannot be read.
+    failing = vi.spyOn(db.task, "findMany").mockRejectedValue(new Error("database said no"));
+
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { claimsPending: unknown[] }).claimsPending).toHaveLength(1);
+    await eventually(async () => logs().length > 0);
+    expect(logs()).toEqual([[expect.objectContaining({ teamId, targetUserId: leaver.id }), message]]);
+  });
+
   it("the person's team row held by another writer beyond the wait of the first step: 409 conflict within seconds, and nothing changes", async () => {
     const admin = await person("admin");
     const leaver = await person("leaver");
