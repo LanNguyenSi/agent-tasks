@@ -88,8 +88,17 @@ describe("origin guard: POST /api/tasks/x/comments (behind authMiddleware)", () 
     expect(await answer(method, "/api/tasks/x", { Cookie: COOKIE, Origin: FOREIGN })).toEqual(REFUSED);
   });
 
-  it("GET with cookie + foreign Origin is not refused by the guard", async () => {
-    expect(await answer("GET", "/api/tasks/x", { Cookie: COOKIE, Origin: FOREIGN })).toEqual(COOKIE_BRANCH);
+  // Safe methods are never refused by the guard. HEAD has no body, so the
+  // status alone says whether the request reached authentication (401).
+  it.each(["GET", "HEAD"])("%s with cookie + foreign Origin is not refused by the guard", async (method) => {
+    const res = await createApp(ALLOWED).request("/api/tasks/x", { method, headers: { Cookie: COOKIE, Origin: FOREIGN } });
+    expect(res.status).toBe(401);
+  });
+
+  it("the logout exemption compares the path only, not the query string", async () => {
+    expect(
+      await answer("POST", "/api/tasks/x/comments?n=/api/auth/logout", { Cookie: COOKIE, Origin: FOREIGN }),
+    ).toEqual(REFUSED);
   });
 });
 
@@ -125,17 +134,30 @@ const EXEMPT_FROM_GUARD: Record<string, string> = {
     "always answers 200 and clears the cookie; it applies the same Origin check itself and only skips ending the session (session-epoch-logout.test.ts)",
 };
 
+// A route with a regex parameter (`:id{[0-9]+}`) cannot be reached with the
+// placeholder `x` the walk below uses for plain parameters, so it needs a
+// concrete example path here. A new such route without one fails the walk.
+const REGEX_PARAM_EXAMPLES: Record<string, string> = {};
+
 describe("origin guard: every registered state-changing /api route", () => {
   it("refuses a cookie request from a foreign Origin, except the named exemptions", async () => {
     const app = createApp(ALLOWED);
     const probes = new Map<string, { method: string; path: string }>();
+    const missingExamples: string[] = [];
     for (const route of app.routes) {
       if (!route.path.startsWith("/api")) continue;
       if (["GET", "HEAD", "OPTIONS"].includes(route.method)) continue;
       const method = route.method === "ALL" ? "POST" : route.method;
-      const path = route.path.replace(/:[^/]+/g, "x").replace(/\*/g, "x");
+      if (/:\w+\{/.test(route.path) && !(route.path in REGEX_PARAM_EXAMPLES)) {
+        missingExamples.push(`${route.method} ${route.path}`);
+        continue;
+      }
+      const path = route.path in REGEX_PARAM_EXAMPLES
+        ? REGEX_PARAM_EXAMPLES[route.path]
+        : route.path.replace(/:[^/]+/g, "x").replace(/\*/g, "x");
       probes.set(`${method} ${path}`, { method, path });
     }
+    expect(missingExamples, "regex-parameter routes need an entry in REGEX_PARAM_EXAMPLES").toEqual([]);
     expect(probes.size).toBeGreaterThan(50);
     for (const key of Object.keys(EXEMPT_FROM_GUARD)) expect(probes.has(key), `stale exemption ${key}`).toBe(true);
 
