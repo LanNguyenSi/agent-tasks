@@ -1025,8 +1025,12 @@ describe("DELETE /teams/:id/members/:userId", () => {
       await holder.done;
     });
     const watch = store!.db;
+    // Who waits for the held row: the first in line is blocked by the holder, the next by the first.
     const waiting = async () =>
-      Number((await watch.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE ${holder.pid} = ANY(pg_blocking_pids(pid))`)[0]!.n);
+      Number((await watch.$queryRaw<{ n: bigint }[]>`
+        WITH head AS (SELECT pid FROM pg_stat_activity WHERE ${holder.pid} = ANY(pg_blocking_pids(pid)))
+        SELECT (SELECT count(*) FROM head)
+             + (SELECT count(*) FROM pg_stat_activity a WHERE EXISTS (SELECT 1 FROM head WHERE head.pid = ANY(pg_blocking_pids(a.pid)))) AS n`)[0]!.n);
 
     const res = await remove(admin, teamId, leaver.id);
     const atAnswer = await waiting();
