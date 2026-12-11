@@ -10,7 +10,7 @@
  * stops the event before it can reach the window listeners. Method: a
  * bubble-phase window listener registered after the page mounts sees exactly
  * what the page's own window shortcut listener would see (the page's handler
- * runs first and default-prevents the key when it acts).
+ * default-prevents the key when it acts).
  *
  * What must NOT break: Escape still closes the menu (usePopover handles it on
  * document in capture phase, before the panel sees anything) and returns
@@ -64,12 +64,13 @@ const USER: User = {
 };
 const TEAM: Team = { id: "team-1", name: "Pandora", slug: "pandora", role: "ADMIN", createdAt: "2026-01-01T00:00:00Z" };
 
-/** Keys a bubble-phase window listener sees, with the page shortcut's
- *  preventDefault marker (the page's listener was registered first). */
-let seen: { key: string; prevented: boolean }[];
+/** The keydown events a bubble-phase window listener sees. The events are
+ *  kept, not a copy of `defaultPrevented`: the page may register its listener
+ *  after this one, so whether it acted is known only after the dispatch. */
+let seen: KeyboardEvent[];
 
 function recordKey(e: KeyboardEvent): void {
-  seen.push({ key: e.key, prevented: e.defaultPrevented });
+  seen.push(e);
 }
 
 /** Open the account menu and wait for its first item to hold focus. */
@@ -141,17 +142,20 @@ describe("DropdownMenu isolates page shortcuts while open", () => {
 
   // Split in two: the page ignores all shortcuts while the create flow is
   // open, so pressing "/" after a working "C" would test the wrong state.
+  // Both press the key again until it acts: the page re-registers its window
+  // listener in an effect that can run after the New task button is enabled,
+  // so a single press can land before the listener is live.
   it("with the menu closed, C reaches the page shortcut (the listener acts on it)", async () => {
-    await userEvent.keyboard("c");
-    await waitFor(() =>
-      expect(seen.some((e) => (e.key === "c" || e.key === "C") && e.prevented)).toBe(true),
-    );
+    await waitFor(async () => {
+      await userEvent.keyboard("c");
+      expect(seen.some((e) => (e.key === "c" || e.key === "C") && e.defaultPrevented)).toBe(true);
+    });
   });
 
   it("with the menu closed, / reaches the page shortcut and focuses the search input", async () => {
-    await userEvent.keyboard("/");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(document.querySelector(".db-search-input")),
-    );
+    await waitFor(async () => {
+      await userEvent.keyboard("/");
+      expect(document.activeElement).toBe(document.querySelector(".db-search-input"));
+    });
   });
 });
