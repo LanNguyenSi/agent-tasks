@@ -41,6 +41,13 @@ beforeAll(async () => {
     [projectId, "task.created"],
     [projectId, "workflow.updated"],
     [projectId, "signalXwebhook_probe"],
+    // The team lifecycle lives under its own prefix: team creation and rename
+    // used to be written as project.created / project.updated, which is exactly
+    // what the two prefixes below must never mix again. `project.updated` is a
+    // real project settings change, so a team row named that way would show up.
+    [projectId, "project.updated"],
+    [projectId, "team.created"],
+    [projectId, "team.renamed"],
     [otherProjectId, "signal.webhook_failed"],
   ] as const;
   for (const [pid, action] of rows) {
@@ -66,7 +73,7 @@ async function actions(query: string): Promise<string[]> {
 
 describe("audit actionPrefix (real database)", () => {
   it("returns every row of the project without a prefix", async () => {
-    expect(await actions("")).toHaveLength(5);
+    expect(await actions("")).toHaveLength(8);
   });
 
   it("keeps only the project's rows that start with the prefix", async () => {
@@ -75,6 +82,11 @@ describe("audit actionPrefix (real database)", () => {
       "signal.webhook_failed",
     ]);
     expect(await actions("?actionPrefix=workflow.")).toEqual(["workflow.updated"]);
+  });
+
+  it("keeps the team lifecycle under team. and out of project.", async () => {
+    expect(await actions("?actionPrefix=team.")).toEqual(["team.created", "team.renamed"]);
+    expect(await actions("?actionPrefix=project.")).toEqual(["project.updated"]);
   });
 
   it("treats the underscore as a literal character, not a one-character wildcard", async () => {

@@ -1,5 +1,6 @@
 /**
- * PATCH /teams/:id (rename a team after creation).
+ * PATCH /teams/:id (rename a team after creation) and the audit event of
+ * POST /teams (create it).
  *
  * Prisma is mocked, matching teams.test.ts and agent-tokens-rename.test.ts:
  * the suite pins the route contract, not the storage layer.
@@ -9,7 +10,11 @@
  * per-team admin-ness (an ADMIN of another team is not an admin here),
  * validation (empty, whitespace-only, 101 chars, exactly 100, trimmed value
  * stored), that only the display name is written (slug untouched), and the
- * audit event with the old and new name.
+ * audit event with the old and new name. The team lifecycle is audited under
+ * its own prefix: team.created on POST, team.renamed on PATCH (the two writes
+ * used to borrow project.created / project.updated). Nothing else in the suite
+ * runs POST /teams, so its audit event is pinned here, where the router and the
+ * audit service are already mocked.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
@@ -19,14 +24,18 @@ import type { Actor } from "../../src/types/auth.js";
 const prismaMocks = vi.hoisted(() => ({
   teamFindUnique: vi.fn(),
   teamUpdate: vi.fn(),
+  teamCreate: vi.fn(),
   teamMemberFindUnique: vi.fn(),
+  teamMemberCreate: vi.fn(),
+  transaction: vi.fn(),
 }));
 const auditMocks = vi.hoisted(() => ({ logAuditEvent: vi.fn() }));
 
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
-    team: { findUnique: prismaMocks.teamFindUnique, update: prismaMocks.teamUpdate },
-    teamMember: { findUnique: prismaMocks.teamMemberFindUnique },
+    team: { findUnique: prismaMocks.teamFindUnique, update: prismaMocks.teamUpdate, create: prismaMocks.teamCreate },
+    teamMember: { findUnique: prismaMocks.teamMemberFindUnique, create: prismaMocks.teamMemberCreate },
+    $transaction: prismaMocks.transaction,
   },
 }));
 
@@ -65,14 +74,28 @@ function patchTeam(actor: Actor, id: string, body: unknown) {
   });
 }
 
+function postTeam(actor: Actor, body: unknown) {
+  return makeApp(actor).request("/teams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMocks.teamFindUnique.mockImplementation(({ where }: { where: { id: string } }) =>
-    Promise.resolve(
-      where.id === TEAM_ID || where.id === OTHER_TEAM_ID
-        ? { id: where.id, name: "Old Name", slug: "old-slug", createdAt: new Date("2026-01-01T00:00:00Z") }
-        : null,
-    ),
+  prismaMocks.teamFindUnique.mockImplementation(
+    ({ where }: { where: { id?: string; slug?: string } }) => {
+      // POST /teams looks a slug up; a taken one is the conflict case.
+      if (where.slug !== undefined) {
+        return Promise.resolve(where.slug === "taken-slug" ? { id: "other-team", slug: where.slug } : null);
+      }
+      return Promise.resolve(
+        where.id === TEAM_ID || where.id === OTHER_TEAM_ID
+          ? { id: where.id, name: "Old Name", slug: "old-slug", createdAt: new Date("2026-01-01T00:00:00Z") }
+          : null,
+      );
+    },
   );
   // Team-and-user-sensitive: a blanket "ADMIN" would make the cross-team
   // case pass vacuously.
@@ -95,6 +118,17 @@ beforeEach(() => {
       createdAt: new Date("2026-01-01T00:00:00Z"),
     }),
   );
+  // POST /teams writes team and membership inside one callback transaction.
+  prismaMocks.transaction.mockImplementation((fn: (tx: unknown) => Promise<unknown>) =>
+    fn({
+      team: { create: prismaMocks.teamCreate },
+      teamMember: { create: prismaMocks.teamMemberCreate },
+    }),
+  );
+  prismaMocks.teamCreate.mockImplementation(({ data }: { data: { name: string; slug: string } }) =>
+    Promise.resolve({ id: TEAM_ID, name: data.name, slug: data.slug, createdAt: new Date("2026-01-01T00:00:00Z") }),
+  );
+  prismaMocks.teamMemberCreate.mockResolvedValue({ teamId: TEAM_ID, userId: ADMIN.userId, role: "ADMIN" });
   auditMocks.logAuditEvent.mockResolvedValue(undefined);
 });
 
@@ -225,7 +259,7 @@ describe("PATCH /teams/:id: what is written", () => {
     await patchTeam(ADMIN, TEAM_ID, { name: " New Name " });
     expect(auditMocks.logAuditEvent).toHaveBeenCalledTimes(1);
     expect(auditMocks.logAuditEvent).toHaveBeenCalledWith({
-      action: "project.updated",
+      action: "team.renamed",
       actorId: ADMIN.userId,
       payload: { teamId: TEAM_ID, from: "Old Name", to: "New Name" },
     });
@@ -233,6 +267,32 @@ describe("PATCH /teams/:id: what is written", () => {
 
   it("logs nothing when validation rejects the body", async () => {
     await patchTeam(ADMIN, TEAM_ID, { name: "   " });
+    expect(auditMocks.logAuditEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /teams: what is audited", () => {
+  it("audits a new team as team.created with its id and name", async () => {
+    const res = await postTeam(ADMIN, { name: "New Team", slug: "new-team" });
+    expect(res.status).toBe(201);
+    expect(auditMocks.logAuditEvent).toHaveBeenCalledTimes(1);
+    expect(auditMocks.logAuditEvent).toHaveBeenCalledWith({
+      action: "team.created",
+      actorId: ADMIN.userId,
+      payload: { teamId: TEAM_ID, teamName: "New Team" },
+    });
+  });
+
+  it("audits nothing when the slug is taken", async () => {
+    const res = await postTeam(ADMIN, { name: "New Team", slug: "taken-slug" });
+    expect(res.status).toBe(409);
+    expect(prismaMocks.transaction).not.toHaveBeenCalled();
+    expect(auditMocks.logAuditEvent).not.toHaveBeenCalled();
+  });
+
+  it("audits nothing for an agent", async () => {
+    const res = await postTeam(AGENT, { name: "New Team", slug: "new-team" });
+    expect(res.status).toBe(403);
     expect(auditMocks.logAuditEvent).not.toHaveBeenCalled();
   });
 });

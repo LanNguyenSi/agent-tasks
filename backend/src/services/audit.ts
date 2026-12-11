@@ -96,6 +96,14 @@ export type AuditAction =
   | "team.invite_declined"
   | "team.invite_revoked"
   | "team.member_role_changed"
+  // Team lifecycle on the team itself: `team.created` from `POST /api/teams`
+  // (payload `{ teamId, teamName }`) and `team.renamed` from
+  // `PATCH /api/teams/:id` (payload `{ teamId, from, to }`). Both carry no
+  // `projectId`. Before these names existed both writes were audited as
+  // `project.created` / `project.updated`; old rows keep the old action,
+  // nothing was migrated.
+  | "team.created"
+  | "team.renamed"
   // Auto-flip emitted by the invite accept-handler when the first
   // ProjectMember consumes an invite on a previously-soloMode project.
   // soloMode bypasses the distinct-reviewer gate; once a second human is
