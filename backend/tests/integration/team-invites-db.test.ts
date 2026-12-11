@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { Hono } from "hono";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppVariables } from "../../src/types/hono.js";
 import { groundingPostgres } from "../helpers/grounding-postgres.js";
 
@@ -265,7 +265,7 @@ describe("the invited user's routes", () => {
     expect(await audit("team.invite_accepted", teamId)).toMatchObject([{ payload: { role: "HUMAN_MEMBER", invitedRole: "ADMIN" } }]);
   });
 
-  it("does not list an invite for a team the user already belongs to, and removes it", async () => {
+  it("does not list an invite for a team the user already belongs to, and the list changes nothing", async () => {
     const admin = await person("admin");
     const target = await person("target");
     const teamId = await team(admin);
@@ -275,7 +275,8 @@ describe("the invited user's routes", () => {
     const res = await call(target, "GET", "/api/team-invites");
 
     expect(await res.json()).toEqual({ invites: [] });
-    expect(await db.teamInvite.count({ where: { teamId } })).toBe(0);
+    // A read does not write: the dead invite is only filtered out.
+    expect(await db.teamInvite.count({ where: { teamId } })).toBe(1);
   });
 
   it("accept answers 200 and keeps the role when the membership appears at the very moment of the insert", async () => {
@@ -578,3 +579,54 @@ describe("concurrent changes to one invite end in one consistent state", () => {
     }
   });
 });
+
+// The raw statements bind their timestamps independent of the session time zone
+// of the connection: the columns are timestamp without time zone, which Prisma
+// reads and writes as UTC, so a Date or now() bound raw is shifted by the zone
+// offset on a connection that is not set to UTC.
+describe.each(["America/Los_Angeles", "Pacific/Kiritimati", "Europe/Berlin"])(
+  "on a connection whose session time zone is %s",
+  (zone) => {
+    let tzClient: PrismaClient;
+    let appDb: PrismaClient | undefined;
+
+    beforeAll(async () => {
+      // One connection, so the SET holds for every statement of the test.
+      tzClient = store!.connect(1);
+      await tzClient.$executeRawUnsafe(`SET TIME ZONE '${zone}'`);
+    });
+    afterAll(async () => { await tzClient.$disconnect(); });
+    beforeEach(() => { appDb = shared.db; shared.db = tzClient; });
+    afterEach(() => { shared.db = appDb; });
+
+    const near = (value: Date, expected: number) => Math.abs(value.getTime() - expected) < 5_000;
+
+    it("creates, lists and accepts an invite with timestamps equal to what Prisma reads, and refuses one that expired an hour ago", async () => {
+      const admin = await person("admin");
+      const target = await person("target");
+      const late = await person("late");
+      const teamId = await team(admin);
+      const before = Date.now();
+
+      const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
+      const stored = await db.teamInvite.findUniqueOrThrow({ where: { id: created.invite.id } });
+      expect(near(stored.expiresAt, before + 7 * 24 * 60 * 60 * 1000)).toBe(true);
+      expect(near(stored.createdAt, before)).toBe(true);
+      expect(near(stored.updatedAt, before)).toBe(true);
+
+      const listed = (await (await call(target, "GET", "/api/team-invites")).json()) as { invites: { id: string }[] };
+      expect(listed.invites.map((i) => i.id)).toEqual([created.invite.id]);
+
+      expect((await call(target, "POST", `/api/team-invites/${created.invite.id}/accept`)).status).toBe(200);
+      const member = await db.teamMember.findFirstOrThrow({ where: { teamId, userId: target.id } });
+      expect(near(member.createdAt, before)).toBe(true);
+
+      const expired = await db.teamInvite.create({
+        data: { teamId, userId: late.id, role: "HUMAN_MEMBER", invitedById: admin.id, expiresAt: new Date(Date.now() - 60 * 60 * 1000) },
+      });
+      expect((await (await call(late, "GET", "/api/team-invites")).json())).toEqual({ invites: [] });
+      expect((await call(late, "POST", `/api/team-invites/${expired.id}/accept`)).status).toBe(404);
+      expect(await db.teamMember.count({ where: { teamId, userId: late.id } })).toBe(0);
+    });
+  },
+);

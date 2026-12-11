@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import type { MemberRole, Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { logAuditEvent } from "./audit.js";
+import { utcTimestampSql } from "./task-merge-reservation.js";
 
 export const TEAM_INVITE_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -77,11 +78,15 @@ export async function inviteOrChangeRole(target: InviteTarget): Promise<InviteOr
     return { kind: "member", member };
   }
 
+  // Raw timestamps go through utcTimestampSql: the columns are timestamp
+  // without time zone and Prisma reads them as UTC, so a bare Date or now()
+  // would be shifted by the session time zone of the connection.
   // One statement creates the invite or renews the open one. A renewal takes a
   // new id, so an accept or withdrawal aimed at the old id (what an invitee
   // saw before the renewal) matches nothing: the role an invitee can accept is
   // always the one that was shown under that id.
-  const expiresAt = new Date(Date.now() + TEAM_INVITE_TTL_DAYS * DAY_MS);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + TEAM_INVITE_TTL_DAYS * DAY_MS);
   const rows = await prisma.$queryRaw<
     {
       id: string;
@@ -96,7 +101,7 @@ export async function inviteOrChangeRole(target: InviteTarget): Promise<InviteOr
     }[]
   >`
     INSERT INTO team_invites (id, "teamId", "userId", role, "invitedById", "expiresAt", "createdAt", "updatedAt")
-    VALUES (${randomUUID()}, ${teamId}, ${userId}, ${role}::"MemberRole", ${actorUserId}, ${expiresAt}, now(), now())
+    VALUES (${randomUUID()}, ${teamId}, ${userId}, ${role}::"MemberRole", ${actorUserId}, ${utcTimestampSql(expiresAt)}, ${utcTimestampSql(now)}, ${utcTimestampSql(now)})
     ON CONFLICT ("teamId", "userId") DO UPDATE SET
       id = EXCLUDED.id, role = EXCLUDED.role, "invitedById" = EXCLUDED."invitedById",
       "expiresAt" = EXCLUDED."expiresAt", "updatedAt" = EXCLUDED."updatedAt"
@@ -168,8 +173,7 @@ export async function listMyTeamInvites(userId: string) {
   });
   if (invites.length === 0) return [];
   // An invite for a team the user already belongs to is dead (an invite
-  // renewed while it was being accepted can leave one): it is not shown and is
-  // removed.
+  // renewed while it was being accepted can leave one): it is not shown.
   const memberTeamIds = new Set(
     (
       await prisma.teamMember.findMany({
@@ -178,9 +182,6 @@ export async function listMyTeamInvites(userId: string) {
       })
     ).map((m) => m.teamId),
   );
-  if (memberTeamIds.size > 0) {
-    await prisma.teamInvite.deleteMany({ where: { userId, teamId: { in: [...memberTeamIds] } } });
-  }
   const open = invites.filter((i) => !memberTeamIds.has(i.teamId));
   if (open.length === 0) return [];
   const admins = await prisma.teamMember.findMany({
@@ -205,7 +206,7 @@ export async function listMyTeamInvites(userId: string) {
 async function takeOwnOpenInvite(db: Db, inviteId: string, userId: string) {
   const rows = await db.$queryRaw<{ teamId: string; role: MemberRole; invitedById: string }[]>`
     DELETE FROM team_invites
-    WHERE id = ${inviteId} AND "userId" = ${userId} AND "expiresAt" > ${new Date()}
+    WHERE id = ${inviteId} AND "userId" = ${userId} AND "expiresAt" > ${utcTimestampSql(new Date())}
     RETURNING "teamId", role, "invitedById"`;
   return rows[0] ?? null;
 }
@@ -233,8 +234,8 @@ export async function acceptTeamInvite(opts: { inviteId: string; userId: string 
     // ON CONFLICT DO NOTHING: an SSO login of the same user may insert the
     // membership at this moment; the existing row (and its role) then stands.
     await tx.$executeRaw`
-      INSERT INTO team_members (id, "teamId", "userId", role)
-      VALUES (${randomUUID()}, ${invite.teamId}, ${opts.userId}, ${invite.role}::"MemberRole")
+      INSERT INTO team_members (id, "teamId", "userId", role, "createdAt")
+      VALUES (${randomUUID()}, ${invite.teamId}, ${opts.userId}, ${invite.role}::"MemberRole", ${utcTimestampSql(new Date())})
       ON CONFLICT ("teamId", "userId") DO NOTHING`;
     const member = await tx.teamMember.findUniqueOrThrow({
       where: { teamId_userId: { teamId: invite.teamId, userId: opts.userId } },
