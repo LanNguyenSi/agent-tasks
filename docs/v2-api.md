@@ -25,7 +25,13 @@ GET  /api/teams
 POST /api/teams                   # Create (body { name, slug }; name rule below)
 GET  /api/teams/:id
 PATCH /api/teams/:id              # Rename (team admins; body { name }, same name rule; the slug never changes)
-POST /api/teams/:id/members
+POST /api/teams/:id/members       # Team admins; body { userId, role? } (default HUMAN_MEMBER). A user who is not a member gets an open invite (201 { invite }, 7 days, one per team and user, renewed on repeat), no membership; a member's role changes at once (201 { member }); an unknown user is 404
+GET  /api/teams/:id/invites       # Team admins: the team's open invites { invites }
+DELETE /api/teams/:id/invites/:inviteId   # Team admins: withdraw an invite ({ success }; 404 when it is gone)
+# The invited user (humans only, only their own invites; an unknown, foreign, expired, withdrawn or used invite is the same 404)
+GET  /api/team-invites            # Own open invites { invites: [{ id, role, expiresAt, createdAt, team, invitedBy }] }
+POST /api/team-invites/:id/accept   # Join with the invited role: 200 { member }
+POST /api/team-invites/:id/decline  # Turn it down: 200 { success }
 POST /api/teams/:id/sync          # GitHub repo sync (any member; only a team admin also prunes stale projects, others get pruneSkipped: "not_admin"; a stale project with grounding history or a pending grounding operation is kept and listed in pruneRetained)
 # Team name rule (create and rename): trimmed, at most 100 code points, no control characters
 # (NUL, newline, tab, other C0/C1), no unpaired UTF-16 surrogate, no line or paragraph separator (U+2028, U+2029)

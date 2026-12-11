@@ -17,7 +17,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, cleanup, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Team, User } from "../../src/lib/api";
+import type { Team, TeamInvite, User } from "../../src/lib/api";
 
 const routerMocks = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 let searchQuery = "";
@@ -34,6 +34,9 @@ vi.mock("../../src/lib/api", () => ({
   getAvailableScopes: vi.fn(),
   updateDelegationSettings: vi.fn(),
   getGithubTokenHealth: vi.fn(),
+  getMyTeamInvites: vi.fn().mockResolvedValue([]),
+  acceptTeamInvite: vi.fn(),
+  declineTeamInvite: vi.fn(),
 }));
 
 import SettingsPageRaw from "../../src/app/settings/page";
@@ -46,6 +49,9 @@ import {
   getAvailableScopes,
   updateDelegationSettings,
   getGithubTokenHealth,
+  getMyTeamInvites,
+  acceptTeamInvite,
+  declineTeamInvite,
 } from "../../src/lib/api";
 
 const mockGetCurrentUser = vi.mocked(getCurrentUser);
@@ -100,6 +106,7 @@ beforeEach(() => {
   window.localStorage.clear();
   mockGetCurrentUser.mockResolvedValue(makeUser());
   mockGetGithubTokenHealth.mockResolvedValue({ state: "healthy", lastCheckedAt: null });
+  vi.mocked(getMyTeamInvites).mockResolvedValue([]);
   // The shell's team list: ready with two teams unless a test overrides.
   vi.mocked(getTeams).mockResolvedValue([
     { id: "t1", name: "Alpha", slug: "alpha", role: "ADMIN", createdAt: "x" },
@@ -120,6 +127,8 @@ describe("SettingsPage (personal)", () => {
     for (const name of ["Account", "Appearance", "GitHub Integration", "Agent Permissions"]) {
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     }
+    // No invitations: no section, and no entry in the side nav (asserted below).
+    expect(screen.queryByRole("heading", { name: "Team invitations" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "API Tokens" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Enterprise SSO" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect an agent" })).not.toBeInTheDocument();
@@ -281,5 +290,80 @@ describe("SettingsPage (personal)", () => {
 
     const alert = await screen.findByText("Delegation save failed");
     expect(alert.closest("#delegation")).not.toBeNull();
+  });
+});
+
+describe("SettingsPage team invitations", () => {
+  const invite = (over: Partial<TeamInvite> = {}): TeamInvite => ({
+    id: "inv-1",
+    role: "REVIEWER",
+    expiresAt: "2030-01-15T12:00:00.000Z",
+    createdAt: "2030-01-08T12:00:00.000Z",
+    team: { id: "t9", name: "Gamma Team", slug: "gamma" },
+    invitedBy: { id: "u-9", login: "boss", name: "The Boss", avatarUrl: null },
+    ...over,
+  });
+
+  it("shows each open invitation with team, role and inviter, and a side-nav entry", async () => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite()]);
+    await renderPage();
+
+    const heading = await screen.findByRole("heading", { name: "Team invitations" });
+    const card = heading.closest("section")!;
+    expect(within(card).getByText("Gamma Team")).toBeInTheDocument();
+    expect(within(card).getByText(/Role: Reviewer\. Invited by The Boss \(boss\)/)).toBeInTheDocument();
+    const nav = screen.getByRole("complementary", { name: "Settings sections" });
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toContain("Team invitations");
+  });
+
+  it("accepting calls the API, drops the invitation and reloads the shell's team list", async () => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite()]);
+    vi.mocked(acceptTeamInvite).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    await renderPage();
+    await screen.findByRole("heading", { name: "Team invitations" });
+    await waitFor(() => expect(getTeams).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: "Accept the invitation to Gamma Team" }));
+
+    expect(acceptTeamInvite).toHaveBeenCalledWith("inv-1");
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "Team invitations" })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(getTeams).toHaveBeenCalledTimes(2));
+  });
+
+  it("declining calls the API and drops the invitation without reloading teams", async () => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite(), invite({ id: "inv-2", team: { id: "t8", name: "Delta", slug: "delta" } })]);
+    vi.mocked(declineTeamInvite).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    await renderPage();
+    await screen.findByRole("heading", { name: "Team invitations" });
+    await waitFor(() => expect(getTeams).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: "Decline the invitation to Gamma Team" }));
+
+    expect(declineTeamInvite).toHaveBeenCalledWith("inv-1");
+    await waitFor(() => expect(screen.queryByText("Gamma Team")).not.toBeInTheDocument());
+    expect(screen.getByText("Delta")).toBeInTheDocument();
+    expect(acceptTeamInvite).not.toHaveBeenCalled();
+    expect(getTeams).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an invitation that is no longer open (404)", Object.assign(new Error("Resource not found"), { status: 404 }), false],
+    ["any other failure", new Error("network down"), true],
+  ])("a failed accept for %s says so; the row stays only for a retryable failure", async (_label, failure, rowStays) => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite()]);
+    vi.mocked(acceptTeamInvite).mockRejectedValue(failure);
+    const user = userEvent.setup();
+    await renderPage();
+    await screen.findByRole("heading", { name: "Team invitations" });
+
+    await user.click(screen.getByRole("button", { name: "Accept the invitation to Gamma Team" }));
+
+    await screen.findByText("Invitation not answered");
+    expect(screen.queryByText("Gamma Team") !== null).toBe(rowStays);
+    expect(getTeams).toHaveBeenCalledTimes(1);
   });
 });

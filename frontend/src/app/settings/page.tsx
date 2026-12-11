@@ -12,11 +12,13 @@ import {
   getCurrentUser,
   updateDelegationSettings,
   getGithubTokenHealth,
+  getMyTeamInvites,
   type User,
   type GithubTokenHealth,
+  type TeamInvite,
 } from "../../lib/api";
 import { teamSettingsHref } from "../../lib/routes";
-import { usePageTeams } from "../../lib/teamList";
+import { useOptionalTeamList, usePageTeams } from "../../lib/teamList";
 import { useResolvedTeam } from "../../lib/teamSwitch";
 import AlertBanner from "../../components/ui/AlertBanner";
 import { Button } from "../../components/ui/Button";
@@ -25,6 +27,7 @@ import { PageHeader } from "../../components/ui/PageHeader";
 import { PageShell } from "../../components/ui/PageShell";
 import { SkeletonList } from "../../components/ui/Skeleton";
 import ThemePreferenceField from "../../components/ThemePreferenceField";
+import TeamInvitesSection from "../../components/settings/TeamInvitesSection";
 import { formatRelativeTime } from "../../components/settings/formatRelativeTime";
 
 // Section ids for the sticky side-nav anchors.
@@ -33,6 +36,7 @@ const SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "github", label: "GitHub" },
   { id: "delegation", label: "Agent Permissions" },
+  { id: "invitations", label: "Team invitations" },
   { id: "team", label: "Team settings" },
 ];
 
@@ -57,6 +61,10 @@ export default function SettingsPage() {
   // personal settings are not team-scoped (`useResolvedTeam`, not
   // `useCurrentTeam`). Bare while no team resolves (no teams, list failed).
   const { teams } = usePageTeams(user !== null);
+  const teamList = useOptionalTeamList();
+  // Open invitations addressed to this user; empty (and nothing rendered) when
+  // there are none or the lookup failed.
+  const [invites, setInvites] = useState<TeamInvite[]>([]);
   const navTeam = useResolvedTeam(teams, searchParams?.get("teamId") ?? null);
 
   const [delegation, setDelegation] = useState({
@@ -102,6 +110,10 @@ export default function SettingsPage() {
           );
       }
 
+      void getMyTeamInvites()
+        .then(setInvites)
+        .catch(() => setInvites([]));
+
       setLoading(false);
     })();
   }, [router]);
@@ -130,7 +142,13 @@ export default function SettingsPage() {
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [loading]);
+  }, [loading, invites.length]);
+
+  function handleInviteResolved(inviteId: string, outcome: "accepted" | "declined" | "gone") {
+    setInvites((prev) => prev.filter((i) => i.id !== inviteId));
+    // A new membership changes the team list of the whole shell.
+    if (outcome === "accepted") void teamList?.refreshTeams();
+  }
 
   async function handleDelegationSave() {
     setDelegationSaving(true);
@@ -208,6 +226,15 @@ export default function SettingsPage() {
               Agent Permissions
             </a>
             <p className="settings-side-nav-group-label">Team</p>
+            {invites.length > 0 && (
+              <a
+                href="#invitations"
+                className={`settings-side-nav-link${activeSection === "invitations" ? " settings-side-nav-link--active" : ""}`}
+                aria-current={activeSection === "invitations" ? "location" : undefined}
+              >
+                Team invitations
+              </a>
+            )}
             <a
               href="#team"
               className={`settings-side-nav-link${activeSection === "team" ? " settings-side-nav-link--active" : ""}`}
@@ -397,6 +424,8 @@ export default function SettingsPage() {
           {/* Group 3: Team */}
           <div className="settings-section-group">
             <p className="settings-group-eyebrow">Team</p>
+
+            <TeamInvitesSection invites={invites} onResolved={handleInviteResolved} />
 
             <Card>
               <section id="team">

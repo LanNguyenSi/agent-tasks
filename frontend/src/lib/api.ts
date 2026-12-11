@@ -423,6 +423,32 @@ export async function renameTeam(teamId: string, name: string): Promise<Team> {
   return data.team;
 }
 
+/** An open offer of team membership addressed to the signed-in user. */
+export interface TeamInvite {
+  id: string;
+  role: "ADMIN" | "HUMAN_MEMBER" | "REVIEWER";
+  expiresAt: string;
+  createdAt: string;
+  team: { id: string; name: string; slug: string };
+  invitedBy: { id: string; login: string; name: string | null; avatarUrl: string | null };
+}
+
+/** The signed-in user's open team invitations (none when there are none). */
+export async function getMyTeamInvites(): Promise<TeamInvite[]> {
+  const data = await request<{ invites: TeamInvite[] }>("/api/team-invites");
+  return data.invites;
+}
+
+/** Join the team with the invited role. The server answers 404 once the invite is gone. */
+export async function acceptTeamInvite(inviteId: string): Promise<void> {
+  await request(`/api/team-invites/${encodeURIComponent(inviteId)}/accept`, { method: "POST" });
+}
+
+/** Turn the invite down; nothing is written to the team. */
+export async function declineTeamInvite(inviteId: string): Promise<void> {
+  await request(`/api/team-invites/${encodeURIComponent(inviteId)}/decline`, { method: "POST" });
+}
+
 export interface AgentToken {
   id: string;
   name: string;

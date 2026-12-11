@@ -22,6 +22,7 @@ import { workflowRouter } from "./routes/workflows.js";
 import { boardRouter } from "./routes/boards.js";
 import { auditRouter } from "./routes/audit.js";
 import { teamRouter } from "./routes/teams.js";
+import { teamInviteAdminRouter, teamInviteRouter } from "./routes/team-invites.js";
 import { webhookRouter } from "./routes/webhooks.js";
 import { signalRouter } from "./routes/signals.js";
 import { githubRouter } from "./routes/github.js";
@@ -151,6 +152,8 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
   app.use("/api/workflows/*", authMiddleware);
   app.use("/api/boards/*", authMiddleware);
   app.use("/api/invites/*", authMiddleware);
+  app.use("/api/team-invites", authMiddleware);
+  app.use("/api/team-invites/*", authMiddleware);
   app.use("/api/admin/*", authMiddleware);
   app.use("/api/github/*", authMiddleware);
   // `/api/mcp` is exact-match for POST, and the mcpRouter also has
@@ -168,6 +171,8 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
 
   app.route("/api/auth", authRouter);
   app.route("/api", teamRouter);
+  app.route("/api", teamInviteAdminRouter);
+  app.route("/api/team-invites", teamInviteRouter);
   app.route("/api/agent-tokens", agentTokenRouter);
   app.route("/api", projectRouter);
   app.route("/api", projectInviteAdminRouter);

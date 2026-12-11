@@ -10,6 +10,8 @@ Team roles (`MemberRole`):
 
 Agents act through team-scoped agent tokens; what a token may do is set by its [scopes](#token-scopes).
 
+A person joins a team only by consent: a team Admin's "add member" creates an invite, and the invited user (a human, never an agent, and only for their own invite) accepts or declines it through `GET /api/team-invites` and `POST /api/team-invites/:id/accept` or `/decline`. Accepting creates the membership with the invited role; it is refused when the inviter is no longer an Admin of the team. Joining through the team's own SSO connection with `autoProvision` on is the user's own login. See [enterprise-sso.md](enterprise-sso.md) for why this matters for SSO account linking.
+
 ## Matrix
 
 | Action | HumanMember | Reviewer | Admin | Agent |
@@ -24,6 +26,7 @@ Agents act through team-scoped agent tokens; what a token may do is set by its [
 | Approve review | yes§ | yes§ | yes§ | yes*§ |
 | Create agent token | no | no | yes | no |
 | Rename the team (`PATCH /api/teams/:id`) | no | no | yes | no |
+| Invite a user to the team, change a member's role, list and withdraw the team's open invites (`POST /api/teams/:id/members`, `GET` and `DELETE /api/teams/:id/invites`) | no | no | yes | no |
 | Configure team SSO | no | no | no† | token‡ |
 
 `*` Only with the matching token scopes.
