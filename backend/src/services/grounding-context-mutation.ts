@@ -14,7 +14,12 @@ import { groundingTransaction, lockGroundingProjects, lockGroundingTaskUnderProj
  * task reassignment must join the same parent-before-task protocol.
  */
 export async function mutateGroundingContext<T>(client: PrismaClient, input: {
-  projectIds: readonly string[];
+  /**
+   * The parents to lock. A function runs first in the transaction and returns
+   * the parents it found there (none is allowed), for a caller whose set of
+   * parents is only known under a lock of its own.
+   */
+  projectIds: readonly string[] | ((db: Prisma.TransactionClient) => Promise<readonly string[]>);
   audit: { actor: Actor; reason: string };
   selectAndAuthorize: (db: Prisma.TransactionClient) => Promise<readonly string[]>;
   mutate: (db: Prisma.TransactionClient, tasks: readonly GroundingTask[]) => Promise<T>;
@@ -24,16 +29,17 @@ export async function mutateGroundingContext<T>(client: PrismaClient, input: {
   isolationLevel?: Prisma.TransactionIsolationLevel;
 }): Promise<T> {
   return groundingTransaction(client, async db => {
-    if (!input.projectIds.length || !z.string().trim().min(1).max(2000).safeParse(input.audit.reason).success) mismatch();
-    await lockGroundingProjects(db, input.projectIds);
+    if ((typeof input.projectIds !== "function" && !input.projectIds.length) || !z.string().trim().min(1).max(2000).safeParse(input.audit.reason).success) mismatch();
+    const projectIds = typeof input.projectIds === "function" ? await input.projectIds(db) : input.projectIds;
+    await lockGroundingProjects(db, projectIds);
     const ids = [...new Set(await input.selectAndAuthorize(db))].sort();
     const tasks: GroundingTask[] = [];
-    for (const id of ids) tasks.push(await lockGroundingTaskUnderProject(db, id, input.projectIds));
+    for (const id of ids) tasks.push(await lockGroundingTaskUnderProject(db, id, projectIds));
     for (const task of tasks) await assertNoGroundingReservation(db, task.id);
     const result = await input.mutate(db, tasks);
     if (input.didMutate?.(result) ?? true) {
       for (const task of tasks) await invalidateGroundingContext(db, task.id);
-      for (const projectId of [...new Set(input.projectIds)].sort()) await logGroundingContextMutation(db, {
+      for (const projectId of [...new Set(projectIds)].sort()) await logGroundingContextMutation(db, {
         projectId, actorType: input.audit.actor.type, actorId: groundingActorId(input.audit.actor), reason: input.audit.reason.trim(), taskIds: tasks.filter(t => t.projectId === projectId).map(t => t.id),
       });
     }

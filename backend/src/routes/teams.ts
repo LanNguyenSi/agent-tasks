@@ -15,6 +15,7 @@ import { ensureDefaultBoardForProject } from "../services/board-default.js";
 import { githubRepoEqualsInsensitive } from "../lib/github-repo-match.js";
 import { isGithubFenceConflict } from "../services/grounding-github-fence.js";
 import { deleteProjectWithSafeguards, removeStoredAttachments } from "../services/project-deletion.js";
+import { createProjectAsMember } from "../services/team-project-set.js";
 
 /** Why a stale project survived the prune; the codes `DELETE /projects/:id` answers with. */
 type PruneRetainedReason = "grounding_history_retained" | "grounding_finalization_pending";
@@ -429,16 +430,19 @@ teamRouter.post("/teams/:id/sync", async (c) => {
       }
 
       const slug = await ensureUniqueProjectSlug(teamId, repo.name);
-      const project = await prisma.project.create({
-        data: {
-          teamId,
-          name: repo.name,
-          slug,
-          description: repo.description ?? undefined,
-          githubRepo: repo.full_name,
-          githubSyncAt: now,
-        },
+      // Each new project is written under the team's project set lock with
+      // the membership read again (services/team-project-set.ts); the GitHub
+      // list above was fetched before, outside any lock.
+      const project = await createProjectAsMember(actor.userId, {
+        teamId,
+        name: repo.name,
+        slug,
+        description: repo.description ?? undefined,
+        githubRepo: repo.full_name,
+        githubSyncAt: now,
       });
+      // Removed from the team while the sync ran: nothing more is written.
+      if (!project) return forbidden(c, "Not a member of this team");
 
       await ensureDefaultBoardForProject(project.id);
       created += 1;

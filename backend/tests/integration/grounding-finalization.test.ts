@@ -97,6 +97,12 @@ it("N-16 unresolved reservation excludes every disposition, competing operation,
   expect(mutate).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before); expect((await f.db.task.findUniqueOrThrow({ where: { id: other.id } })).description).toBeNull();
 });
 
+it("a context mutation given an empty list of parents is refused before anything runs", async () => {
+  const mutate = vi.fn(async () => undefined);
+  await expect(mutateGroundingContext(f.db, { projectIds: [], audit: { actor, reason: "no parents" }, selectAndAuthorize: async () => [], mutate })).rejects.toMatchObject({ code: "grounding_receipt_mismatch" });
+  expect(mutate).not.toHaveBeenCalled();
+});
+
 it("context batch and reservation race serializes on shared project; winning mutation makes old evidence unusable", async () => {
   await f.evidence("merge"); const gate = barrier();
   const mutation = mutateGroundingContext(f.db, { projectIds: [f.projectId], audit: { actor, reason: "test context change" }, selectAndAuthorize: async () => [f.taskId], mutate: async db => { await db.task.update({ where: { id: f.taskId }, data: { title: "New title" } }); await gate.wait(); } });

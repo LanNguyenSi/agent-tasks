@@ -21,6 +21,12 @@ vi.mock("../../src/lib/prisma.js", () => ({
     },
   }),
 }));
+// GitHub is the outer boundary of the team sync: the list of repositories is given, the rest is real.
+const gh = vi.hoisted(() => ({ listUserRepos: vi.fn() }));
+vi.mock("../../src/services/github-sync.js", async (original) => ({
+  ...(await original<typeof import("../../src/services/github-sync.js")>()),
+  listUserRepos: gh.listUserRepos,
+}));
 const SECRET = "test-secret-which-is-long-enough-1234";
 vi.mock("../../src/config/index.js", () => ({ config: { NODE_ENV: "test", SESSION_SECRET: "test-secret-which-is-long-enough-1234", TRUSTED_PROXY_HOPS: 0 } }));
 
@@ -595,7 +601,7 @@ const taskIn = (projectId: string, data: Record<string, unknown> = {}) =>
   db.task.create({ data: { projectId, title: `Task ${U()}`, ...data } as never });
 
 /** An agent token that `creator` made for `teamId`; `agent` is its bearer secret. */
-async function tokenOf(creator: Person, teamId: string, extra: { expiresAt?: Date } = {}) {
+async function tokenOf(creator: Person, teamId: string, extra: { expiresAt?: Date; scopes?: string[] } = {}) {
   const raw = `team-remove-agent-${randomUUID()}`;
   const row = await db.agentToken.create({
     data: { teamId, createdById: creator.id, name: "agent", tokenHash: createHash("sha256").update(raw).digest("hex"), scopes: [], ...extra },
@@ -1581,49 +1587,103 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect(await db.agentToken.count({ where: { createdById: eve.id } })).toBe(0);
   });
 
-  it("a claim the person is about to get waits for the removal and is not in its read of the claims", async () => {
+  it.each([
+    { writer: "an admin reassigns a work claim to the person", removal: "team", claim: "work", status: 409 },
+    { writer: "an admin reassigns a review claim to the person", removal: "team", claim: "review", status: 409 },
+    { writer: "the person claims a task", removal: "team", claim: "own", status: 403 },
+    { writer: "an admin reassigns a work claim to the person", removal: "project", claim: "work", status: 409 },
+    { writer: "an admin reassigns a review claim to the person", removal: "project", claim: "review", status: 409 },
+  ] as const)("$writer while the $removal removal holds the project: $status, and the person holds no claim afterwards", async ({ removal, claim, status }) => {
     const admin = await person("admin");
+    const colleague = await person("colleague");
     const leaver = await person("leaver");
-    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    // Removed from the team, or (not a team member) from the one project they were let into.
+    const teamId = await team(admin, [{ id: colleague.id, role: "HUMAN_MEMBER" }, ...(removal === "team" ? [{ id: leaver.id, role: "HUMAN_MEMBER" as const }] : [])]);
     const p = await project(teamId);
-    const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
-    const later = await taskIn(p.id, { status: "in_progress" });
+    if (removal === "project") await db.projectMember.create({ data: { projectId: p.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: admin.id } });
+    const now = new Date();
+    // The removal stops at this task, with the project already locked.
+    const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: now });
+    const wanted = await taskIn(p.id, {
+      work: { status: "in_progress", claimedByUserId: colleague.id, claimedAt: now },
+      review: { status: "review", claimedByUserId: admin.id, claimedAt: now, reviewClaimedByUserId: colleague.id, reviewClaimedAt: now },
+      own: { status: "open" },
+    }[claim]);
     const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${held.id} FOR UPDATE`);
 
-    const pending = remove(admin, teamId, leaver.id);
+    const removing = removal === "team" ? remove(admin, teamId, leaver.id) : call(admin, "DELETE", `/api/projects/${p.id}/members/${leaver.id}`);
     await waitUntilBlockedBy(holder.pid);
-    let claimed = false;
-    const claiming = db.task.update({ where: { id: later.id }, data: { claimedByUserId: leaver.id, claimedAt: new Date() } }).then(() => { claimed = true; });
+    // The writer has checked the person (still there) and now waits for the project.
+    const writing = claim === "own"
+      ? call(leaver, "POST", `/api/tasks/${wanted.id}/claim`)
+      : call(admin, "POST", `/api/tasks/${wanted.id}/admin-reassign`, { claim, target: { type: "human", id: leaver.id } });
     await waitUntilBlocked(2);
-    expect(claimed).toBe(false);
     holder.release();
     await holder.done;
-    const res = await pending;
-    await claiming;
 
-    // The removal released what it read; the write that waited for the project lock came after it.
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { claimsReleased: number }).claimsReleased).toBe(1);
-    expect((await db.task.findUniqueOrThrow({ where: { id: held.id } })).claimedByUserId).toBeNull();
+    expect((await removing).status).toBe(200);
+    expect((await writing).status).toBe(status);
+    expect(await db.task.count({ where: { projectId: p.id, OR: [{ claimedByUserId: leaver.id }, { reviewClaimedByUserId: leaver.id }] } })).toBe(0);
   });
 
-  it("a project made while the removal waits for the first project lock is part of the removal", async () => {
+  it.each([
+    { via: "POST /projects", who: "the person being removed", status: 403, made: 0 },
+    { via: "POST /projects", who: "another member", status: 201, made: 1 },
+    { via: "the GitHub sync", who: "the person being removed", status: 403, made: 0 },
+  ] as const)("$via by $who that waits for the removal: $status, $made project made", async ({ via, who, status, made }) => {
     const admin = await person("admin");
     const leaver = await person("leaver");
-    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
-    const first = await project(teamId);
-    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM projects WHERE id = ${first.id} FOR UPDATE`);
+    const colleague = await person("colleague");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }, { id: colleague.id, role: "HUMAN_MEMBER" }]);
+    await db.user.update({ where: { id: leaver.id }, data: { githubAccessToken: "gho_leaver" } });
+    const repo = `acme/bound-${U()}`;
+    const bound = await db.project.create({ data: { teamId, name: "Bound", slug: `bound-${U()}`, githubRepo: repo } });
+    // The removal stops at the person's membership row, with the team's set of projects locked.
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${leaver.id} FOR UPDATE`);
 
-    const pending = remove(admin, teamId, leaver.id);
+    const removal = remove(admin, teamId, leaver.id);
     await waitUntilBlockedBy(holder.pid);
-    const second = await project(teamId);
-    const work = await taskIn(second.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: new Date() });
+    const creator = who === "another member" ? colleague : leaver;
+    const fresh = `new-${U()}`;
+    gh.listUserRepos.mockResolvedValue([{ id: 1, name: fresh, full_name: `acme/${fresh}`, description: null, archived: false, disabled: false }]);
+    const creating = via === "POST /projects"
+      ? call(creator, "POST", "/api/projects", { teamId, name: "Late", slug: `late-${U()}` })
+      : call(creator, "POST", `/api/teams/${teamId}/sync`);
+    await waitUntilBlocked(2);
     holder.release();
     await holder.done;
-    const res = await pending;
+
+    expect((await removal).status).toBe(200);
+    expect((await creating).status).toBe(status);
+    expect(await db.project.count({ where: { teamId, id: { not: bound.id } } })).toBe(made);
+    // The removal wrote the locked project row back as it was: the same time
+    // stamp, and the repository fence of its binding was never asked.
+    expect((await db.project.findUniqueOrThrow({ where: { id: bound.id } })).updatedAt).toEqual(bound.updatedAt);
+    expect(await db.groundingGithubRepositoryFence.count({ where: { repo } })).toBe(0);
+  });
+
+  it("a claim one of the person's tokens gets in another team's project while the removal waits is released with the rest", async () => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const host = await person("host");
+    const teamId = await team(admin, [{ id: leaver.id, role: "HUMAN_MEMBER" }]);
+    const foreign = await project(await team(host));
+    await db.projectMember.create({ data: { projectId: foreign.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: host.id } });
+    const mine = await tokenOf(leaver, teamId, { scopes: ["tasks:claim"] });
+    const open = await taskIn(foreign.id, { status: "open" });
+    // The removal has read where the tokens hold claims (nowhere yet) and stops at the membership row.
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${leaver.id} FOR UPDATE`);
+
+    const removal = remove(admin, teamId, leaver.id);
+    await waitUntilBlockedBy(holder.pid);
+    expect((await call(mine, "POST", `/api/tasks/${open.id}/claim`)).status).toBe(200);
+    holder.release();
+    await holder.done;
+    const res = await removal;
 
     expect(res.status).toBe(200);
-    expect(await db.task.findUniqueOrThrow({ where: { id: work.id } })).toMatchObject({ claimedByUserId: null, claimedAt: null });
+    expect(((await res.json()) as { agentClaimsReleased: number }).agentClaimsReleased).toBe(1);
+    expect(await db.task.findUniqueOrThrow({ where: { id: open.id } })).toMatchObject({ claimedByAgentId: null, claimedAt: null });
   });
 
   it("an invitation the person sends while the removal is running is refused, not left behind", async () => {
@@ -1655,7 +1715,8 @@ describe("a removal waits for the writers it meets and then sees what they left"
     { form: "the person makes tokens in four parallel loops in a team without projects", maker: "person", reader: false, projects: false },
     { form: "a token of the person is used in a tight loop", maker: "none", reader: true, projects: true },
     { form: "another admin makes tokens in four parallel loops", maker: "other", reader: false, projects: true },
-  ] as const)("removing a person while $form: 200 and no live token of theirs left", async ({ maker, reader, projects }) => {
+    { form: "the person creates projects in four parallel loops", maker: "projects", reader: false, projects: true },
+  ] as const)("removing a person while $form: 200, no live token of theirs and no access left", async ({ maker, reader, projects }) => {
     for (let round = 0; round < rounds; round++) {
       const admin = await person("admin");
       const other = await person("other");
@@ -1669,7 +1730,9 @@ describe("a removal waits for the writers it meets and then sees what they left"
         while (!stop) statuses.push((await run()).status);
       };
       const loops: Promise<void>[] = [];
-      if (maker !== "none") {
+      if (maker === "projects") {
+        for (let i = 0; i < 4; i++) loops.push(loop(() => call(eve, "POST", "/api/projects", { teamId, name: "Loop", slug: `loop-${U()}${U()}` })));
+      } else if (maker !== "none") {
         const who = maker === "person" ? eve : other;
         for (let i = 0; i < 4; i++) loops.push(loop(() => call(who, "POST", "/api/agent-tokens", tokenBody(teamId))));
       }
@@ -1683,6 +1746,8 @@ describe("a removal waits for the writers it meets and then sees what they left"
       expect(res.status).toBe(200);
       expect(await db.agentToken.count({ where: { createdById: eve.id, teamId, revokedAt: null } })).toBe(0);
       expect(statuses.filter((status) => status >= 500)).toEqual([]);
+      expect((await call(eve, "GET", `/api/teams/${teamId}`)).status).toBe(403);
+      expect((await call(eve, "POST", "/api/projects", { teamId, name: "After", slug: `after-${U()}` })).status).toBe(403);
     }
   }, 120_000);
 });

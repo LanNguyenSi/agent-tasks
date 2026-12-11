@@ -11,9 +11,12 @@
  * Signals addressed to them in this team's projects are deleted, read or not.
  * Grants and invitations in other teams stay.
  *
- * LOCK ORDER. Every writer that decides from a person's access locks the rows
- * it decides from in this one order, and takes only the part it needs:
+ * LOCK ORDER. Every writer that decides from a person's access locks what it
+ * decides from in this one order, and takes only the part it needs:
  *
+ *   0. the team's set of projects (an advisory lock, see
+ *      services/team-project-set.ts: exclusive for this removal, shared for a
+ *      project that is being created)
  *   1. projects, sorted by id (FOR UPDATE; a link redemption takes FOR KEY
  *      SHARE, which a FOR UPDATE still excludes, and which does not exclude
  *      other redemptions)
@@ -22,21 +25,57 @@
  *   4. agent_tokens, sorted by id
  *   5. tasks, sorted by id (with their grounding binding and cohort rows)
  *
- * Writers: this removal (1 to 5), `DELETE /projects/:id/members/:userId` (1,
- * 2, 3, 5 through mutateGroundingContext and lockGroundingAuthority),
- * `POST /invites/accept` (1, 2, 3), the role change in
- * services/team-invites.ts (2) and the creation of an agent token in
- * repositories/agent-token-repository.ts (2, in share mode). Code that locks
- * rows in this order cannot deadlock with the others; it only waits.
+ * Writers: this removal (0 to 5), `POST /projects` and the GitHub sync of
+ * `POST /teams/:id/sync` (0, then only the insert),
+ * `DELETE /projects/:id/members/:userId` (1, 2, 3, 5 through
+ * mutateGroundingContext and lockGroundingAuthority), `POST /invites/accept`
+ * (1, 2, 3), the role change in services/team-invites.ts (2) and the creation
+ * of an agent token in repositories/agent-token-repository.ts (2, in share
+ * mode). Code that locks in this order cannot deadlock with the others; it
+ * only waits.
  *
- * The removal therefore runs in read committed, not serializable: each
- * statement reads what the writer it waited for left behind, so a competing
- * writer (a token being created, an admin demoted, a claim made) is waited
- * for and then seen, instead of making the removal fail and start over. A
- * task write (a claim included) takes its project row in share mode
- * (prisma/grounding-github-fence.sql), so while this removal holds the
- * project rows no claim can be made on a task between the read of the claims
- * and their release; one made before is read by the statements that follow.
+ * Two writers do not keep the order:
+ *
+ *   - This removal locks a project of another team after step 4 when one of
+ *     the person's tokens got a claim there between the removal's first read
+ *     and its token lock (see `lockParents`). The other choice would leave
+ *     that claim with a revoked token.
+ *   - A plain write to a task (an edit, a claim made without the grounding
+ *     transaction) locks the task and then, through the trigger in
+ *     prisma/grounding-github-fence.sql, its project in share mode: step 5
+ *     before step 1. Against a removal that holds the project and wants the
+ *     task this is a deadlock. The database ends one of the two after its
+ *     deadlock timeout; the task write then fails, or the removal runs again.
+ *
+ * WHAT THE REMOVAL ACTS ON is read inside its transaction, under the locks,
+ * and never before it. Nothing makes it start over.
+ *
+ *   - The team's projects are read under lock 0. A project cannot be added
+ *     while the removal runs: its creator waits, then reads that the person is
+ *     gone and is refused, or (anyone else) creates it afterwards.
+ *   - The person's tokens are read from the statement that locks them, so a
+ *     token made a moment ago is among them.
+ *   - Claims are read after the project rows are locked. A task write takes
+ *     its project row in share mode, so none is made in those projects while
+ *     the removal holds them.
+ *
+ * The removal runs in read committed, not serializable: each statement reads
+ * what the writer it waited for left behind (a token being created, an admin
+ * demoted, a claim made), instead of failing against it. A serializable
+ * writer on the other side would do the opposite when it waited for the
+ * removal: go on with the snapshot it took before the wait, in which the
+ * person still has access (an admin reassign that found the person eligible).
+ * So the removal writes every project row it locked back unchanged
+ * (`writeBackUnchanged`); such a writer then fails on the new row version,
+ * runs again and reads the removal.
+ *
+ * Limits. Row locks in share mode (a task write on its project, a token
+ * creation on its creator's admin row) are granted next to each other without
+ * a look at a waiting FOR UPDATE, so a dense stream of them can make the
+ * removal wait longer; they cannot change what it does. Its transaction ends
+ * after 20 s, as a logged fault and not as a conflict. `409 conflict` is left
+ * for a deadlock that the database resolved against the removal in each of
+ * its three attempts.
  *
  * The team never loses its last admin: the statement of step 2 locks the
  * admin rows of the team plus the rows of the two people involved, so a
@@ -49,11 +88,12 @@ import type { Actor } from "../types/auth.js";
 import { logAuditEvent } from "./audit.js";
 import { GroundingAccessError } from "./grounding-context.js";
 import { mutateGroundingContext } from "./grounding-context-mutation.js";
-import { groundingTransaction, isTransactionConflict } from "./grounding-transaction.js";
+import { isTransactionConflict } from "./grounding-transaction.js";
 import { logger } from "../lib/logger.js";
 import { releaseHeldClaims, selectHeldClaimTaskIds } from "./member-claims.js";
 import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
 import { withNoLiveMergeReservation } from "./task-merge-reservation.js";
+import { lockTeamProjectSet } from "./team-project-set.js";
 
 type Db = Prisma.TransactionClient;
 
@@ -71,33 +111,37 @@ export type RemoveTeamMemberResult =
   /** `taskTitle` names one task a running merge holds. */
   | { ok: false; reason: "merge_in_progress"; taskTitle: string | null };
 
-/** What one removal touches, read to know which projects to lock. */
-interface Scope {
-  teamProjectIds: string[];
-  tokenIds: string[];
-  /** Projects (of any team) where one of those tokens holds a claim. */
-  tokenClaimProjectIds: string[];
+/** Projects, of any team, with a task that one of `tokenIds` has a claim on. */
+async function claimProjectIds(db: Db, tokenIds: readonly string[]): Promise<string[]> {
+  if (tokenIds.length === 0) return [];
+  const claimed = await db.task.findMany({
+    where: { OR: [{ claimedByAgentId: { in: [...tokenIds] } }, { reviewClaimedByAgentId: { in: [...tokenIds] } }] },
+    select: { projectId: true },
+    distinct: ["projectId"],
+  });
+  return claimed.map((t) => t.projectId);
 }
 
-async function readScope(db: Pick<Db, "project" | "agentToken" | "task">, teamId: string, userId: string): Promise<Scope> {
-  const [projects, tokens] = await Promise.all([
-    db.project.findMany({ where: { teamId }, select: { id: true } }),
-    db.agentToken.findMany({ where: { teamId, createdById: userId, revokedAt: null }, select: { id: true } }),
-  ]);
-  const tokenIds = tokens.map((t) => t.id).sort();
-  const claimed =
-    tokenIds.length === 0
-      ? []
-      : await db.task.findMany({
-          where: { OR: [{ claimedByAgentId: { in: tokenIds } }, { reviewClaimedByAgentId: { in: tokenIds } }] },
-          select: { projectId: true },
-          distinct: ["projectId"],
-        });
-  return {
-    teamProjectIds: projects.map((p) => p.id).sort(),
-    tokenIds,
-    tokenClaimProjectIds: claimed.map((t) => t.projectId).sort(),
-  };
+/**
+ * Locks the projects of `where` in id order (the byte order that
+ * lockGroundingProjects sorts by) and returns the ones that exist. One that
+ * was deleted while the statement waited for it is simply not among them.
+ */
+function lockProjects(db: Db, where: Prisma.Sql): Promise<{ id: string; teamId: string }[]> {
+  return db.$queryRaw<{ id: string; teamId: string }[]>`
+    SELECT id, "teamId" FROM projects WHERE ${where} ORDER BY id COLLATE "C" FOR UPDATE`;
+}
+
+/**
+ * Gives each of these (locked) project rows a new version without changing a
+ * column, `updatedAt` included. The project trigger of
+ * prisma/grounding-github-fence.sql compares the fenced columns, finds them
+ * equal and returns before it asks a repository fence. What the new version
+ * is for is in the head comment.
+ */
+async function writeBackUnchanged(db: Db, projectIds: readonly string[]) {
+  if (projectIds.length === 0) return;
+  await db.$executeRaw`UPDATE projects SET "updatedAt" = "updatedAt" WHERE id IN (${Prisma.join(projectIds)})`;
 }
 
 const refuse = (code: ConstructorParameters<typeof GroundingAccessError>[0], status: 403 | 404 | 409, detail?: string) =>
@@ -108,53 +152,65 @@ export async function removeTeamMember(opts: {
   actor: Extract<Actor, { type: "human" }>;
   targetUserId: string;
 }): Promise<RemoveTeamMemberResult> {
-  const { teamId, actor, targetUserId } = opts;
-  // A project deleted between this read and the locks makes the lock step
-  // answer "not found": the whole removal runs again on a fresh read.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const scope = await readScope(prisma, teamId, targetUserId);
-    try {
-      return await removeWithScope({ teamId, actor, targetUserId, scope });
-    } catch (err) {
-      if (err instanceof GroundingAccessError) {
-        if (err.code === "forbidden") return { ok: false, reason: "forbidden" };
-        if (err.code === "merge_in_progress") return { ok: false, reason: "merge_in_progress", taskTitle: err.detail ?? null };
-        // A task of the person has a grounding reservation that is being finalized.
-        if (err.code === "grounding_finalization_pending") return { ok: false, reason: "grounding_finalization_pending" };
-        if (err.code === "precondition_failed" && err.detail === "last_admin") return { ok: false, reason: "last_admin" };
-        if (err.code === "not_found" && err.detail === "member") return { ok: false, reason: "not_found" };
-        // A project of the scope vanished: read the scope again.
-        if (err.code === "not_found") continue;
-      }
-      // A conflict or deadlock that survived every retry of the grounding
-      // transaction: the team kept changing under the removal, the caller may
-      // try again. Any other database error is a fault, not a conflict.
-      if (err instanceof GroundingReceiptVerificationError && err.code === "grounding_verification_unavailable") {
-        if (isTransactionConflict(err.cause)) return { ok: false, reason: "conflict" };
-        logger.error({ err: err.cause ?? err, teamId, targetUserId }, "team member removal failed");
-      }
-      throw err;
+  try {
+    return await remove(opts);
+  } catch (err) {
+    if (err instanceof GroundingAccessError) {
+      if (err.code === "forbidden") return { ok: false, reason: "forbidden" };
+      if (err.code === "merge_in_progress") return { ok: false, reason: "merge_in_progress", taskTitle: err.detail ?? null };
+      // A task of the person has a grounding reservation that is being finalized.
+      if (err.code === "grounding_finalization_pending") return { ok: false, reason: "grounding_finalization_pending" };
+      if (err.code === "precondition_failed" && err.detail === "last_admin") return { ok: false, reason: "last_admin" };
+      if (err.code === "not_found" && err.detail === "member") return { ok: false, reason: "not_found" };
     }
+    // A deadlock that the database resolved against the removal in every
+    // attempt of the grounding transaction: the caller may try again. Any
+    // other database error is a fault, not a conflict.
+    if (err instanceof GroundingReceiptVerificationError && err.code === "grounding_verification_unavailable") {
+      if (isTransactionConflict(err.cause)) return { ok: false, reason: "conflict" };
+      logger.error({ err: err.cause ?? err, teamId: opts.teamId, targetUserId: opts.targetUserId }, "team member removal failed");
+    }
+    throw err;
   }
-  return { ok: false, reason: "conflict" };
 }
 
-async function removeWithScope(input: {
+async function remove(input: {
   teamId: string;
   actor: Extract<Actor, { type: "human" }>;
   targetUserId: string;
-  scope: Scope;
 }): Promise<RemoveTeamMemberResult> {
-  const { teamId, actor, targetUserId, scope } = input;
-  const locked = [...new Set([...scope.teamProjectIds, ...scope.tokenClaimProjectIds])].sort();
+  const { teamId, actor, targetUserId } = input;
   const selfRemoval = actor.userId === targetUserId;
 
-  // Filled by the selection step, read by the write step of the same transaction.
+  // Filled by the lock step, read by the later steps of the same transaction.
+  let teamProjectIds: string[] = [];
+  let locked: string[] = [];
+  let tokenIds: string[] = [];
   let userClaimIds: string[] = [];
   let agentClaimIds: string[] = [];
-  let tokenIds: string[] = [];
 
-  const select = async (db: Db): Promise<string[]> => {
+  /** Steps 0 to 4 of the lock order; returns the projects it locked. */
+  const lockParents = async (db: Db): Promise<string[]> => {
+    await lockTeamProjectSet(db, teamId, "exclusive");
+
+    // Step 1. The team's projects cannot grow from here on. Projects of other
+    // teams where a token of the person holds a claim are read without a lock
+    // first, so that they are locked in id order with the rest.
+    const liveTokens = await db.agentToken.findMany({
+      where: { teamId, createdById: targetUserId, revokedAt: null },
+      select: { id: true },
+    });
+    const claimedIn = await claimProjectIds(db, liveTokens.map((t) => t.id));
+    const projects = await lockProjects(
+      db,
+      claimedIn.length > 0
+        ? Prisma.sql`"teamId" = ${teamId} OR id IN (${Prisma.join(claimedIn)})`
+        : Prisma.sql`"teamId" = ${teamId}`,
+    );
+    teamProjectIds = projects.filter((p) => p.teamId === teamId).map((p) => p.id);
+    locked = projects.map((p) => p.id);
+
+    // Step 2, and who may do this.
     const rows = await db.$queryRaw<{ id: string; userId: string; role: string }[]>`
       SELECT id, "userId", role::text AS role FROM team_members
       WHERE "teamId" = ${teamId} AND (role = 'ADMIN' OR "userId" IN (${actor.userId}, ${targetUserId}))
@@ -166,18 +222,15 @@ async function removeWithScope(input: {
     if (target.role === "ADMIN" && rows.filter((r) => r.role === "ADMIN").length === 1) {
       throw refuse("precondition_failed", 409, "last_admin");
     }
+    await writeBackUnchanged(db, locked);
 
-    // A project made since the scope was read is not locked: read it again.
-    const current = await db.project.findMany({ where: { teamId }, select: { id: true } });
-    if (current.some((p) => !scope.teamProjectIds.includes(p.id))) throw refuse("not_found", 404);
-
-    // Steps 3 and 4 of the lock order: the person's project grants, then the
-    // tokens they made. The tokens are read from the locking statement, so
-    // exactly these are revoked, and a token made a moment ago is among them.
-    if (scope.teamProjectIds.length > 0) {
+    // Steps 3 and 4: the person's project grants, then the tokens they made.
+    // The tokens are read from the locking statement, so exactly these are
+    // revoked, and a token made a moment ago is among them.
+    if (teamProjectIds.length > 0) {
       await db.$queryRaw`
         SELECT id FROM project_members
-        WHERE "userId" = ${targetUserId} AND "projectId" IN (${Prisma.join(scope.teamProjectIds)})
+        WHERE "userId" = ${targetUserId} AND "projectId" IN (${Prisma.join(teamProjectIds)})
         ORDER BY id FOR UPDATE`;
     }
     const tokens = await db.$queryRaw<{ id: string }[]>`
@@ -185,7 +238,23 @@ async function removeWithScope(input: {
       WHERE "teamId" = ${teamId} AND "createdById" = ${targetUserId} AND "revokedAt" IS NULL
       ORDER BY id FOR UPDATE`;
     tokenIds = tokens.map((t) => t.id);
-    userClaimIds = await selectHeldClaimTaskIds(db, scope.teamProjectIds, { userId: targetUserId });
+
+    // A token of the person may have got a claim in a project of another team
+    // since the read of step 1 (the token lock above ends that: a claim checks
+    // its token under a share lock). Such a project is locked now, after the
+    // rows of steps 2 to 4: the exception to the order named in the head
+    // comment. Without it the claim would stay with a revoked token.
+    const late = (await claimProjectIds(db, tokenIds)).filter((id) => !locked.includes(id));
+    if (late.length > 0) {
+      const added = (await lockProjects(db, Prisma.sql`id IN (${Prisma.join(late)})`)).map((p) => p.id);
+      await writeBackUnchanged(db, added);
+      locked = [...locked, ...added].sort();
+    }
+    return locked;
+  };
+
+  const select = async (db: Db): Promise<string[]> => {
+    userClaimIds = await selectHeldClaimTaskIds(db, teamProjectIds, { userId: targetUserId });
     agentClaimIds = await selectHeldClaimTaskIds(db, locked, { agentIds: tokenIds });
     return [...userClaimIds, ...agentClaimIds];
   };
@@ -242,20 +311,14 @@ async function removeWithScope(input: {
     };
   };
 
-  const result =
-    locked.length > 0
-      ? await mutateGroundingContext(prisma, {
-          projectIds: locked,
-          audit: { actor, reason: "team_member_remove_grounding_context" },
-          selectAndAuthorize: select,
-          mutate: (db) => write(db),
-          didMutate: (r) => r.userClaims + r.agentClaims > 0,
-          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-        })
-      : await groundingTransaction(prisma, async (db) => {
-          await select(db);
-          return write(db);
-        }, Prisma.TransactionIsolationLevel.ReadCommitted);
+  const result = await mutateGroundingContext(prisma, {
+    projectIds: lockParents,
+    audit: { actor, reason: "team_member_remove_grounding_context" },
+    selectAndAuthorize: select,
+    mutate: (db) => write(db),
+    didMutate: (r) => r.userClaims + r.agentClaims > 0,
+    isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+  });
 
   await logAuditEvent({
     action: "team.member_removed",
