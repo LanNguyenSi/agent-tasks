@@ -372,11 +372,13 @@ describe("SettingsPage team invitations", () => {
 
     await screen.findByText("Invitation not answered");
     expect(screen.queryByText("Gamma Team") !== null).toBe(rowStays);
+    // A failed answer is an error, not a success announcement.
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(getTeams).toHaveBeenCalledTimes(1);
   });
 
-  it("sends one request for a second click while an answer is pending and disables both buttons", async () => {
-    vi.mocked(getMyTeamInvites).mockResolvedValue([invite()]);
+  it("sends one request for a second click while an answer is pending and disables every answer button", async () => {
+    vi.mocked(getMyTeamInvites).mockResolvedValue([invite(), invite({ id: "inv-2", team: { id: "t8", name: "Delta", slug: "delta" } })]);
     let finish!: () => void;
     vi.mocked(acceptTeamInvite).mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
     const user = userEvent.setup();
@@ -390,6 +392,9 @@ describe("SettingsPage team invitations", () => {
     expect(acceptTeamInvite).toHaveBeenCalledTimes(1);
     expect(accept).toBeDisabled();
     expect(screen.getByRole("button", { name: "Decline the invitation to Gamma Team" })).toBeDisabled();
+    // The other invitation cannot be answered while this one is pending.
+    expect(screen.getByRole("button", { name: "Accept the invitation to Delta" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline the invitation to Delta" })).toBeDisabled();
     finish();
     await waitFor(() => expect(screen.queryByText("Gamma Team")).not.toBeInTheDocument());
     expect(screen.queryByText("Invitation not answered")).not.toBeInTheDocument();
