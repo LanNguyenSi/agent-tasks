@@ -6,12 +6,15 @@ COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
 RUN npm ci --workspace=backend --ignore-scripts
 COPY backend/prisma backend/prisma
-# The install above runs with --ignore-scripts, so the Prisma schema engine is
-# not in the image: `prisma db push` downloads it into this directory each time
-# the container starts. That is the only place the one-shot writes under /app;
-# hand over just this directory (a recursive chown of node_modules would copy
-# the whole layer) and drop root for the push.
-RUN chown -R node:node /app/node_modules/@prisma/engines
+# The install above runs with --ignore-scripts, so the Prisma engines are not
+# in the image yet; without this step `prisma db push` would download them from
+# the Prisma CDN each time the container starts, and a CDN outage or a host with
+# no outbound traffic would fail the push (and a rollback with it). Run only
+# the @prisma/engines download script, not the install scripts of every
+# package, so the build needs egress and the container start does not. The
+# check fails the build when the schema engine is missing afterwards.
+RUN node node_modules/@prisma/engines/scripts/postinstall.js \
+ && ls node_modules/@prisma/engines/schema-engine-* >/dev/null
 USER node
 # No --accept-data-loss: a schema change Prisma judges destructive makes the
 # push exit non-zero, so this one-shot fails and the backend (which waits on
