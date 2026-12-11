@@ -12,7 +12,9 @@ applying it is the caller's own, separate `PATCH /tasks/:id`.
 Two env vars, both optional:
 
 ```bash
-# Required to enable the endpoint at all. Unset -> every project gets a 503.
+# Needed before any project can use the endpoint. A project with
+# aiHelpersEnabled false (the default) 404s either way; unset, an opted-in
+# project gets 503 llm_not_configured.
 ANTHROPIC_API_KEY=sk-ant-...
 
 # Optional model override. Default: claude-haiku-4-5.
@@ -21,7 +23,8 @@ AGENT_TASKS_REWRITE_MODEL=claude-haiku-4-5
 
 `docker-compose.prod.yml` forwards both variables from the deployment's
 `.env` to the backend (empty when unset), so set them there. Without
-`ANTHROPIC_API_KEY`, the endpoint answers `503 llm_not_configured`.
+`ANTHROPIC_API_KEY`, an opted-in project answers `503 llm_not_configured`;
+a project that has not opted in 404s either way.
 
 Setting `ANTHROPIC_API_KEY` makes the endpoint *available*; it does not
 turn it on for any project. Each project must also opt in:
@@ -65,9 +68,9 @@ behind a before/after diff modal with an explicit Apply step.
 
 | Status | `error`                | When |
 | ------ | ---------------------- | ---- |
-| 404    | (task-not-found shape) | Task does not exist, or the project has `aiHelpersEnabled: false` |
+| 404    | (task-not-found shape) | Task does not exist, or the project has `aiHelpersEnabled: false` (checked before the key, so an off project 404s with or without one) |
 | 429    | `rate_limited`         | More than 10 requests/minute from this caller against this task (see Security posture) |
-| 503    | `llm_not_configured`   | Server has no `ANTHROPIC_API_KEY` configured |
+| 503    | `llm_not_configured`   | Server has no `ANTHROPIC_API_KEY` configured and the project has `aiHelpersEnabled: true` |
 | 502    | `llm_request_failed`   | The Anthropic API call failed, or its response was not parseable JSON |
 | 502    | `llm_response_truncated` | The response hit the model's output-token limit before finishing |
 
