@@ -16,9 +16,8 @@ method.
 
 `ALLOW_REGISTRATION=false` does not stop SSO from creating users: a login
 through a connection with `autoProvision` on (the default) creates the user.
-Instances that closed registration should leave `SSO_ENCRYPTION_KEY` unset or
-switch `autoProvision` off on every connection, see
-[self-hosting.md](self-hosting.md#closing-registration).
+Only an unset `SSO_ENCRYPTION_KEY` closes that path on an instance with closed
+registration, see [self-hosting.md](self-hosting.md#closing-registration).
 
 ## How it works
 

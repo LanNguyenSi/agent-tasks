@@ -228,11 +228,19 @@ would let you in, so start open:
    ignored and the instance stays open, so look at that answer once.
 
 While registration was open, anyone who could reach the instance may have
-created an account; review the user list before you close it.
+created an account. No page lists all users, so look at the table once after
+closing:
+
+```bash
+docker compose -f docker-compose.prod.yml exec db \
+  psql -U agent_tasks -d agent_tasks \
+  -c 'SELECT login, email, "createdAt" FROM users ORDER BY "createdAt";'
+```
 
 To admit a new person later, reopen briefly: remove the variable (or set it
-to `true`), restart the backend, let them register or sign in with GitHub,
-then close it again the same way.
+to `true`), recreate the backend as in step 3 (`docker compose restart` keeps
+the old value), let them register or sign in with GitHub, then close it again
+the same way.
 
 **What closed means.**
 
@@ -261,15 +269,17 @@ one up: any signed-in user can create a team and becomes its admin, a team
 admin can create an agent token with the `sso:admin` scope, and while
 `SSO_ENCRYPTION_KEY` is set that token can connect an identity provider the
 person controls. So on an instance with `SSO_ENCRYPTION_KEY` set, closing
-registration alone does not keep outsiders out. What to do:
+registration alone does not keep outsiders out:
 
-- If you do not use SSO, leave `SSO_ENCRYPTION_KEY` unset. A new connection
-  cannot be created then (the endpoint answers `503`). It also stops sign-ins
-  through connections that already exist, because their client secret can no
-  longer be decrypted and the sign-in ends on the SSO failure error page.
-- If you use SSO, switch `autoProvision` off on every existing connection,
-  and send `autoProvision: false` again on every later PUT, since an omitted
-  field sets it back to on. A team admin can switch it back on.
+- Only an unset `SSO_ENCRYPTION_KEY` closes this path. A new connection
+  cannot be created then (the endpoint answers `503`), and sign-ins through
+  connections that already exist stop too, because their client secret can no
+  longer be decrypted.
+- With the key set, `autoProvision: false` stops new users for that one
+  connection only. Any signed-in user can add another connection in a team of
+  their own, so the instance is then as closed as you trust every member.
+  Send `autoProvision: false` again on every later PUT, since an omitted field
+  sets it back to on.
 
 ## Outbound traffic: build time, not start time
 
