@@ -239,10 +239,11 @@ Two points remain. First, an address held by someone else blocks the GitHub
 login of its real owner until an admin steps in: the owner cannot link by
 e-mail. What the operator has to do depends on the holder. A password account
 signs in with the address, so changing it changes how that person signs in. An
-SSO holder's next SSO login writes the address back, so freeing it does not hold:
-remove the holder's account or its IdP identity, or have the owner sign in with
-GitHub right after the address is freed. The database is where the operator does
-this. Second, accounts that GitHub was linked to by e-mail before this
+SSO holder's next SSO login takes the address back: it writes it to the existing
+account or, after that account or its IdP identity was removed, creates or links
+a user with it while `autoProvision` is on and the team claims the domain. So
+free the address (in the database) and have the owner sign in with GitHub before
+the holder's next SSO login. Second, accounts that GitHub was linked to by e-mail before this
 change stay linked, and so does the team's IdP identity on them; review the
 users of a team that claimed a domain and unlink by hand what should not be
 there.
