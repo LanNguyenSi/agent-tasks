@@ -11,6 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
+import { Hono } from "hono";
 import { beforeAll, afterAll, afterEach, describe, it, expect, vi } from "vitest";
 import { barrier, groundingPostgres } from "../helpers/grounding-postgres.js";
 
@@ -96,6 +97,9 @@ import {
   upsertSsoConnection,
   upsertUserFromOidc,
 } from "../../src/services/sso.js";
+import { teamRouter } from "../../src/routes/teams.js";
+import { teamInviteRouter } from "../../src/routes/team-invites.js";
+import type { AppVariables } from "../../src/types/hono.js";
 
 let store: Awaited<ReturnType<typeof groundingPostgres>>;
 /** The client the services use and the tests read state with. */
@@ -854,6 +858,65 @@ describe("email link for a sub without an identity (real Postgres)", () => {
     expect(await teamsOf(user.id)).toEqual([other]);
     expect(await db.teamMember.count({ where: { teamId: c.teamId } })).toBe(0);
     expect(await db.user.count()).toBe(usersBefore);
+  });
+
+  /**
+   * The team routes as the real handlers run them, with the caller named by a
+   * header instead of a session (the session layer is not what is tested here).
+   */
+  function teamApi() {
+    const a = new Hono<{ Variables: AppVariables }>();
+    a.use("*", async (c, next) => {
+      c.set("actor", { type: "human", userId: c.req.header("x-test-user")! } as AppVariables["actor"]);
+      await next();
+    });
+    a.route("/api", teamRouter);
+    a.route("/api/team-invites", teamInviteRouter);
+    return (as: string, method: string, path: string, body?: unknown) =>
+      a.request(path, {
+        method,
+        headers: { "x-test-user": as, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+  }
+
+  // The chain: a team admin claims a domain, adds a victim by id, and signs in
+  // through the team's IdP with the victim's email, verified. The link rule
+  // only needs a membership, so what keeps the victim's account unlinked is
+  // that adding someone is an invite until the victim accepts it.
+  it.each([
+    ["while the invite is still open", "pending", null],
+    ["after the victim declined", "declined", null],
+    ["after the victim accepted (the one way in)", "accepted", "linked"],
+  ] as const)("a team admin adding a victim by id cannot link the victim's account %s", async (_label, step, expected) => {
+    const { user: victim, email, domain } = await localUser();
+    const attacker = await db.user.create({ data: { login: `mallory-${U()}`, name: "Mallory" } });
+    const c = await connection(`https://idp-${U()}.example.com`, { emailDomains: [domain], autoProvision: true });
+    await db.teamMember.create({ data: { teamId: c.teamId, userId: attacker.id, role: "ADMIN" } });
+    const api = teamApi();
+
+    const added = await api(attacker.id, "POST", `/api/teams/${c.teamId}/members`, { userId: victim.id });
+    expect(added.status).toBe(201);
+    const { invite } = (await added.json()) as { invite: { id: string } };
+    if (step !== "pending") {
+      const answered = await api(victim.id, "POST", `/api/team-invites/${invite.id}/${step === "declined" ? "decline" : "accept"}`);
+      expect(answered.status).toBe(200);
+    }
+    const sub = `mallory-sub-${U()}`;
+    const usersBefore = await db.user.count();
+
+    const result = await login(c, sub, { email, email_verified: true, name: "Mallory" });
+
+    if (expected === "linked") {
+      expect(userId(result)).toBe(victim.id);
+      expect((await identity(sub))?.userId).toBe(victim.id);
+    } else {
+      expect(result).toMatchObject({ refused: "email_link_not_member", userId: victim.id });
+      expect(await identity(sub)).toBeNull();
+      expect(await db.userIdentity.count({ where: { userId: victim.id } })).toBe(0);
+      expect(await db.teamMember.count({ where: { teamId: c.teamId, userId: victim.id } })).toBe(0);
+      expect(await db.user.count()).toBe(usersBefore);
+    }
   });
 
   it("provisions a new user on a claimed domain as HUMAN_MEMBER when autoProvision is on", async () => {

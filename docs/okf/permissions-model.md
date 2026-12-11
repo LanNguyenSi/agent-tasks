@@ -3,7 +3,7 @@ type: invariant
 title: "Permissions: team roles, project roles, write tier and token scopes"
 description: "Humans are authorized by a team role or a per-project share role, agents by their team and token scopes; hasProjectAccess, requireProjectWrite and hasProjectRole are the three tiers, approval needs only the write tier, and concrete workflow roles are human-only."
 tags: [permissions, roles, scopes, access, invites]
-timestamp: 2026-12-09T12:07:12Z
+timestamp: 2026-12-11T07:42:44Z
 sources:
   - backend/prisma/schema.prisma
   - backend/src/services/team-access.ts
@@ -14,6 +14,10 @@ sources:
   - backend/src/routes/projects.ts
   - backend/src/routes/invites.ts
   - backend/src/routes/teams.ts
+  - backend/src/routes/team-invites.ts
+  - backend/src/services/team-invites.ts
+  - backend/src/lib/request-origin.ts
+  - backend/src/app.ts
   - backend/src/routes/agent-tokens.ts
   - backend/src/services/agent-token-service.ts
   - backend/src/routes/sso.ts
@@ -24,6 +28,8 @@ sources:
 ---
 
 **Three kinds of principal** (`backend/prisma/schema.prisma`): a human holds at most one team role per team (`TeamMember.role`, enum `MemberRole`: `ADMIN`, `HUMAN_MEMBER` as the default, `REVIEWER`) and may hold a per-project role on a project of another team (`ProjectMember.role`, enum `ProjectMemberRole`: `PROJECT_VIEWER`, `PROJECT_CONTRIBUTOR`, `PROJECT_ADMIN`), granted by accepting a `ProjectInvite` share link. An agent token (`AgentToken`) belongs to one team, was created by one user, and carries a `scopes` string array; it has no role. An agent token never satisfies a concrete role (`hasProjectRole` returns false for it); scope checks apply to agent tokens only, and routes behind `requireScope` refuse humans.
+
+**Team membership is consent based** (`backend/src/routes/teams.ts`, `backend/src/routes/team-invites.ts`, `backend/src/services/team-invites.ts`): a `TeamMember` row written since this change exists only for a user who agreed to it (rows from before it were made without asking, a residual in `docs/enterprise-sso.md`). `POST /teams/:id/members` (team `ADMIN` only, humans only) changes the role of an existing member at once (`201 { member }`, audit `team.member_role_changed` when the role changed); for any other existing user it creates or renews the one open `TeamInvite` per team and user (`201 { invite }`, seven days, audit `team.invite_created`) and writes no membership, and an unknown user id is 404. The invited human lists their open invites (`GET /team-invites`, `/api/team-invites` in app.ts) and accepts or declines them by id (`POST /team-invites/:id/accept` and `/decline`); agents get 403. Both are bodyless POSTs, so `app.ts` refuses a request whose `Origin` header is present and not in `CORS_ORIGINS` (`null` included) with 403 before the session is read (`hasForeignOrigin`, `backend/src/lib/request-origin.ts`, the same rule `POST /auth/logout` applies); no `Origin` header passes. Accepting deletes the invite with one `DELETE ... RETURNING` and writes the membership with the invited role (insert with `ON CONFLICT DO NOTHING`, an existing membership keeps its role) in the same transaction; a repeated invite takes a new id; an invite that is unknown, someone else's, expired, withdrawn, already used, or whose inviter is no longer an admin of that team answers the same 404, and two concurrent answers (or an accept against a withdrawal) end with exactly one winner. Team admins list and withdraw their team's open invites (`GET /teams/:id/invites`, `DELETE /teams/:id/invites/:inviteId`). Each step writes an audit event (`team.invite_created`, `team.invite_accepted`, `team.invite_declined`, `team.invite_revoked`). The other `TeamMember` writers add only the caller: team creation (the creator as `ADMIN`) and SSO auto-provisioning at the user's own login (`backend/src/services/sso.ts`). The SSO email-link rule (`email_link_not_member`) relies on this: a team cannot make a user a member without the user.
 
 **Access tiers** (`backend/src/services/team-access.ts`):
 

@@ -10,7 +10,8 @@ Authoritative source: [`backend/prisma/schema.prisma`](../backend/prisma/schema.
 | `UserIdentity` | Federated provider link (`provider`, `providerUserId`). Used for OIDC/SSO. |
 | `Team` | Top-level tenant. Owns projects, agent tokens, members, and an optional `SsoConnection`. |
 | `SsoConnection` | Per-team OIDC config. Encrypted `clientSecretEnc`, email-domain routing. |
-| `TeamMember` (`MemberRole = ADMIN \| HUMAN_MEMBER \| REVIEWER`) | Membership of a `User` in a `Team`. |
+| `TeamMember` (`MemberRole = ADMIN \| HUMAN_MEMBER \| REVIEWER`) | Membership of a `User` in a `Team`. Every row written since the consent change exists only for a user who agreed: the creator of the team, a user who accepted a `TeamInvite`, or a user who signed in through the team's SSO connection with `autoProvision` on. Rows from before that change were made without asking (see the residual in `docs/enterprise-sso.md`). |
+| `TeamInvite` | An open offer of team membership to one existing `User` (team, invited user, `MemberRole`, inviting user, `expiresAt`). At most one per team and user. Accepting it writes the `TeamMember` row and deletes the invite in one transaction; declining or withdrawing only deletes it. |
 | `AgentToken` | First-class actor for agents. Hashed token, `scopes[]`, expiry, revocation. Appears as creator / claimant / reviewer / commenter / artifact-author wherever a human `User` could appear. |
 
 ## Project layer
@@ -75,6 +76,7 @@ Acking a signal sets `acknowledgedAt`. When a task lands in a terminal state, `a
 Team
  ├── TeamMember --> User
  │                   └── UserIdentity
+ ├── TeamInvite --> User (invited user, inviting user)
  ├── AgentToken
  ├── SsoConnection
  └── Project

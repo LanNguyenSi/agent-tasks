@@ -53,6 +53,8 @@ model User {
   projectMembersInvited  ProjectMember[] @relation("ProjectMemberInviter")
   projectInvitesCreated  ProjectInvite[] @relation("ProjectInviteCreator")
   projectInvitesConsumed ProjectInvite[] @relation("ProjectInviteConsumer")
+  teamInvitesReceived    TeamInvite[]    @relation("TeamInviteInvitee")
+  teamInvitesSent        TeamInvite[]    @relation("TeamInviteInviter")
 
   @@map("users")
 }
@@ -67,6 +69,7 @@ model Team {
   updatedAt DateTime @updatedAt
 
   members       TeamMember[]
+  invites       TeamInvite[]
   projects      Project[]
   tokens        AgentToken[]
   ssoConnection SsoConnection?
@@ -141,6 +144,33 @@ enum MemberRole {
   ADMIN
   HUMAN_MEMBER
   REVIEWER
+}
+
+// An open offer of team membership to one existing user. Membership exists
+// only once the invited user accepts it (a TeamMember row is written then, in
+// the same transaction that deletes the invite), so every reader of
+// `team_members` keeps meaning "this user consented". Accept, decline and
+// withdraw all delete the row; the audit log keeps the trail. At most one open
+// invite per (team, user): inviting again refreshes it.
+model TeamInvite {
+  id          String     @id @default(uuid())
+  teamId      String
+  // The invited user; only this user can accept or decline.
+  userId      String
+  role        MemberRole @default(HUMAN_MEMBER)
+  invitedById String
+  expiresAt   DateTime
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  team      Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User @relation("TeamInviteInvitee", fields: [userId], references: [id], onDelete: Cascade)
+  invitedBy User @relation("TeamInviteInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+  @@index([invitedById])
+  @@map("team_invites")
 }
 
 // ── Agent Tokens ─────────────────────────────────────────────────────────────

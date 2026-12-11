@@ -22,6 +22,7 @@ vi.mock("../../src/lib/api", () => ({
   getAvailableScopes: vi.fn(),
   updateDelegationSettings: vi.fn(),
   getGithubTokenHealth: vi.fn(),
+  getMyTeamInvites: vi.fn().mockResolvedValue([]),
 }));
 
 import SettingsPageRaw from "../../src/app/settings/page";

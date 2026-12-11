@@ -79,6 +79,19 @@ export type AuditAction =
   | "project.invite_consumed"
   | "project.invite_revoked"
   | "project.member_removed"
+  // Team membership is consent based: an admin's add only creates an invite
+  // (services/team-invites.ts), and the invited user accepts or declines it
+  // themselves. Payloads carry ids and the role, never the invitee's email:
+  // { teamId, inviteId, inviteeId, role } plus `invitedById` on accept and
+  // decline, `invitedRole` on accept (`role` is then the role the user holds),
+  // and `refreshed` on create. `team.member_role_changed` is an
+  // admin changing the role of someone who already is a member:
+  // { teamId, userId, from, to }.
+  | "team.invite_created"
+  | "team.invite_accepted"
+  | "team.invite_declined"
+  | "team.invite_revoked"
+  | "team.member_role_changed"
   // Auto-flip emitted by the invite accept-handler when the first
   // ProjectMember consumes an invite on a previously-soloMode project.
   // soloMode bypasses the distinct-reviewer gate; once a second human is

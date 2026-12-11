@@ -90,13 +90,15 @@ Three checks protect against the most common IdP-linked-account attacks:
    profile update and no membership are written, and one
    `user.sso_email_link_refused` audit event records the user, team and
    connection ids (never the email or the `sub`). This stops a team that
-   claimed a domain from linking users it has not added to the team. It is
-   not a proof of ownership of the account: a team `ADMIN` can add any
-   existing user to the team by id (`POST /api/teams/:id/members`, which
-   needs no consent from that user) and can then link that user by email on
-   a domain the team claimed, so the check does not protect against an
-   admin of a team that controls the IdP and the domain claim (see the
-   residual below).
+   claimed a domain from linking users it has not added to the team. A team
+   `ADMIN` cannot add an existing user on their own: `POST /api/teams/:id/members`
+   only creates an invite for a user who is not a member yet, and the
+   membership exists once that user accepts it (see the paragraph on team
+   membership consent after rule 4), so a user who never accepted, or
+   declined, stays unlinkable through the team. The check is still not a proof of
+   ownership of the account: a user who accepted an invite from a team that
+   controls the IdP and the domain claim can be linked by that team (see the
+   residuals below).
 2. **Domain uniqueness across teams.** A domain can only be claimed by one
    SSO connection. Public free-mail domains (`gmail.com`, `outlook.com`, and
    a few others) are blocked outright. This prevents one team from silently
@@ -166,15 +168,54 @@ not own as long as no other connection holds it. That team can route
 `GET /auth/sso/discover` for the domain to its own IdP, and, with
 `autoProvision` on, provision new users with an address on that domain.
 
-Residual, membership without consent: a team `ADMIN` can add any existing
-user to the team by id with `POST /api/teams/:id/members`; the user is not
-asked. Together with the missing DNS proof this leaves a known risk: an admin
-who claims a domain nobody else holds, adds an existing user by id and then
-signs in through their own IdP with that user's verified email is linked to
-that user's account (and reaches everything the user can reach). The
-membership check only stops a team from linking users it has not added.
-Closing this needs consent-based membership for existing users or DNS
-ownership proof for claimed domains.
+Team membership consent: a user becomes a member only by accepting an invite. `POST /api/teams/:id/members` (team
+`ADMIN` only) no longer adds a user who is not a member: it creates, or
+renews, one open invite per team and user (`201 { invite }`, seven days, the
+invited role) and writes no `TeamMember` row. The invited user lists their
+invites (`GET /api/team-invites`) and accepts or declines them
+(`POST /api/team-invites/:id/accept` and `/decline`, humans only, only their
+own; a request with an `Origin` header that is not in `CORS_ORIGINS`, `null`
+included, is refused with `403`, so a page on a same-site sibling origin cannot
+answer an invite for a signed-in user); accepting creates the membership with the invited role and consumes the
+invite in one transaction. An invite that is unknown, someone else's, expired,
+withdrawn or already used answers the same `404`, and so does one whose
+inviter is no longer an admin of the team when it is accepted. Team admins
+list and withdraw the open invites of their team (a repeated invite renews the
+invite under a new id, so an accept aimed at the old id never grants a role
+that was not shown)
+(`GET /api/teams/:id/invites`, `DELETE /api/teams/:id/invites/:inviteId`). For
+a user who already is a member the same route changes the role at once (`201 {
+member }`): that user agreed to the team already. Every step writes an audit
+event (`team.invite_created`, `team.invite_accepted`, `team.invite_declined`,
+`team.invite_revoked`, `team.member_role_changed`). So the chain "claim a
+domain, add a victim by id, sign in through the team's IdP with the victim's
+verified email" no longer links the victim's account, neither while the
+invite is open nor after it was declined; the SSO link rule itself is
+unchanged and still needs a membership.
+
+Residual, memberships from before this change: they were created by the old
+route without asking the user and they stay. A team `ADMIN` who controls the IdP
+and a claimed domain can link any such member by email. Review who is a member
+of a team with an SSO connection and remove the ones that should not be (there
+is no removal route yet, so this is done in the database).
+
+Residual, consent to a hostile team: a user who accepts an invite from a team
+that controls an IdP and a claimed domain can then be linked by that team by
+email. A domain claim has no ownership proof (see "Residual, domain claims"),
+and the invite shows the team name and slug and the inviter (the card also says that
+a team with its own single sign-on can sign you in through it once you are a member).
+
+Residual, an address on a claimed domain: the SSO login of a team that claimed
+a domain can create a user with an address on that domain (`autoProvision`),
+whoever owns that address. When the real owner later signs in with GitHub, the
+sign-in adopts that user row by email (`backend/src/services/user.ts`) and the
+identity of the team's IdP keeps working on it. This route does not involve an
+invite and is not changed by the consent rule; the missing ownership proof for a
+claimed domain is what lets it happen.
+
+Residual, no consent for SSO provisioning: `autoProvision` still adds a user
+who signs in through the team's own IdP as `HUMAN_MEMBER`; that is the user's
+own login, not an admin adding someone.
 
 Residual, identities: identities are keyed by `sub` alone. The first connection that
 asserts a `sub` that has never been seen claims it, so an IdP of another
@@ -338,7 +379,7 @@ Login-flow endpoints are public:
 | PUT returns `400 Domain ... is a public mail provider` | `gmail.com`, `outlook.com`, etc. cannot be claimed. Use your company's own domain. |
 | Login redirect lands on `/auth/error?reason=sso_unavailable` | OIDC discovery failed at login time (network, IdP outage). Check backend logs for the sanitized error message. |
 | Login redirect lands on `/auth/error?reason=state_mismatch` | State/nonce cookies were dropped or tampered with. Usually means a cross-origin cookie issue — verify `BACKEND_URL` matches the origin serving the backend. |
-| Login redirect lands on `/auth/error?reason=not_provisioned` | The SSO connection has `autoProvision=false` and the user isn't already a member of the team (also when the user already has an SSO identity or a matching account), or the login matched an existing account only by its verified, claimed email and that account is not a member of the team (with `autoProvision` on or off; a `user.sso_email_link_refused` audit event is written). Add them via the normal team-member flow first. |
+| Login redirect lands on `/auth/error?reason=not_provisioned` | The SSO connection has `autoProvision=false` and the user isn't already a member of the team (also when the user already has an SSO identity or a matching account), or the login matched an existing account only by its verified, claimed email and that account is not a member of the team (with `autoProvision` on or off; a `user.sso_email_link_refused` audit event is written). Have a team admin invite them (`POST /api/teams/:id/members`) and accept the invite first. |
 | Login redirect lands on `/auth/error?reason=sso_identity_conflict` | The IdP's `sub` already belongs to an identity minted by a connection with a different issuer, or the identity's connection is unset, was deleted (also deleted and recreated) or changed its issuer. The login is refused on purpose (see "What stops account takeover"); an operator rebinds the identity row by hand. |
 | Login redirect lands on `/auth/error?reason=sso_failed` | Generic fall-through; check backend logs. ID token verification failures (bad signature, wrong audience, expired, nonce mismatch) land here, and so does a login that was in flight while its connection's issuer was changed or the connection was deleted (`SSO connection changed during login`), and the second of two parallel first logins of one new user (unique constraint on the login name); the user starts the login again. |
 | Login redirect lands on `/auth/error?reason=bad_request` | The callback arrived without a `code`, or without the transient state/nonce/PKCE cookies. Usually a cookie that was blocked or expired (the cookies live 10 minutes), or the callback URL was opened directly. |

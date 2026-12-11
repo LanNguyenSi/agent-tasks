@@ -7,6 +7,7 @@ import type { Actor } from "../types/auth.js";
 import type { AppVariables } from "../types/hono.js";
 import { forbidden, notFound } from "../middleware/error.js";
 import { logAuditEvent } from "../services/audit.js";
+import { inviteOrChangeRole } from "../services/team-invites.js";
 import { listUserRepos } from "../services/github-sync.js";
 import { readGithubToken } from "../services/github-token-crypto.js";
 import { ensureDefaultBoardForProject } from "../services/board-default.js";
@@ -193,7 +194,12 @@ teamRouter.patch("/teams/:id", zValidate("json", renameTeamSchema, { message: tr
   return c.json({ team: updated });
 });
 
-// ── Invite member (by GitHub login) ──────────────────────────────────────────
+// ── Add a member: invite, or change the role of an existing member ───────────
+//
+// Nobody is put into a team without their consent: for a user who is not a
+// member this creates (or renews) an open invite that the user accepts or
+// declines themselves (routes/team-invites.ts). A member's role change takes
+// effect at once, since they agreed to the team already.
 
 teamRouter.post(
   "/teams/:id/members",
@@ -218,13 +224,15 @@ teamRouter.post(
 
     const { userId, role } = c.req.valid("json");
 
-    const member = await prisma.teamMember.upsert({
-      where: { teamId_userId: { teamId: team.id, userId } },
-      update: { role },
-      create: { teamId: team.id, userId, role },
+    const result = await inviteOrChangeRole({
+      teamId: team.id,
+      actorUserId: actor.userId,
+      userId,
+      role,
     });
-
-    return c.json({ member }, 201);
+    if (result.kind === "user_not_found") return notFound(c);
+    if (result.kind === "member") return c.json({ member: result.member }, 201);
+    return c.json({ invite: result.invite }, 201);
   },
 );
 
