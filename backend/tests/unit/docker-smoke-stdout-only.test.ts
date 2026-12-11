@@ -1,22 +1,22 @@
-// Guard: the two compared values of tools/backend-docker-smoke.sh hold stdout
+// Guard: the three compared values of tools/backend-docker-smoke.sh hold stdout
 // only.
 //
-// The smoke asks the migrate image for its uid (`docker run --entrypoint id
-// <image> -u`) and asks a probe container whether its fetch was rejected, then
-// compares both answers: `is_root_uid "${migrate_uid}"` and
+// The smoke asks the migrate image and the backend container for their uid and
+// asks a probe container whether its fetch was rejected, then compares the
+// answers: `is_root_uid "${migrate_uid}"`, `is_root_uid "${backend_uid}"` and
 // `[ "${probe_out}" = "PROBE_REJECTED" ]`. While these commands ran with
 // `2>&1` inside the substitution, anything Docker or Node wrote to stderr
 // (a daemon warning on a healthy run included) became part of the compared
 // value: the uid check read it as "unreadable" and failed, and the probe
 // comparison no longer matched, so the run failed for a reason that has
-// nothing to do with the image. The stderr of both commands must stay out of
+// nothing to do with the image. The stderr of these commands must stay out of
 // the values and must still reach the output of a failing run (the command
 // inherits the script's stderr).
 //
 // The script is driven through its real entry with a stub `docker` first on
-// PATH that answers the calls up to the two checks and then refuses the
-// offline migrate start, so every case ends at a known point. What a case
-// asserts is the script's own output and exit code.
+// PATH. The migrate-uid and probe cases end where the stub refuses the offline
+// migrate start; the backend-uid cases run on through the backend checks. What
+// a case asserts is the script's own output and exit code.
 //
 // Regression no existing test catches: prod-images-non-root.test.ts parses the
 // Dockerfiles and never runs the script, and no test covers its gates at all,
@@ -38,8 +38,9 @@ const SMOKE = path.join(REPO_ROOT, "tools", "backend-docker-smoke.sh");
 
 const STUB = `#!/usr/bin/env bash
 # Stub docker for tools/backend-docker-smoke.sh: answers exactly the calls the
-# script makes on its way to the migrate-uid check and the egress probe, then
-# refuses the offline migrate start so the run stops at a known point.
+# script makes. By default it refuses the offline migrate start, so a run stops
+# at a known point after the migrate uid and the egress probe; STUB_OFFLINE_RC=0
+# lets the run go on through the backend checks to the end.
 # Every answer is configurable through STUB_* so one stub serves the table.
 if [ "$1" = "compose" ]; then
   shift
@@ -51,6 +52,7 @@ if [ "$1" = "compose" ]; then
       case "$svc" in
         migrate) echo "cid-migrate" ;;
         db) echo "cid-db" ;;
+        backend) echo "cid-backend" ;;
         *) echo "cid-other" ;;
       esac ;;
     *) exit 0 ;;
@@ -61,7 +63,7 @@ case "$1" in
   inspect)
     fmt="$3"; cid="$4"
     case "$cid" in
-      cid-migrate)
+      cid-migrate | *-offline-migrate)
         case "$fmt" in
           *Status*) echo "exited" ;;
           *ExitCode*) echo "0" ;;
@@ -69,10 +71,29 @@ case "$1" in
           *) echo "{}" ;;
         esac ;;
       cid-db) case "$fmt" in *Image*) echo "img-db" ;; *) echo "{}" ;; esac ;;
+      cid-backend)
+        case "$fmt" in
+          *Networks*) echo "" ;;
+          *traefik.enable*) echo "false" ;;
+          *Health.Status*) echo "healthy" ;;
+          *Healthcheck*) echo "yes" ;;
+          *Running*) echo "true" ;;
+          *RestartCount*) echo "0" ;;
+          *) echo "{}" ;;
+        esac ;;
       *) echo "{}" ;;
     esac ;;
   network | rm | rmi | logs) exit 0 ;;
-  exec) exit 0 ;;
+  exec)
+    if [ "$2" = "cid-backend" ] && [ "$3" = "id" ]; then
+      [ -n "\${STUB_BACKEND_UID_ERR:-}" ] && printf '%s\\n' "$STUB_BACKEND_UID_ERR" >&2
+      [ -n "\${STUB_BACKEND_UID_OUT:-}" ] && printf '%s\\n' "$STUB_BACKEND_UID_OUT"
+      exit "\${STUB_BACKEND_UID_RC:-0}"
+    fi
+    if [ "$2" = "cid-backend" ] && [ "$3" = "node" ]; then
+      echo '200 {"status":"ok","checks":{"database":{"status":"ok"}}}'
+    fi
+    exit 0 ;;
   run)
     entry=""
     detached=0
@@ -132,6 +153,7 @@ function runSmoke(env: Record<string, string>): { status: number | null; out: st
       // of one gate pass the other gate.
       STUB_UID_OUT: "1000",
       STUB_PROBE_OUT: "PROBE_REJECTED",
+      STUB_BACKEND_UID_OUT: "1000",
       ...env,
     },
   });
@@ -140,8 +162,8 @@ function runSmoke(env: Record<string, string>): { status: number | null; out: st
   return { status: res.status, out: `${out}${err}`, err };
 }
 
-// Every case ends the same way at the stub's refusal to start the offline
-// migrate container, except where the gate under test stops the run first.
+// Where the migrate-uid and probe cases end unless the gate under test stops the
+// run first: the stub's refusal to start the offline migrate container.
 const STOPPED_LATER = "could not start the migrate image for the offline run";
 
 interface SmokeCase {
@@ -154,6 +176,8 @@ interface SmokeCase {
   // substrings that must reach stderr: noise the run no longer compares but
   // still shows when it fails
   stderrWant: string[];
+  // exit code of the run; 1 unless the case runs through to the end
+  status?: number;
 }
 
 describe.each<SmokeCase>([
@@ -206,10 +230,32 @@ describe.each<SmokeCase>([
     notWant: [STOPPED_LATER],
     stderrWant: ["node: internal/modules/cjs failure"],
   },
+  {
+    name: "a backend uid on stdout with a daemon warning on stderr passes the run",
+    env: { STUB_OFFLINE_RC: "0", STUB_BACKEND_UID_ERR: "WARNING: overlay: quota unsupported" },
+    want: ["backend runs as uid 1000 (not root)", "PASS: "],
+    notWant: ["the backend container runs as uid"],
+    stderrWant: ["WARNING: overlay: quota unsupported"],
+    status: 0,
+  },
+  {
+    name: "an empty backend uid still fails although the command succeeded",
+    env: { STUB_OFFLINE_RC: "0", STUB_BACKEND_UID_OUT: "" },
+    want: ["the backend container runs as uid "],
+    notWant: ["PASS: "],
+    stderrWant: [],
+  },
+  {
+    name: "a backend uid read that fails still shows what the command said",
+    env: { STUB_OFFLINE_RC: "0", STUB_BACKEND_UID_OUT: "", STUB_BACKEND_UID_ERR: "Error response from daemon.", STUB_BACKEND_UID_RC: "1" },
+    want: ["could not read the uid of the backend container"],
+    notWant: ["PASS: "],
+    stderrWant: ["Error response from daemon."],
+  },
 ])("backend-docker-smoke.sh: $name", (c) => {
   it("reaches the expected verdict", () => {
     const { status, out, err } = runSmoke(c.env);
-    expect(status).toBe(1);
+    expect(status).toBe(c.status ?? 1);
     for (const want of c.want) expect(out).toContain(want);
     for (const absent of c.notWant) expect(out).not.toContain(absent);
     for (const want of c.stderrWant) expect(err).toContain(want);
