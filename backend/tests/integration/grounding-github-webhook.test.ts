@@ -486,3 +486,27 @@ it("HOOK a matched merge, an unmatched PR that is not a merge and an ignored eve
   expect(warn).not.toHaveBeenCalled();
   expect(await unmatchedRows({ projectId: f.projectId })).toHaveLength(0);
 });
+
+// ---------------------------------------------------------------------------
+// The raw delivery INSERT sets createdAt itself. Left to the column default
+// `now()`, Postgres writes the instant as the session's local wall clock into
+// the timestamp(3) column, so on a connection that is not UTC the row carries
+// a value shifted by the zone offset while every Prisma read of it treats the
+// column as UTC. Same failure class and the same guard as the merge
+// reservation (tests/integration/merge-reservation.test.ts).
+// ---------------------------------------------------------------------------
+it.each(["America/Los_Angeles", "Pacific/Kiritimati"])("HOOK stores createdAt as the real instant on a connection whose session time zone is %s", async (zone) => {
+  // One connection, so the SET holds for every statement of the delivery.
+  const tz = store.connect(1);
+  try {
+    await tz.$executeRawUnsafe(`SET TIME ZONE '${zone}'`);
+    const before = Date.now();
+    expect((await request(payload(), "tz", app(tz))).status).toBe(200);
+    const stored = await store.db.groundingGithubWebhookDelivery.findUniqueOrThrow({ where: { deliveryId: `${prefix}:tz` } });
+    // Prisma reads timestamp(3) as UTC, so a value the session zone had written
+    // is off by the whole offset (hours), never by seconds.
+    expect(Math.abs(stored.createdAt.getTime() - before)).toBeLessThan(60_000);
+  } finally {
+    await tz.$disconnect();
+  }
+});

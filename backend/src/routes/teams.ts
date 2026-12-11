@@ -119,7 +119,7 @@ teamRouter.post("/teams", zValidate("json", createTeamSchema, { message: true })
   });
 
   await logAuditEvent({
-    action: "project.created",
+    action: "team.created",
     actorId: actor.userId,
     payload: { teamId: team.id, teamName: team.name },
   });
@@ -183,10 +183,12 @@ teamRouter.patch("/teams/:id", zValidate("json", renameTeamSchema, { message: tr
     data: { name },
   });
 
-  // Team creation logs its event as "project.created" with a team payload;
-  // the rename follows that convention with { teamId, from, to }.
+  // Team lifecycle is audited under the `team.` prefix (team.created on
+  // POST, team.renamed here) with a team payload; neither write carries a
+  // projectId. Rows written before the rename keep `project.created` /
+  // `project.updated` and were not migrated.
   void logAuditEvent({
-    action: "project.updated",
+    action: "team.renamed",
     actorId: actor.userId,
     payload: { teamId: team.id, from: team.name, to: updated.name },
   });

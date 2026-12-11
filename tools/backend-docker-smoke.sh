@@ -199,10 +199,16 @@ migrate_image=$(docker inspect -f '{{.Image}}' "${migrate_cid}" 2>/dev/null) || 
 if [ -z "${migrate_image}" ]; then
   fail "could not resolve the image of the migrate container" migrate db
 fi
-if ! migrate_uid=$(docker run --rm --entrypoint id "${migrate_image}" -u 2>&1); then
+# The compared value is stdout only: `id -u` prints the uid there, while
+# anything Docker itself writes to stderr (a daemon warning, an error) must
+# not become part of it. On a failing run that stderr still reaches the
+# output of the smoke run, since the command inherits the script's stderr.
+if ! migrate_uid=$(docker run --rm --entrypoint id "${migrate_image}" -u); then
   echo "${migrate_uid}" >&2
   fail "could not read the uid of the migrate image (docker run --entrypoint id <image> -u)" migrate db
 fi
+# stdout said success but carried no usable uid: is_root_uid reads anything but
+# a plain positive number as root, so an empty or unreadable value fails here.
 if is_root_uid "${migrate_uid}"; then
   fail "the migrate image runs as uid '${migrate_uid}' (root or unreadable); Dockerfile.migrate needs a USER instruction naming an unprivileged account" migrate db
 fi
@@ -248,7 +254,10 @@ until docker exec "${offline_db}" pg_isready -h 127.0.0.1 -U agent_tasks -d agen
   sleep "${POLL_INTERVAL_SECS}"
 done
 probe_js="fetch('https://binaries.prisma.sh/', { signal: AbortSignal.timeout(8000) }).then(() => console.log('PROBE_REACHED'), (e) => console.log(e && e.name === 'TimeoutError' ? 'PROBE_TIMEOUT' : 'PROBE_REJECTED'))"
-if ! probe_out=$(docker run --rm --network "${offline_net}" --entrypoint node "${migrate_image}" -e "${probe_js}" 2>&1); then
+# Same split as the uid check above: the probe's verdict is its stdout, and a
+# Node error the probe prints on a rejected fetch lands on stderr, which
+# reaches the output of the smoke run but must not be compared here.
+if ! probe_out=$(docker run --rm --network "${offline_net}" --entrypoint node "${migrate_image}" -e "${probe_js}"); then
   echo "${probe_out}" >&2
   fail "the egress probe container did not run, so the offline network is unproven" migrate
 fi

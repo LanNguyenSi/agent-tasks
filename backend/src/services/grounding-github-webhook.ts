@@ -15,6 +15,7 @@ import { applyGithubObservedContext, type GithubObservedContextChange } from "./
 import { pickMergeTargetStatus } from "./github-webhook.js";
 import { createInitialStatus } from "./task-status-input.js";
 import { createTaskAvailableSignalsInTx } from "./task-signal.js";
+import { utcTimestampSql } from "./task-merge-reservation.js";
 import { maybeDeliverSignalWebhooks } from "./signal.js";
 
 export class GroundingGithubWebhookError extends Error {
@@ -99,9 +100,12 @@ export class GroundingGithubWebhookService {
     const signals: Signal[] = [];
     const result = await groundingTransaction(this.db, async tx => {
       signals.length = 0; // the callback may be retried on a serialization failure
+      // createdAt is bound, not left to the column default `now()`: a Date
+      // bound through utcTimestampSql is the same instant whatever the session
+      // time zone of the connection is, while `now()` follows that zone.
       const inserted = await tx.$queryRaw<{ deliveryId: string }[]>`
-        INSERT INTO grounding_github_webhook_deliveries ("deliveryId", event, fingerprint)
-        VALUES (${input.deliveryId}, ${input.event}, ${fingerprint})
+        INSERT INTO grounding_github_webhook_deliveries ("deliveryId", event, fingerprint, "createdAt")
+        VALUES (${input.deliveryId}, ${input.event}, ${fingerprint}, ${utcTimestampSql(new Date())})
         ON CONFLICT ("deliveryId") DO NOTHING RETURNING "deliveryId"
       `;
       const delivery = await tx.groundingGithubWebhookDelivery.findUniqueOrThrow({ where: { deliveryId: input.deliveryId } });
