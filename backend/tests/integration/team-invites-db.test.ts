@@ -76,6 +76,10 @@ function call(
   });
 }
 
+/** The same request as the browser sends it: the session as a cookie, no Authorization header. */
+const callByCookie = (who: Person, method: string, path: string, origin: string) =>
+  call("anonymous", method, path, undefined, { cookie: `session=${who.token}`, origin });
+
 const invite = (admin: Person, teamId: string, userId: string, role?: string) =>
   call(admin, "POST", `/api/teams/${teamId}/members`, { userId, ...(role ? { role } : {}) });
 
@@ -379,28 +383,28 @@ describe("the invited user's routes", () => {
     ["decline", "a foreign origin", "http://evil.example"],
     ["decline", "the null origin", "null"],
     ["decline", "an empty origin", ""],
-  ] as const)("%s with %s is refused with 403 and changes nothing", async (action, _label, origin) => {
+  ] as const)("%s by cookie with %s is refused with 403 and changes nothing", async (action, _label, origin) => {
     const admin = await person("admin");
     const target = await person("target");
     const teamId = await team(admin);
     const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
 
-    const res = await call(target, "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin });
+    const res = await callByCookie(target, "POST", `/api/team-invites/${created.invite.id}/${action}`, origin);
 
     expect(res.status).toBe(403);
     expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(1);
     expect(await members(teamId)).toHaveLength(1);
-    // Refused before the session is read: an anonymous caller gets the same 403, not a 401.
-    expect((await call("anonymous", "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin })).status).toBe(403);
+    // Without a cookie there is nothing to ride on: the request ends at authentication.
+    expect((await call("anonymous", "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin })).status).toBe(401);
   });
 
-  it.each(["accept", "decline"] as const)("%s with an allowed origin goes through", async (action) => {
+  it.each(["accept", "decline"] as const)("%s by cookie with an allowed origin goes through", async (action) => {
     const admin = await person("admin");
     const target = await person("target");
     const teamId = await team(admin);
     const created = (await (await invite(admin, teamId, target.id)).json()) as { invite: { id: string } };
 
-    const res = await call(target, "POST", `/api/team-invites/${created.invite.id}/${action}`, undefined, { origin: "http://localhost:3000" });
+    const res = await callByCookie(target, "POST", `/api/team-invites/${created.invite.id}/${action}`, "http://localhost:3000");
 
     expect(res.status).toBe(200);
     expect(await db.teamInvite.count({ where: { id: created.invite.id } })).toBe(0);

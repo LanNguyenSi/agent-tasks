@@ -30,7 +30,8 @@ import { projectInviteAdminRouter, inviteAcceptRouter, sharesAdminRouter } from 
 import { mcpRouter, setApp as setMcpApp } from "./routes/mcp.js";
 import { docsRouter } from "./routes/docs.js";
 import { ssoLoginRouter, ssoAdminRouter } from "./routes/sso.js";
-import { authMiddleware } from "./middleware/auth.js";
+import { authMiddleware, hasBearerCredential } from "./middleware/auth.js";
+import { extractSessionCookie } from "./services/session.js";
 import { rateLimit } from "./middleware/rate-limit.js";
 import { jsonBodyLimit } from "./middleware/json-body-limit.js";
 import { appErrorHandler } from "./lib/error-handler.js";
@@ -87,6 +88,34 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
       credentials: true,
     }),
   );
+
+  // Cross-origin guard for the session cookie. SameSite=Lax does not keep a
+  // same-site sibling origin (another subdomain) from sending a form POST
+  // that carries the cookie, and a state-changing route that needs no JSON
+  // body cannot tell it from the app's own. So a request that is not a safe
+  // method, carries a session cookie, carries no Bearer credential and has an
+  // Origin header outside `corsOrigins` (`null` and the empty string
+  // included) is refused here, before any session, database or handler runs.
+  // "Bearer" and "session cookie" mean what authMiddleware means by them
+  // (`hasBearerCredential`, `extractSessionCookie`): a request authMiddleware
+  // would authenticate by cookie is covered. A request with no Origin header
+  // (a non-browser caller) passes. `POST /api/auth/logout` is exempt: it
+  // always clears the cookie and applies this same check itself, ending the
+  // session only for an allowed or absent Origin. Login and register fall
+  // under the rule when they carry a cookie (a login from a foreign origin
+  // into a browser that holds a session is a login-CSRF); without a cookie
+  // they are untouched.
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method;
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return next();
+    if (c.req.path === "/api/auth/logout") return next();
+    if (hasBearerCredential(c.req.header("Authorization"))) return next();
+    if (extractSessionCookie(c.req.header("Cookie")) === null) return next();
+    if (hasForeignOrigin(c.req.header("Origin"), corsOrigins)) {
+      return c.json({ error: "forbidden", message: "Origin not allowed" }, 403);
+    }
+    return next();
+  });
 
   // Rate limiting on auth endpoints
   app.use("/api/auth/register", rateLimit({ windowMs: 60_000, max: 5 }));
@@ -152,17 +181,6 @@ export function createApp(corsOrigins: string, grounding?: GroundingAttemptsServ
   app.use("/api/workflows/*", authMiddleware);
   app.use("/api/boards/*", authMiddleware);
   app.use("/api/invites/*", authMiddleware);
-  // Accept and decline are bodyless POSTs that the session cookie alone
-  // authorizes, so a form on a same-site sibling origin could send them for a
-  // signed-in user. A request whose Origin header is present and not in
-  // CORS_ORIGINS (`null` included) is refused before the session is read; a
-  // request with no Origin header (a non-browser caller) passes.
-  app.use("/api/team-invites/*", async (c, next) => {
-    if (c.req.method === "POST" && hasForeignOrigin(c.req.header("Origin"), corsOrigins)) {
-      return c.json({ error: "forbidden", message: "Origin not allowed" }, 403);
-    }
-    return next();
-  });
   app.use("/api/team-invites/*", authMiddleware);
   app.use("/api/admin/*", authMiddleware);
   app.use("/api/github/*", authMiddleware);

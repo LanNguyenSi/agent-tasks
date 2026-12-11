@@ -85,7 +85,7 @@ The backend validates its environment at startup (`backend/src/config/index.ts`)
 | `PORT` | `3001` | Backend port |
 | `BACKEND_URL` | `http://localhost:3001` | Public backend origin, used for the OIDC callback URL |
 | `FRONTEND_URL` | `http://localhost:3000` | Redirect target after login |
-| `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins |
+| `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins: the CORS allowlist, and the list a cookie request must match: a state-changing request with the session cookie, no Bearer credential and a non-listed `Origin` header (`null` and empty included) is 403 |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | empty | GitHub OAuth login, connect and repo sync |
 | `GITHUB_WEBHOOK_SECRET` | empty | Webhook signature secret, see [webhook-setup.md](webhook-setup.md) |
 | `SSO_ENCRYPTION_KEY` | empty | Required before an SSO connection can be created, see [enterprise-sso.md](enterprise-sso.md) |

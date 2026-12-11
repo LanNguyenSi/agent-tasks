@@ -186,8 +186,9 @@ renews, one open invite per team and user (`201 { invite }`, seven days, the
 invited role) and writes no `TeamMember` row. The invited user lists their
 invites (`GET /api/team-invites`) and accepts or declines them
 (`POST /api/team-invites/:id/accept` and `/decline`, humans only, only their
-own; a request with an `Origin` header that is not in `CORS_ORIGINS`, `null`
-included, is refused with `403`, so a page on a same-site sibling origin cannot
+own; a request with the session cookie, no Bearer credential and an `Origin`
+header that is not in `CORS_ORIGINS`, `null` included, is refused with `403`
+(a Bearer request is not checked for its `Origin`), so a page on a same-site sibling origin cannot
 answer an invite for a signed-in user); accepting creates the membership with the invited role and consumes the
 invite in one transaction. An invite that is unknown, someone else's, expired,
 withdrawn or already used answers the same `404`, and so does one whose

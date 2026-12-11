@@ -24,6 +24,17 @@ function setActor(c: Context<{ Variables: AppVariables }>, actor: Actor): void {
 }
 
 /**
+ * Does this `Authorization` header make `authMiddleware` take the Bearer
+ * branch? Only the exact, case-sensitive prefix `Bearer ` does (the value
+ * after it may be empty). Anything else (`Basic`, `bearer`, an empty header)
+ * is ignored by the middleware, which then reads the session cookie. Every
+ * place that has to agree with the middleware on this asks here.
+ */
+export function hasBearerCredential(authorization: string | undefined): authorization is string {
+  return authorization?.startsWith("Bearer ") === true;
+}
+
+/**
  * Extracts and validates the actor from the request.
  * - Bearer token → AgentActor (API token)
  * - Session cookie → HumanActor (user session)
@@ -35,7 +46,7 @@ export async function authMiddleware(c: Context<{ Variables: AppVariables }>, ne
   // server-to-server callers like project-pilot that have no cookie jar).
   // We try AgentToken first — it's the canonical API path and a revoked
   // token must not fall through to be re-interpreted as a session.
-  if (authorization?.startsWith("Bearer ")) {
+  if (hasBearerCredential(authorization)) {
     const rawToken = authorization.slice(7).trim();
     const tokenHash = hashToken(rawToken);
 
@@ -104,7 +115,7 @@ export async function resolveRequestSession(
 ): Promise<ResolvedSession | null> {
   const authorization = c.req.header("Authorization");
 
-  if (authorization?.startsWith("Bearer ")) {
+  if (hasBearerCredential(authorization)) {
     const rawToken = authorization.slice(7).trim();
     const agentToken = await prisma.agentToken.findUnique({
       where: { tokenHash: hashToken(rawToken) },
