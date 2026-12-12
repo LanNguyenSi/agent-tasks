@@ -8,6 +8,13 @@ import { mismatch } from "./grounding-context.js";
 import { groundingTransaction, lockGroundingProjects, lockGroundingTaskUnderProject, assertNoGroundingReservation, invalidateGroundingContext } from "./grounding-transaction.js";
 
 /**
+ * The server itself as the writer of a context mutation, for work that no
+ * person or token asked for (a periodic sweep). Its audit row carries no
+ * `actorId` column value; the payload names it by `name`.
+ */
+export interface SystemActor { type: "system"; name: string }
+
+/**
  * Trusted server code only. Scope selection and action-specific authorization run
  * in the transaction after all parent locks. Callbacks must use the supplied db,
  * mutate only their selected scope, and perform no remote effects. Enrollment and
@@ -15,7 +22,7 @@ import { groundingTransaction, lockGroundingProjects, lockGroundingTaskUnderProj
  */
 export async function mutateGroundingContext<T>(client: PrismaClient, input: {
   projectIds: readonly string[];
-  audit: { actor: Actor; reason: string };
+  audit: { actor: Actor | SystemActor; reason: string };
   selectAndAuthorize: (db: Prisma.TransactionClient) => Promise<readonly string[]>;
   mutate: (db: Prisma.TransactionClient, tasks: readonly GroundingTask[]) => Promise<T>;
   /** A CAS/no-op result must commit without superseding an active attempt. */
@@ -42,7 +49,7 @@ export async function mutateGroundingContext<T>(client: PrismaClient, input: {
     if (input.didMutate?.(result) ?? true) {
       for (const task of tasks) await invalidateGroundingContext(db, task.id);
       for (const projectId of [...new Set(projectIds)].sort()) await logGroundingContextMutation(db, {
-        projectId, actorType: input.audit.actor.type, actorId: groundingActorId(input.audit.actor), reason: input.audit.reason.trim(), taskIds: tasks.filter(t => t.projectId === projectId).map(t => t.id),
+        projectId, actorType: input.audit.actor.type, actorId: input.audit.actor.type === "system" ? input.audit.actor.name : groundingActorId(input.audit.actor), reason: input.audit.reason.trim(), taskIds: tasks.filter(t => t.projectId === projectId).map(t => t.id),
       });
     }
     return result;

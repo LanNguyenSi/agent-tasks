@@ -109,6 +109,12 @@ export type AuditAction =
   // nothing was migrated.
   | "team.created"
   | "team.renamed"
+  // The periodic sweep (services/orphaned-claim-sweep.ts) released claims
+  // whose holder has no access any more. One event per former member and
+  // project it wrote, with no actor (the system did it): { teamId, userId,
+  // projectId, taskIds, claimsReleased, agentClaimsReleased }, ids and counts
+  // only. The grounding context row of the same write carries the system actor.
+  | "claims.orphan_released"
   // Auto-flip emitted by the invite accept-handler when the first
   // ProjectMember consumes an invite on a previously-soloMode project.
   // soloMode bypasses the distinct-reviewer gate; once a second human is

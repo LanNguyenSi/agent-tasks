@@ -133,6 +133,70 @@ function orphanedHolders(scope: FormerMember) {
   } satisfies Record<string, Prisma.TaskWhereInput>;
 }
 
+/**
+ * The former members to look at when no removal names one: every
+ * (team, person) that could own an orphaned claim, read from all tasks that
+ * hold a claim which still counts, by the rule of `selectHeldClaimTaskIds`.
+ * Each holder kind of `orphanedHolders` maps to the pair its scope would have:
+ *
+ *   - a person's own claim: the team of the project, the person;
+ *   - a token's claim: the team of the token and its creator (a revoked token
+ *     of that team), and the team of the project and the token's creator (a
+ *     token made for another team).
+ *
+ * This is only the list of whom to ask. It does not say who has lost access:
+ * a pair here may be an active member with a claim, and the decision stays in
+ * `orphanedHolders` through `orphanedClaimProjectIds` and
+ * `selectOrphanedClaims`, which every caller runs per pair. So the list may
+ * be longer than the orphaned claims, never shorter: a claim that an orphaned
+ * holder condition selects has the status condition and the holder of one of
+ * the four conditions below, and its pair is among the ones returned.
+ */
+export async function orphanedClaimCandidates(db: Pick<Prisma.TransactionClient, "task" | "workflow">): Promise<FormerMember[]> {
+  const claimed: Prisma.TaskWhereInput[] = [
+    { claimedByUserId: { not: null } },
+    { reviewClaimedByUserId: { not: null } },
+    { claimedByAgentId: { not: null } },
+    { reviewClaimedByAgentId: { not: null } },
+  ];
+  const workflowRows = await loadWorkflowRows(db, { project: { tasks: { some: { OR: claimed } } } });
+  const notTerminal = buildTaskStatusFilter(workflowRows, { kind: "terminal", match: "notIn" });
+  const inReview = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
+  const token = { select: { teamId: true, createdById: true } } as const;
+  const tasks = await db.task.findMany({
+    where: {
+      OR: [
+        { claimedByUserId: { not: null }, AND: [notTerminal] },
+        { reviewClaimedByUserId: { not: null }, AND: [inReview] },
+        { claimedByAgentId: { not: null }, AND: [notTerminal] },
+        { reviewClaimedByAgentId: { not: null }, AND: [inReview] },
+      ],
+    },
+    select: {
+      claimedByUserId: true,
+      reviewClaimedByUserId: true,
+      project: { select: { teamId: true } },
+      claimedByAgent: token,
+      reviewClaimedByAgent: token,
+    },
+    distinct: ["projectId", "claimedByUserId", "reviewClaimedByUserId", "claimedByAgentId", "reviewClaimedByAgentId"],
+  });
+  const pairs = new Map<string, FormerMember>();
+  const add = (teamId: string, userId: string | null | undefined) => {
+    if (userId) pairs.set(`${teamId}:${userId}`, { teamId, userId });
+  };
+  for (const task of tasks) {
+    add(task.project.teamId, task.claimedByUserId);
+    add(task.project.teamId, task.reviewClaimedByUserId);
+    for (const agent of [task.claimedByAgent, task.reviewClaimedByAgent]) {
+      if (!agent) continue;
+      add(agent.teamId, agent.createdById);
+      add(task.project.teamId, agent.createdById);
+    }
+  }
+  return [...pairs.values()].sort((a, b) => (a.teamId + a.userId).localeCompare(b.teamId + b.userId));
+}
+
 /** Projects with a task that names an orphaned holder, whether or not that claim still counts. */
 export async function orphanedClaimProjectIds(
   db: Pick<Prisma.TransactionClient, "task">,
