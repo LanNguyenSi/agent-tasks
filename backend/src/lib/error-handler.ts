@@ -5,7 +5,6 @@ import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import { AppError, errorCodeForName } from "./errors.js";
 import { logger } from "./logger.js";
-import { isConflictRetriesExhausted } from "../services/grounding-transaction.js";
 
 const HTTP_ERROR_CODES: Readonly<Record<number, string>> = {
   400: "validation_error",
@@ -98,37 +97,6 @@ export function unstorableTextResponse(err: Error, c: Context): Response | null 
   if (!form) return null;
   logger.warn({ method: c.req.method, path: c.req.path }, UNSTORABLE_TEXT[form].log);
   return c.json({ error: "validation_error", message: UNSTORABLE_TEXT[form].message }, 400);
-}
-
-/** What a caller of a claim or review-lock write is told to wait before it tries again after `claim_write_conflict`. */
-const CLAIM_WRITE_RETRY_AFTER_SECONDS = 1;
-
-/**
- * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
- * `/review/claim`, `/review/release`). Under many parallel writers the
- * database can resolve a serialization failure or a deadlock against the
- * write's transaction more often than `groundingTransaction` retries it. The
- * write then did not happen, so the answer is `409 claim_write_conflict` with a
- * `Retry-After`, not the 500 of an unexpected error. Every other error passes
- * on unchanged.
- */
-export function answerClaimWriteConflict<C extends Context>(handler: (c: C) => Promise<Response>): (c: C) => Promise<Response> {
-  return async (c) => {
-    try {
-      return await handler(c);
-    } catch (error) {
-      if (!isConflictRetriesExhausted(error)) throw error;
-      c.header("Retry-After", String(CLAIM_WRITE_RETRY_AFTER_SECONDS));
-      return c.json(
-        {
-          error: "claim_write_conflict",
-          message: "Many writers changed this task's claims at the same moment and the write did not go through. Nothing was changed; try again.",
-          retryAfterSeconds: CLAIM_WRITE_RETRY_AFTER_SECONDS,
-        },
-        409,
-      );
-    }
-  };
 }
 
 /**

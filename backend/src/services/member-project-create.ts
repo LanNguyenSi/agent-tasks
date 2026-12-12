@@ -58,8 +58,7 @@ export async function createProjectAsMember(
   }
 }
 
-/** The `meta.target` of a P2002: the column list, or the index name where the driver reports that. */
+/** The `meta.target` of a P2002 is the list of columns of the violated index. */
 function isTeamSlugTarget(target: unknown): boolean {
-  if (Array.isArray(target)) return target.includes("teamId") && target.includes("slug");
-  return typeof target === "string" && target.includes("teamId") && target.includes("slug");
+  return Array.isArray(target) && target.includes("teamId") && target.includes("slug");
 }

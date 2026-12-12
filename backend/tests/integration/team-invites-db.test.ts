@@ -2159,6 +2159,31 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect(await db.task.count({ where: { projectId: p.id, OR: [{ claimedByUserId: { not: null } }, { claimedByAgentId: { not: null } }, { reviewClaimedByUserId: { not: null } }] } })).toBe(0);
   }, 120_000);
 
+  it.each([
+    { step: "claim", as: "me", data: () => ({ status: "open" }) },
+    { step: "release", as: "me", data: (who: { me: string; reviewer: string }) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { step: "review/claim", as: "reviewer", data: () => ({ status: "review" }) },
+    { step: "review/release", as: "reviewer", data: (who: { me: string; reviewer: string }) => ({ status: "review", reviewClaimedByUserId: who.reviewer, reviewClaimedAt: new Date() }) },
+  ] as const)("$step with the database undoing every attempt as a serialization failure: 409 claim_write_conflict, nothing changed", async ({ step, data, as }) => {
+    const admin = await person("admin");
+    const me = await person("me");
+    const reviewer = await person("reviewer");
+    const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const row = await taskIn(p.id, data({ me: me.id, reviewer: reviewer.id }));
+    const before = await db.task.findUniqueOrThrow({ where: { id: row.id } });
+    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update_as_conflict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$`);
+    onTestFinished(async () => { await db.$executeRawUnsafe("DROP FUNCTION refuse_task_update_as_conflict() CASCADE"); });
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update_as_conflict BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${row.id}') EXECUTE FUNCTION refuse_task_update_as_conflict()`);
+
+    const res = await call(as === "me" ? me : reviewer, "POST", `/api/tasks/${row.id}/${step}`);
+
+    expect(res.status).toBe(409);
+    expect(res.headers.get("retry-after")).toBe("1");
+    expect(await res.json()).toMatchObject({ error: "claim_write_conflict", retryAfterSeconds: 1 });
+    expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toEqual(before);
+  });
+
   it("a database failure that is not a conflict still ends a claim and its release as a 500", async () => {
     const admin = await person("admin");
     const me = await person("me");

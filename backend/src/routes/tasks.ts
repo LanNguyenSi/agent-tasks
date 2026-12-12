@@ -642,7 +642,7 @@ const transitionSchema = z.object({
   // Optional justification surfaced in the audit payload when force=true.
   forceReason: z.string().max(500).optional(),
 });
-import { answerClaimWriteConflict } from "../lib/error-handler.js";
+import { answerClaimWriteConflict } from "../services/grounding-transaction.js";
 import {
   evaluateTransitionRules,
   RULE_MESSAGES,
