@@ -3,7 +3,7 @@ type: overview
 title: "agent-tasks system architecture"
 description: "Four independently-deployable components around one PostgreSQL store, with a stdio MCP surface as the agent entry point."
 tags: [architecture, backend, frontend, mcp, monorepo]
-timestamp: 2026-12-12T02:56:45Z
+timestamp: 2026-12-12T14:17:19Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -177,4 +177,4 @@ completion outcome.
 
 Related: `backend.md`, `frontend.md`, `mcp-server.md`, `mcp-bridge.md`, `task-lifecycle.md`.
 
-**Startup admission**: the real server awaits strict public-only configuration and database checks before listening or sweeping idempotency state. Enabled startup composes attempts, grouped completion, PR creation, migration and the effect-boundary check on the same database (`services/grounding-runtime.ts:92`). Disabled startup is available only with all grounding tables present and empty apart from unowned repository-fence rows, which ordinary GitHub-linked task writes create; any other history requires configured routing. See [configuration and upgrade](../grounding-migration.md).
+**Startup admission**: the real server awaits strict public-only configuration and database checks before listening or scheduling its periodic runs: the idempotency table sweep every 6 hours and the release of orphaned claims every 15 minutes (`backend/src/server.ts`, `claim-model.md`). Enabled startup composes attempts, grouped completion, PR creation, migration and the effect-boundary check on the same database (`services/grounding-runtime.ts:92`). Disabled startup is available only with all grounding tables present and empty apart from unowned repository-fence rows, which ordinary GitHub-linked task writes create; any other history requires configured routing. See [configuration and upgrade](../grounding-migration.md).
