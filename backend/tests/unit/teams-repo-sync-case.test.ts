@@ -457,9 +457,10 @@ describe("POST /teams/:id/sync: prune through the deletion service", () => {
     arrange();
     await sync();
     const admit = admitHook();
+    const adminDb = { $queryRaw: async () => [{ role: "ADMIN" }] };
 
-    expect(await admit({}, { teamId: TEAM_ID, githubRepo: "lannguyensi/retired" })).toBe(true);
-    expect(await admit({}, { teamId: TEAM_ID, githubRepo: "LanNguyenSi/RETIRED" })).toBe(true);
+    expect(await admit(adminDb, { teamId: TEAM_ID, githubRepo: "lannguyensi/retired" })).toBe(true);
+    expect(await admit(adminDb, { teamId: TEAM_ID, githubRepo: "LanNguyenSi/RETIRED" })).toBe(true);
   });
 
   it("the admit hook refuses a project that moved to another team", async () => {

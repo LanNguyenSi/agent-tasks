@@ -515,6 +515,61 @@ describe("sync prune re-checks each project inside its transaction", () => {
     });
   });
 
+  it.each([
+    ["demoted to a plain member", (userId: string, teamId: string) => db.teamMember.update({ where: { teamId_userId: { teamId, userId } }, data: { role: "HUMAN_MEMBER" } })],
+    ["removed from the team", (userId: string, teamId: string) => db.teamMember.delete({ where: { teamId_userId: { teamId, userId } } })],
+    ["still admin (control)", async () => undefined],
+  ])("the caller %s after the candidates were picked", async (label, change) => {
+    const { userId, teamId } = await seedTeam();
+    await seedProject(teamId, "LanNguyenSi/here");
+    const stale = [await seedProject(teamId, "lannguyensi/retired-a"), await seedProject(teamId, "lannguyensi/retired-b")];
+    gh.listUserRepos.mockResolvedValue([repo("LanNguyenSi/here")]);
+    shared.afterCandidates = async () => {
+      await change(userId, teamId);
+    };
+
+    const r = await sync(userId, teamId);
+
+    expect(r.status).toBe(200);
+    if (label.startsWith("still admin")) {
+      expect(r.body).toMatchObject({ pruned: 2, pruneSkipped: null });
+      for (const project of stale) expect(await db.project.findUnique({ where: { id: project.id } })).toBeNull();
+    } else {
+      expect(r.body).toMatchObject({ pruned: 0, pruneSkipped: "not_admin" });
+      expect(String(r.body.message)).toContain("only removed by a team admin");
+      for (const project of stale) expect(await db.project.findUnique({ where: { id: project.id } })).not.toBeNull();
+      expect(logAuditEvent).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an admin demoted after the first deletion keeps that deletion and its audit event, and the rest stays", async () => {
+    const { userId, teamId } = await seedTeam();
+    await seedProject(teamId, "LanNguyenSi/here");
+    const [first, second] = [randomUUID(), randomUUID()].sort() as [string, string];
+    await seedProject(teamId, "lannguyensi/retired-first", first);
+    await seedProject(teamId, "lannguyensi/retired-second", second);
+    gh.listUserRepos.mockResolvedValue([repo("LanNguyenSi/here")]);
+    await db.$executeRawUnsafe(
+      `CREATE FUNCTION demote_after_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE team_members SET role = 'HUMAN_MEMBER' WHERE "teamId" = OLD."teamId"; RETURN OLD; END $$`,
+    );
+    await db.$executeRawUnsafe(`CREATE TRIGGER demote_after_delete AFTER DELETE ON projects FOR EACH ROW EXECUTE FUNCTION demote_after_delete()`);
+    let r;
+    try {
+      r = await sync(userId, teamId);
+    } finally {
+      await db.$executeRawUnsafe("DROP TRIGGER demote_after_delete ON projects");
+      await db.$executeRawUnsafe("DROP FUNCTION demote_after_delete()");
+    }
+
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ pruned: 1, pruneSkipped: "not_admin" });
+    expect(await db.project.findUnique({ where: { id: first } })).toBeNull();
+    expect(await db.project.findUnique({ where: { id: second } })).not.toBeNull();
+    expect(vi.mocked(logAuditEvent).mock.calls[0]![0]).toMatchObject({
+      payload: { candidateProjectIds: [first, second], deletedProjectIds: [first], deletedCount: 1 },
+    });
+  });
+
   it("a stale project whose binding differs from a listed repo only in letter case is never a candidate", async () => {
     const { userId, teamId } = await seedTeam();
     const cased = await seedProject(teamId, "lannguyensi/here");
