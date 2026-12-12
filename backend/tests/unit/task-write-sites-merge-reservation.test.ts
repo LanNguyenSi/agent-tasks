@@ -83,7 +83,7 @@ const GUARD = /withNoLiveMergeReservation|taskStatusCasWhere/;
 const ALLOWED_WITHOUT_PREDICATE: Array<{ file: string; snippet: string; count: number; reason: string }> = [
   { file: "routes/github.ts", snippet: "data: { branchName: body.head, prUrl: pr.html_url", count: 1, reason: "records the PR the agent just created: branch and PR fields only, no claim or status" },
   { file: "routes/workflows.ts", snippet: "data: { workflowId: null }", count: 1, reason: "detaches a deleted workflow from tasks: no claim or status" },
-  { file: "routes/tasks.ts", snippet: "data: { metadata: flavor.mergedMetadata", count: 2, reason: "stores the derived debug flavor on pickup/start: metadata only" },
+  { file: "routes/tasks.ts", snippet: "data: { metadata: flavor.mergedMetadata", count: 1, reason: "stores the derived debug flavor on pickup: metadata only" },
   { file: "routes/tasks.ts", snippet: "data: { branchName, prUrl, prNumber }", count: 1, reason: "task_submit_pr: branch and PR fields only" },
   { file: "routes/tasks.ts", snippet: "...(body.branchName !== undefined ? { branchName: body.branchName }", count: 1, reason: "agent PATCH: branch, PR and result fields only (status and claims are not writable there)" },
   { file: "routes/tasks.ts", snippet: "data: patchData, include: taskInclude })", count: 1, reason: "human PATCH without a status: the status lane above carries the predicate, this branch never writes status or claims" },

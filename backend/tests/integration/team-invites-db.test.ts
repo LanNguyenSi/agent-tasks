@@ -2169,22 +2169,22 @@ describe("a removal waits for the writers it meets and then sees what they left"
 
   type Who = { me: string; reviewer: string };
   it.each([
-    { step: "claim", as: "me", data: () => ({ status: "open" }) },
-    { step: "release", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
-    { step: "review/claim", as: "reviewer", data: () => ({ status: "review" }) },
-    { step: "review/release", as: "reviewer", data: (who: Who) => ({ status: "review", reviewClaimedByUserId: who.reviewer, reviewClaimedAt: new Date() }) },
-    { step: "start", as: "me", data: () => ({ status: "open" }) },
-    { step: "start", as: "reviewer", data: () => ({ status: "review" }) },
-    { step: "admin-release", as: "admin", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
-    { step: "admin-reassign", as: "admin", body: (who: Who) => ({ claim: "work", target: { type: "human", id: who.reviewer } }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "claim", as: "me", data: () => ({ status: "open" }) },
+    { variant: "serialization failure 40001", step: "release", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "review/claim", as: "reviewer", data: () => ({ status: "review" }) },
+    { variant: "serialization failure 40001", step: "review/release", as: "reviewer", data: (who: Who) => ({ status: "review", reviewClaimedByUserId: who.reviewer, reviewClaimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "start", as: "me", data: () => ({ status: "open" }) },
+    { variant: "serialization failure 40001", step: "start", as: "reviewer", data: () => ({ status: "review" }) },
+    { variant: "serialization failure 40001", step: "admin-release", as: "admin", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "admin-reassign", as: "admin", body: (who: Who) => ({ claim: "work", target: { type: "human", id: who.reviewer } }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
     // Not a grounding transaction: the raw database error is what the route has to recognise.
-    { step: "abandon", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "abandon", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
     // Only the write that sets the claim is undone: the rows the route wrote before it must not survive the 409.
-    { step: "start", as: "me", only: `NEW."claimedByUserId" IS NOT NULL`, data: () => ({ status: "open" }) },
+    { variant: "serialization failure 40001, only on the claim write", step: "start", as: "me", only: `NEW."claimedByUserId" IS NOT NULL`, data: () => ({ status: "open" }) },
     // A deadlock on a model query reaches the route without a Prisma code.
-    { step: "abandon", as: "me", errcode: "40P01", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
-    { step: "admin-release", as: "admin", errcode: "40P01", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
-  ] as const)("$step as $as with the database undoing every attempt as a serialization failure or deadlock ($errcode, only when $only): 409 claim_write_conflict, nothing changed", async ({ step, data, as, ...rest }) => {
+    { variant: "deadlock 40P01", step: "abandon", as: "me", errcode: "40P01", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "deadlock 40P01", step: "admin-release", as: "admin", errcode: "40P01", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+  ] as const)("$step as $as with the database undoing every attempt ($variant): 409 claim_write_conflict, nothing changed", async ({ step, data, as, ...rest }) => {
     const admin = await person("admin");
     const me = await person("me");
     const reviewer = await person("reviewer");
@@ -2211,6 +2211,8 @@ describe("a removal waits for the writers it meets and then sees what they left"
   it.each([
     { failure: "loses every attempt as a conflict", error: (P: typeof import("@prisma/client").Prisma) => new P.PrismaClientKnownRequestError("undone", { code: "P2034", clientVersion: "test" }), status: 200 },
     { failure: "fails with an error that is no conflict", error: () => new Error("storage gone"), status: 500 },
+    // Only a Prisma error counts: a message that merely quotes a conflict code is no conflict.
+    { failure: "fails with a plain error whose message quotes 40001", error: () => new Error("storage gone, last seen code 40001"), status: 500 },
   ])("start on a task in review: a presentation read that $failure after the review claim is written answers $status", async ({ error, status }) => {
     const admin = await person("admin");
     const reviewer = await person("reviewer");
