@@ -530,6 +530,25 @@ describe("sync prune re-checks each project inside its transaction", () => {
       },
     ],
     [
+      // With the caller's row gone, the only row a query without the user predicate can return is the other admin's, in any physical order.
+      "removed while another admin remains in the team",
+      async (userId: string, teamId: string) => {
+        const other = randomUUID();
+        await db.user.create({ data: { id: other, login: `o-${other}`, name: "o" } });
+        await db.teamMember.create({ data: { teamId, userId: other, role: "ADMIN" } });
+        await db.teamMember.delete({ where: { teamId_userId: { teamId, userId } } });
+      },
+    ],
+    [
+      // The caller's only remaining row is their admin row of another team, so a query without the team predicate finds it in any order.
+      "removed here while admin of a second team",
+      async (userId: string, teamId: string) => {
+        const second = await db.team.create({ data: { name: `s-${randomUUID()}`, slug: `s-${randomUUID()}` } });
+        await db.teamMember.create({ data: { teamId: second.id, userId, role: "ADMIN" } });
+        await db.teamMember.delete({ where: { teamId_userId: { teamId, userId } } });
+      },
+    ],
+    [
       "demoted here while admin of a second team",
       async (userId: string, teamId: string) => {
         const second = await db.team.create({ data: { name: `s-${randomUUID()}`, slug: `s-${randomUUID()}` } });
