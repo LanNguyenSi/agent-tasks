@@ -7,7 +7,7 @@
  * Agent Permissions grid; a connected user gets none of that.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
 import type { Team, User } from "../../src/lib/api";
 
 const routerMocks = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
@@ -123,7 +123,7 @@ describe("SettingsPage: GitHub connection state", () => {
     expect(banner.textContent).not.toMatch(/revoked|expired|encryption|key|yet/i);
   });
 
-  it("connected: no Connect banner, permissions editable, health is requested", async () => {
+  it("connected: no Connect banner or link, permissions editable, health is requested", async () => {
     mockGetCurrentUser.mockResolvedValue(makeUser({ githubConnected: true }));
     await renderPage();
 
@@ -134,5 +134,77 @@ describe("SettingsPage: GitHub connection state", () => {
       expect(screen.getByRole("checkbox", { name })).toBeEnabled();
     }
     expect(mockGetGithubTokenHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["healthy", { state: "healthy", lastCheckedAt: null }, true],
+    ["unknown", { state: "unknown", lastCheckedAt: null }, true],
+    ["invalid", { state: "invalid", lastCheckedAt: null }, false],
+  ] as const)(
+    "connected, token $0: switch-account button shown is $2",
+    async (_name, health, shown) => {
+      mockGetCurrentUser.mockResolvedValue(makeUser({ githubConnected: true }));
+      mockGetGithubTokenHealth.mockResolvedValue(health);
+      await renderPage();
+      await screen.findByText(/GitHub (is connected|token invalid)/);
+
+      const button = screen.queryByRole("button", { name: "Connect a different GitHub account" });
+      if (shown) expect(button).toBeInTheDocument();
+      else {
+        expect(button).not.toBeInTheDocument();
+        expect(screen.getByRole("link", { name: "Reconnect GitHub" })).toBeInTheDocument();
+      }
+    },
+  );
+
+  it("not connected: no switch-account button", async () => {
+    mockGetCurrentUser.mockResolvedValue(makeUser({ githubConnected: false }));
+    await renderPage();
+
+    expect(
+      screen.queryByRole("button", { name: "Connect a different GitHub account" }),
+    ).not.toBeInTheDocument();
+  });
+
+  describe("switching the GitHub account", () => {
+    const assign = vi.fn();
+    beforeEach(() => {
+      assign.mockClear();
+      vi.stubGlobal("location", { ...window.location, search: "", hash: "", assign });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    async function openDialog() {
+      mockGetCurrentUser.mockResolvedValue(makeUser({ githubConnected: true }));
+      await renderPage();
+      await screen.findByText(/GitHub is connected\./);
+      fireEvent.click(screen.getByRole("button", { name: "Connect a different GitHub account" }));
+      return screen.getByRole("dialog", { name: "Connect a different GitHub account?" });
+    }
+
+    it("the button only asks: the dialog says the link is replaced and nothing navigates yet", async () => {
+      const dialog = await openDialog();
+
+      expect(dialog).toHaveTextContent(/replaces the GitHub account linked/);
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it("confirming goes to the connect route", async () => {
+      const dialog = await openDialog();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue to GitHub" }));
+
+      expect(assign).toHaveBeenCalledTimes(1);
+      expect(assign).toHaveBeenCalledWith("/api/auth/github/connect");
+    });
+
+    it("cancelling closes the dialog and does not navigate", async () => {
+      const dialog = await openDialog();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(assign).not.toHaveBeenCalled();
+    });
   });
 });
