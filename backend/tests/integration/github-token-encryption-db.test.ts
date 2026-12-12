@@ -26,12 +26,19 @@ vi.mock("../../src/lib/prisma.js", () => ({
   ),
 }));
 vi.mock("../../src/services/github-sync.js", () => ({ listUserRepos: gh.listUserRepos }));
+vi.mock("../../src/config/index.js", async (orig) => {
+  const actual = await orig<typeof import("../../src/config/index.js")>();
+  return { config: { ...actual.config, SSO_ENCRYPTION_KEY: "11".repeat(32) } };
+});
 vi.mock("../../src/services/audit.js", async (orig) => ({
   ...(await orig<typeof import("../../src/services/audit.js")>()),
   logAuditEvent: vi.fn().mockResolvedValue(undefined),
 }));
 
+import { authRouter } from "../../src/routes/auth.js";
 import { teamRouter } from "../../src/routes/teams.js";
+import { hashPassword } from "../../src/services/password.js";
+import { upsertSsoConnection, getSsoConnectionByTeamId, upsertUserFromOidc } from "../../src/services/sso.js";
 import { findDelegationUser } from "../../src/services/github-delegation.js";
 import { countInvalidTokenUsers, getTokenHealth } from "../../src/services/github-health.js";
 import { GroundingGithubCreateService } from "../../src/services/grounding-github-create.js";
@@ -134,6 +141,76 @@ describe("writes store ciphertext", () => {
     expect(second.email).toBe(ownEmail);
     expect(decryptGithubToken(await rawToken(first.id))).toBe("gho_second");
     expect((await db.user.findUnique({ where: { id: holderId } }))!.email).toBe(taken);
+  });
+
+  describe("a login with a known GitHub id never replaces the account's e-mail", () => {
+    async function linkedUser(githubId: number, extra: Record<string, unknown> = {}) {
+      const id = randomUUID();
+      await db.user.create({ data: { id, login: `u-${id}`, githubId: String(githubId), ...extra } });
+      return id;
+    }
+
+    it.each([
+      ["keeps an address when GitHub reports a free, different one", "own", "free"],
+      ["fills an empty address with the free GitHub address", null, "free"],
+      ["leaves an empty address empty when another user holds the GitHub address", null, "taken"],
+      ["keeps an address when GitHub reports none", "own", null],
+    ])("%s", async (_label, own, reported) => {
+      const gid = 930000 + Math.floor(Math.random() * 50000);
+      const tag = randomUUID();
+      const ownEmail = own ? `own-${tag}@example.test` : null;
+      const userId = await linkedUser(gid, ownEmail ? { email: ownEmail } : {});
+      let ghEmail: string | null = null;
+      if (reported === "free") ghEmail = `gh-${tag}@example.test`;
+      if (reported === "taken") {
+        ghEmail = `held-${tag}@example.test`;
+        await db.user.create({ data: { login: `h-${tag}`, email: ghEmail } });
+      }
+      const result = await upsertUserFromGitHub({ ...githubUser(gid), email: ghEmail }, "gho_second");
+      expect(result.id).toBe(userId);
+      const expected = ownEmail ?? (reported === "free" ? ghEmail : null);
+      expect(result.email).toBe(expected);
+      expect((await db.user.findUniqueOrThrow({ where: { id: userId } })).email).toBe(expected);
+      // profile and token still update
+      expect(decryptGithubToken(await rawToken(userId))).toBe("gho_second");
+    });
+
+    it("a password user still signs in with the address after a GitHub login that reports another", async () => {
+      const gid = 940000 + Math.floor(Math.random() * 50000);
+      const email = `pw-${randomUUID()}@example.test`;
+      await linkedUser(gid, { email, passwordHash: await hashPassword("correct horse battery") });
+      await upsertUserFromGitHub({ ...githubUser(gid), email: `other-${randomUUID()}@example.test` }, TOKEN);
+      const app = new Hono<{ Variables: AppVariables }>();
+      app.route("/", authRouter);
+      const res = await app.request("/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password: "correct horse battery" }),
+      });
+      expect(res.status).toBe(200);
+    });
+
+    it("an SSO user without an identity row is still linked by e-mail after a GitHub login that reports another", async () => {
+      const gid = 950000 + Math.floor(Math.random() * 40000);
+      const tag = randomUUID().slice(0, 8);
+      const domain = `corp-${tag}.example`;
+      const email = `sso-${tag}@${domain}`;
+      const userId = await linkedUser(gid, { email });
+      const teamId = (await db.team.create({ data: { name: `t-${tag}`, slug: `t-${tag}` } })).id;
+      await db.teamMember.create({ data: { teamId, userId, role: "HUMAN_MEMBER" } });
+      const issuer = `https://idp-${tag}.example.com`;
+      await upsertSsoConnection(teamId, { displayName: "x", issuer, clientId: "c", clientSecret: "s", emailDomains: [domain] });
+      const conn = (await getSsoConnectionByTeamId(teamId))!;
+
+      await upsertUserFromGitHub({ ...githubUser(gid), email: `other-${tag}@example.test` }, TOKEN);
+
+      const result = await upsertUserFromOidc(
+        { id: conn.id, issuer },
+        { iss: issuer, sub: `sub-${tag}`, aud: "c", exp: 0, iat: 0, email, email_verified: true },
+      );
+      expect(result).toMatchObject({ id: userId });
+      expect(await db.userIdentity.count({ where: { userId } })).toBe(1);
+    });
   });
 
   it("parallel first logins of one GitHub user end with one row and no refusal", async () => {

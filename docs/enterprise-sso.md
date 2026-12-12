@@ -236,7 +236,10 @@ and `POST /api/auth/register-from-project-pilot` answers `409 github_not_linked`
 Each refusal writes a `user.github_email_link_refused` audit event with the
 holder's user id and no address. A user links GitHub to an account from a
 signed-in session (`GET /api/auth/github/connect`), and a user whose GitHub id
-is already linked signs in as before. This route does not involve an invite and
+is already linked signs in, with one rule for the address: the e-mail GitHub
+reports only fills an account that has none (and only when no other user holds
+it), and never replaces an address the account has, because password login and
+the SSO link by e-mail depend on that address. This route does not involve an invite and
 is not changed by the consent rule; the missing ownership proof for a claimed
 domain is what still lets a team create the row.
 

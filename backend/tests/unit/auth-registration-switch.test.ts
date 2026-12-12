@@ -81,6 +81,14 @@ vi.mock("../../src/lib/prisma.js", () => {
           Object.assign(row, data);
           return row;
         }),
+        updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          const rows = h.users.filter((u) => matches(u, where));
+          for (const row of rows) {
+            assertUnique({ ...row, ...data });
+            Object.assign(row, data);
+          }
+          return { count: rows.length };
+        }),
       },
     },
   };
@@ -398,7 +406,8 @@ describe("a GitHub login whose e-mail another user holds", () => {
 });
 
 // A user already tied to this GitHub id signs in as before. The GitHub e-mail
-// is copied into the account only while no other user holds it.
+// only fills an account without an e-mail, and only while no other user holds
+// it; an address the account has is never replaced.
 describe("a GitHub login with a known GitHub id and an e-mail that differs from the account's", () => {
   const callback = () =>
     authRouter.request("/github/callback?code=C&state=S", { headers: { Cookie: CALLBACK_COOKIES } });
@@ -409,12 +418,15 @@ describe("a GitHub login with a known GitHub id and an e-mail that differs from 
       body: JSON.stringify({ githubAccessToken: "gh-token" }),
     });
   const own = () => ({ id: "u1", login: "octocat", githubId: "7", email: "old@example.com", sessionEpoch: 0 });
+  const ownWithoutEmail = () => ({ id: "u1", login: "octocat", githubId: "7", email: null, sessionEpoch: 0 });
   const other = () => ({ id: "u2", login: "someone", email: "octo@example.com", passwordHash: "x:y", sessionEpoch: 0 });
 
   it.each<[string, "callback" | "pilot", () => void, string]>([
     // name, route, setup, e-mail the account ends with
-    ["address is free: copied into the account (callback)", "callback", () => h.users.push(own()), "octo@example.com"],
-    ["address is free: copied into the account (project-pilot)", "pilot", () => h.users.push(own()), "octo@example.com"],
+    ["address is free: the account keeps its own (callback)", "callback", () => h.users.push(own()), "old@example.com"],
+    ["address is free: the account keeps its own (project-pilot)", "pilot", () => h.users.push(own()), "old@example.com"],
+    ["address is free and the account has none: copied into the account (callback)", "callback", () => h.users.push(ownWithoutEmail()), "octo@example.com"],
+    ["address is free and the account has none: copied into the account (project-pilot)", "pilot", () => h.users.push(ownWithoutEmail()), "octo@example.com"],
     ["address belongs to another user: the account keeps its own (callback)", "callback", () => h.users.push(own(), other()), "old@example.com"],
     ["address belongs to another user: the account keeps its own (project-pilot)", "pilot", () => h.users.push(own(), other()), "old@example.com"],
   ])("%s", async (_name, route, setup, endsWith) => {
