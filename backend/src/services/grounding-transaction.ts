@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import type { Context } from "hono";
 import { z } from "zod";
 import { GroundingAccessError, mismatch, type GroundingTask } from "./grounding-context.js";
 import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
@@ -22,12 +23,22 @@ export function isTransactionConflict(error: unknown): boolean {
 }
 
 /**
+ * Whether `error` is a `groundingTransaction` that gave up after its
+ * conflict retries: a competing writer beat every attempt, nothing was
+ * written, and the same request can succeed once the writers have drained.
+ */
+export function isConflictRetriesExhausted(error: unknown): boolean {
+  return error instanceof GroundingReceiptVerificationError && error.code === "grounding_verification_unavailable" && isTransactionConflict(error.cause);
+}
+
+/**
  * Runs `run` in one transaction, serializable unless the caller names another
  * isolation level (a caller that locks every row it decides from may run in
  * read committed and so wait for a competing writer instead of failing
- * against it). A conflict is retried up to three times. Any other database
- * error ends as `grounding_verification_unavailable` with the database error
- * as its `cause`.
+ * against it). A conflict is retried up to three times; when all attempts
+ * lose, and for any other database error, it ends as
+ * `grounding_verification_unavailable` with the database error as its `cause`
+ * (`isConflictRetriesExhausted` tells the first from the second).
  */
 export async function groundingTransaction<T>(
   client: PrismaClient,
@@ -43,6 +54,37 @@ export async function groundingTransaction<T>(
       throw new GroundingReceiptVerificationError("grounding_verification_unavailable", undefined, { cause: error });
     }
   }
+}
+
+/** What a caller of a claim or review-lock write is told to wait before it tries again after `claim_write_conflict`. */
+const CLAIM_WRITE_RETRY_AFTER_SECONDS = 1;
+
+/**
+ * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
+ * `/review/claim`, `/review/release`). Under many parallel writers the
+ * database can resolve a serialization failure or a deadlock against the
+ * write's transaction more often than `groundingTransaction` retries it. The
+ * write then did not happen, so the answer is `409 claim_write_conflict` with a
+ * `Retry-After`, not the 500 of an unexpected error. Every other error passes
+ * on unchanged.
+ */
+export function answerClaimWriteConflict<C extends Context>(handler: (c: C) => Promise<Response>): (c: C) => Promise<Response> {
+  return async (c) => {
+    try {
+      return await handler(c);
+    } catch (error) {
+      if (!isConflictRetriesExhausted(error)) throw error;
+      c.header("Retry-After", String(CLAIM_WRITE_RETRY_AFTER_SECONDS));
+      return c.json(
+        {
+          error: "claim_write_conflict",
+          message: "Many writers changed this task's claims at the same moment and the write did not go through. Nothing was changed; try again.",
+          retryAfterSeconds: CLAIM_WRITE_RETRY_AFTER_SECONDS,
+        },
+        409,
+      );
+    }
+  };
 }
 
 /** Participating writers lock every parent first, then tasks in stable order. */

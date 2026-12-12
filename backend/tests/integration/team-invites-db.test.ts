@@ -32,6 +32,7 @@ vi.mock("../../src/config/index.js", () => ({ config: { NODE_ENV: "test", SESSIO
 
 import { createApp } from "../../src/app.js";
 import { createSessionToken } from "../../src/services/session.js";
+import { createProjectAsMember } from "../../src/services/member-project-create.js";
 import { removeTeamMember } from "../../src/services/team-member-removal.js";
 
 let store: Awaited<ReturnType<typeof groundingPostgres>> | undefined;
@@ -2089,6 +2090,118 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect(answers.every((res) => res.headers.get("retry-after") === "1")).toBe(true);
     expect(await db.project.count({ where: { teamId } })).toBe(0);
   }, 30_000);
+
+  it("two creations of one slug at once: one project is made, the other creator gets the answer of a duplicate slug", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+
+    // Both creators pass the check for a free slug before either has written, so
+    // the loser meets the unique index. Several rounds, each on its own slug.
+    for (let round = 0; round < 8; round++) {
+      const slug = `twin-${round}-${U()}`;
+      const answers = await Promise.all([1, 2].map(() => call(member, "POST", "/api/projects", { teamId, name: "Twin", slug })));
+      expect(answers.map((res) => res.status).sort()).toEqual([201, 409]);
+      const loser = answers.find((res) => res.status === 409)!;
+      expect(await loser.json()).toEqual({ error: "conflict", message: "Project slug already exists in this team" });
+      expect(await db.project.count({ where: { teamId, slug } })).toBe(1);
+    }
+  });
+
+  it("a unique violation of another column than the slug still fails the creation", async () => {
+    const admin = await person("admin");
+    const member = await person("member");
+    const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
+    const taken = await project(teamId);
+
+    // Only the project id is unique besides (teamId, slug); the routes never name it.
+    await expect(createProjectAsMember(member.id, { id: taken.id, teamId, name: "Again", slug: `again-${U()}` })).rejects.toMatchObject({ code: "P2002" });
+    expect(await db.project.count({ where: { teamId } })).toBe(1);
+  });
+
+  it("claim and release loops of one person in parallel never end in a 500: a write that lost to the others is told to come back", async () => {
+    const admin = await person("admin");
+    const me = await person("me");
+    const reviewer = await person("reviewer");
+    const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const mine = await tokenOf(me, teamId, { scopes: ["tasks:claim", "tasks:transition"] });
+    // Wide rather than long: the writes conflict most while all the loops are still in step.
+    const LOOPS = 80;
+    const worked = await Promise.all(Array.from({ length: LOOPS }, () => taskIn(p.id, { status: "open" })));
+    const reviewed = await Promise.all(Array.from({ length: LOOPS }, () => taskIn(p.id, { status: "review" })));
+
+    const seen: { path: string; status: number; retryAfter: string | null; error?: string }[] = [];
+    /** One write, repeated the way a client does it: after a 409 with a Retry-After, until the write goes through. */
+    async function write(who: Person | { agent: string }, taskId: string, step: string) {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const res = await call(who, "POST", `/api/tasks/${taskId}/${step}`);
+        const body = (await res.json()) as { error?: string };
+        seen.push({ path: step, status: res.status, retryAfter: res.headers.get("retry-after"), error: body.error });
+        if (res.status === 200) return;
+        if (res.status !== 409 || !res.headers.get("retry-after")) return;
+        await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 100));
+      }
+    }
+    await Promise.all([
+      ...worked.map(async (t, i) => {
+        for (const step of ["claim", "release"]) await write(i % 2 ? me : mine, t.id, step);
+      }),
+      ...reviewed.map(async (t) => {
+        for (const step of ["review/claim", "review/release"]) await write(reviewer, t.id, step);
+      }),
+    ]);
+
+    // Only 200s and the retry answer: no 500, no refusal that has no way forward.
+    expect(seen.filter((r) => r.status !== 200 && !(r.status === 409 && r.retryAfter === "1" && r.error === "claim_write_conflict"))).toEqual([]);
+    expect(seen.filter((r) => r.status === 200)).toHaveLength(LOOPS * 4);
+    // Every loop ended with its claim given back.
+    expect(await db.task.count({ where: { projectId: p.id, OR: [{ claimedByUserId: { not: null } }, { claimedByAgentId: { not: null } }, { reviewClaimedByUserId: { not: null } }] } })).toBe(0);
+  }, 120_000);
+
+  it.each([
+    { step: "claim", as: "me", data: () => ({ status: "open" }) },
+    { step: "release", as: "me", data: (who: { me: string; reviewer: string }) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { step: "review/claim", as: "reviewer", data: () => ({ status: "review" }) },
+    { step: "review/release", as: "reviewer", data: (who: { me: string; reviewer: string }) => ({ status: "review", reviewClaimedByUserId: who.reviewer, reviewClaimedAt: new Date() }) },
+  ] as const)("$step with the database undoing every attempt as a serialization failure: 409 claim_write_conflict, nothing changed", async ({ step, data, as }) => {
+    const admin = await person("admin");
+    const me = await person("me");
+    const reviewer = await person("reviewer");
+    const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const row = await taskIn(p.id, data({ me: me.id, reviewer: reviewer.id }));
+    const before = await db.task.findUniqueOrThrow({ where: { id: row.id } });
+    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update_as_conflict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$`);
+    onTestFinished(async () => { await db.$executeRawUnsafe("DROP FUNCTION refuse_task_update_as_conflict() CASCADE"); });
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update_as_conflict BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${row.id}') EXECUTE FUNCTION refuse_task_update_as_conflict()`);
+
+    const res = await call(as === "me" ? me : reviewer, "POST", `/api/tasks/${row.id}/${step}`);
+
+    expect(res.status).toBe(409);
+    expect(res.headers.get("retry-after")).toBe("1");
+    expect(await res.json()).toMatchObject({ error: "claim_write_conflict", retryAfterSeconds: 1 });
+    expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toEqual(before);
+  });
+
+  it("a database failure that is not a conflict still ends a claim and its release as a 500", async () => {
+    const admin = await person("admin");
+    const me = await person("me");
+    const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const open = await taskIn(p.id, { status: "open" });
+    const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: me.id, claimedAt: new Date() });
+    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+    onTestFinished(async () => { await db.$executeRawUnsafe("DROP FUNCTION refuse_task_update() CASCADE"); });
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id IN ('${open.id}', '${held.id}')) EXECUTE FUNCTION refuse_task_update()`);
+
+    for (const [taskId, step] of [[open.id, "claim"], [held.id, "release"]]) {
+      const res = await call(me, "POST", `/api/tasks/${taskId}/${step}`);
+      expect(res.status).toBe(500);
+      expect(res.headers.get("retry-after")).toBeNull();
+      expect(await res.json()).toMatchObject({ error: "internal_error" });
+    }
+  });
 
   it("a claim one of the person's tokens gets in another team's project while the removal waits is released with the rest", async () => {
     const admin = await person("admin");
