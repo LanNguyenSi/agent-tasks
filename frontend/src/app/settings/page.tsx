@@ -22,6 +22,7 @@ import { useOptionalTeamList, usePageTeams } from "../../lib/teamList";
 import { useResolvedTeam } from "../../lib/teamSwitch";
 import AlertBanner from "../../components/ui/AlertBanner";
 import { Button } from "../../components/ui/Button";
+import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import Card from "../../components/ui/Card";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { PageShell } from "../../components/ui/PageShell";
@@ -84,6 +85,9 @@ export default function SettingsPage() {
   const [delegationSuccess, setDelegationSuccess] = useState(false);
 
   const [tokenHealth, setTokenHealth] = useState<GithubTokenHealth | null>(null);
+  // Confirmation before a connected user starts the connect flow again: the
+  // flow replaces the linked GitHub account and its token.
+  const [confirmSwitchGithub, setConfirmSwitchGithub] = useState(false);
 
   const githubConnectedNow = useMemo(() => {
     if (typeof window === "undefined") return false;
@@ -326,16 +330,30 @@ export default function SettingsPage() {
                           </span>
                         )}
                       </AlertBanner>
+                      <Button
+                        variant="secondary"
+                        onClick={() => setConfirmSwitchGithub(true)}
+                      >
+                        Connect a different GitHub account
+                      </Button>
                     </div>
                   ) : (
-                    <AlertBanner tone="success">
-                      GitHub is connected. Sync is available.
-                      {tokenHealth?.state === "healthy" && tokenHealth.lastCheckedAt && (
-                        <span className="settings-github-check-time">
-                          Token verified {formatRelativeTime(tokenHealth.lastCheckedAt)}.
-                        </span>
-                      )}
-                    </AlertBanner>
+                    <div>
+                      <AlertBanner tone="success">
+                        GitHub is connected. Sync is available.
+                        {tokenHealth?.state === "healthy" && tokenHealth.lastCheckedAt && (
+                          <span className="settings-github-check-time">
+                            Token verified {formatRelativeTime(tokenHealth.lastCheckedAt)}.
+                          </span>
+                        )}
+                      </AlertBanner>
+                      <Button
+                        variant="secondary"
+                        onClick={() => setConfirmSwitchGithub(true)}
+                      >
+                        Connect a different GitHub account
+                      </Button>
+                    </div>
                   )
                 ) : (
                   <div>
@@ -348,6 +366,18 @@ export default function SettingsPage() {
                     </Button>
                   </div>
                 )}
+                <ConfirmDialog
+                  open={confirmSwitchGithub}
+                  title="Connect a different GitHub account?"
+                  message="Continuing replaces the GitHub account linked to your agent-tasks account, and its stored token, with the account you are currently signed in to on github.com. To use another account, switch accounts or sign out on github.com first, then continue. Repo sync and agent actions then run as the new account."
+                  confirmLabel="Continue to GitHub"
+                  cancelLabel="Cancel"
+                  onConfirm={() => {
+                    setConfirmSwitchGithub(false);
+                    window.location.assign("/api/auth/github/connect");
+                  }}
+                  onCancel={() => setConfirmSwitchGithub(false)}
+                />
               </section>
             </Card>
 
