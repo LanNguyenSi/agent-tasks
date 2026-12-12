@@ -212,7 +212,7 @@ describe("mounted indirect context writers with PostgreSQL", () => {
       expect.objectContaining({ projectId, actorId: adminId, payload: { actorType: "human", actorId: adminId, reason: f.write.reason, taskIds: f.affected.map(item => item.task.id).sort() } }),
     ]);
     if (kind === "member-remove") {
-      expect(await response.json()).toEqual({ success: true, claimsReleased: 2 });
+      expect(await response.json()).toEqual({ success: true, claimsReleased: 2, agentClaimsReleased: 0 });
       expect(await store.db.projectMember.findUnique({ where: { projectId_userId: { projectId, userId: memberId } } })).toBeNull();
       const [workTask, reviewTask] = f.affected;
       expect(await store.db.task.findUniqueOrThrow({ where: { id: workTask!.task.id } })).toMatchObject({ claimedByUserId: null, claimedAt: null, reviewClaimedByUserId: null, reviewClaimedAt: null });

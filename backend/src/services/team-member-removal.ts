@@ -37,9 +37,12 @@
  * own-claim writers through lockGroundingAuthority, the admin reassign for
  * its target in routes/tasks.ts). Such a writer either commits before step 1
  * gets its locks, and step 2 finds the claim, or it reads after step 1 and
- * finds the access gone. So after the commit of step 1 no new claim of the
- * person in this team's projects and no new claim of the revoked tokens is
- * written, unless the person is let in again.
+ * finds the access gone. A token the person created for another team reaches
+ * this team's projects only through the person's grant there, and its claim
+ * writer reads the same rows of the person. So after the commit of step 1 no
+ * new claim of the person or of any token they created in this team's
+ * projects and no new claim of the revoked tokens is written, unless the
+ * person is let in again.
  *
  * STEP 2 releases those claims and can be repeated. It starts after the commit
  * of step 1. The list read in step 1 only says which projects to visit: each
@@ -47,8 +50,9 @@
  * services/grounding-context-mutation.ts) that selects the claims again by
  * the predicate of services/member-claims.ts (the person's claims on tasks of
  * this team's projects while they have neither a team row nor a grant in that
- * project, and the claims of the revoked tokens they created for this team,
- * in any project) and clears them with the same predicate in the write. A
+ * project, the claims there of the tokens they created for other teams on the
+ * same condition, and the claims of the revoked tokens they created for this
+ * team, in any project) and clears them with the same predicate in the write. A
  * task that a merge or a grounding finalization holds is left out and keeps
  * its claim; the rest of the project is released. Such a transaction waits
  * in line for its project row, holding nothing; with that row it takes the
@@ -91,8 +95,10 @@
  *     so such a claim can stay until the removal is called again after it.
  *     So can the claim on a task that several writers change at once without
  *     a pause: its row is never free when step 2 has the project row.
- *   - Tokens the person created for another team keep their claims in this
- *     team's projects.
+ *   - A token the person created for another team keeps its claims in this
+ *     team's projects while the person has a team row or a grant in that
+ *     project, the same rule as for the person's own claims, although such a
+ *     token reaches the project only through the grant.
  *   - A claim in a project whose id is not a GUID is never released here: the
  *     grounding path refuses such a project. It is reported as pending.
  *   - The limits above are those of this service. The route reads the team
