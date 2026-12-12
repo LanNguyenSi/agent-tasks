@@ -4,6 +4,8 @@
 // the team. Team admins also see the open invitations (and can withdraw them),
 // invite a person by exact login name and remove members. Removing a member
 // ends all of their access to the team, so the dialog says what goes with it.
+// Every member can leave the team from their own row; that is the same removal
+// with a dialog worded for the person who is leaving.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -32,10 +34,12 @@ const ROLE_LABEL: Record<TeamRole, string> = {
 
 interface TeamMembersSectionProps {
   team: Team;
-  /** The signed-in person: their own row has no Remove button. */
+  /** The signed-in person: their own row has Leave team instead of Remove. */
   currentUserId: string | null;
   /** Called after a member was removed, so what hung on them (their tokens) can be read again. */
   onMemberRemoved?: () => void;
+  /** Called after the signed-in person left the team: the page they were on no longer belongs to them. */
+  onLeft?: () => void;
 }
 
 interface Loaded {
@@ -69,7 +73,7 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-export default function TeamMembersSection({ team, currentUserId, onMemberRemoved }: TeamMembersSectionProps) {
+export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft }: TeamMembersSectionProps) {
   const isAdmin = team.role === "ADMIN";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // The failure of one particular load; a later load (a retry, another team) outdates it.
@@ -128,6 +132,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
     };
   }, [team.id, isAdmin, reloadKey]);
 
+  const leaving = removeTarget !== null && removeTarget.userId === currentUserId;
   const view = loaded && loaded.teamId === team.id ? loaded : null;
   const loadError =
     loadFailure && loadFailure.teamId === team.id && loadFailure.key === reloadKey ? loadFailure.message : null;
@@ -193,6 +198,13 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
     setNotice(null);
     try {
       const result = await removeTeamMember(team.id, target.userId);
+      if (target.userId === currentUserId) {
+        // Their own access is gone: nothing on this page is theirs to read or
+        // change any more, so no notice and no reload; the page moves on.
+        setRemoveTarget(null);
+        onLeft?.();
+        return;
+      }
       setNotice(
         `${displayName(target.user)} was removed from the team. ` +
           `${result.agentTokensRevoked} agent ${result.agentTokensRevoked === 1 ? "token was" : "tokens were"} revoked.`,
@@ -206,7 +218,11 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
     } catch (err) {
       const status = statusOf(err);
       if (status === 404) {
-        setActionError(`${displayName(target.user)} is no longer a member of this team.`);
+        setActionError(
+          target.userId === currentUserId
+            ? "You are no longer a member of this team."
+            : `${displayName(target.user)} is no longer a member of this team.`,
+        );
         setRemoveTarget(null);
         reload();
       } else {
@@ -321,6 +337,20 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
                       <Badge tone={member.role === "ADMIN" ? "primary" : "neutral"}>
                         {ROLE_LABEL[member.role]}
                       </Badge>
+                      {isSelf && (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          onClick={() => {
+                            setActionError(null);
+                            setRemoveError(null);
+                            setNotice(null);
+                            setRemoveTarget(member);
+                          }}
+                        >
+                          Leave team
+                        </Button>
+                      )}
                       {isAdmin && !isSelf && (
                         <Button
                           variant="outline-danger"
@@ -426,10 +456,22 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
 
       <ConfirmDialog
         open={removeTarget !== null}
-        title={removeTarget ? `Remove ${displayName(removeTarget.user)} from the team?` : "Remove member?"}
-        message={removeTarget ? <RemoveMessage team={team} member={removeTarget} error={removeError} errorRef={removeErrorRef} /> : ""}
-        confirmLabel="Remove from team"
-        cancelLabel="Keep member"
+        title={
+          removeTarget
+            ? leaving
+              ? `Leave ${team.name}?`
+              : `Remove ${displayName(removeTarget.user)} from the team?`
+            : "Remove member?"
+        }
+        message={
+          removeTarget ? (
+            <RemoveMessage team={team} member={removeTarget} self={leaving} error={removeError} errorRef={removeErrorRef} />
+          ) : (
+            ""
+          )
+        }
+        confirmLabel={leaving ? "Leave team" : "Remove from team"}
+        cancelLabel={leaving ? "Stay in team" : "Keep member"}
         tone="danger"
         busy={removing}
         onConfirm={() => void handleConfirmRemove()}
@@ -446,34 +488,51 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
 function RemoveMessage({
   team,
   member,
+  self,
   error,
   errorRef,
 }: {
   team: Team;
   member: TeamMemberEntry;
+  /** The person leaving is the one who reads the dialog. */
+  self: boolean;
   error: string | null;
   errorRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const tokens = member.agentTokenCount ?? 0;
   return (
     <>
+      {self ? (
+        <>
+          <p className="settings-remove-note">
+            You lose all access to {team.name} and its projects, and your claims on tasks of those
+            projects are released. Project links and invitations you sent stop working.
+          </p>
+          <p className="settings-remove-note">
+            The agent tokens you created for this team are revoked and stop working at once.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="settings-remove-note">
+            {displayName(member.user)} ({member.user.login}) loses all access to {team.name} and its
+            projects, and their claims on tasks of those projects are released. Project links and
+            invitations they sent stop working.
+          </p>
+          <p className="settings-remove-note">
+            {tokens === 0
+              ? "They have no agent tokens for this team."
+              : `${tokens} agent ${tokens === 1 ? "token" : "tokens"} they created for this team will be revoked and stop working at once.`}
+          </p>
+        </>
+      )}
       <p className="settings-remove-note">
-        {displayName(member.user)} ({member.user.login}) loses all access to {team.name} and its
-        projects, and their claims on tasks of those projects are released. Project links and
-        invitations they sent stop working.
-      </p>
-      <p className="settings-remove-note">
-        {tokens === 0
-          ? "They have no agent tokens for this team."
-          : `${tokens} agent ${tokens === 1 ? "token" : "tokens"} they created for this team will be revoked and stop working at once.`}
-      </p>
-      <p className="settings-remove-note">
-        If single sign-on with automatic joining is switched on for this team, they are added again
-        the next time they sign in through it.
+        If single sign-on with automatic joining is switched on for this team, {self ? "you are" : "they are"} added again
+        the next time {self ? "you sign" : "they sign"} in through it.
       </p>
       {error && (
         <div ref={errorRef} tabIndex={-1} className="settings-remove-error">
-          <AlertBanner tone="danger" title="Not removed">
+          <AlertBanner tone="danger" title={self ? "Not left" : "Not removed"}>
             {error}
           </AlertBanner>
         </div>

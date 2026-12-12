@@ -11,7 +11,7 @@ import {
   getAgentTokens,
   type AgentToken,
 } from "../../../lib/api";
-import { settingsHref, ssoSettingsHref } from "../../../lib/routes";
+import { projectsHref, settingsHref, ssoSettingsHref } from "../../../lib/routes";
 import { useCurrentTeam } from "../../../lib/teamSwitch";
 import { usePageTeams, useTeamList } from "../../../lib/teamList";
 import AlertBanner from "../../../components/ui/AlertBanner";
@@ -289,6 +289,11 @@ export default function TeamSettingsPage() {
                 team={team}
                 currentUserId={currentUserId}
                 onMemberRemoved={() => setRetryToken((n) => n + 1)}
+                onLeft={() => {
+                  // Reload the shell's list first, so /projects does not still
+                  // offer the team that was just left.
+                  void refreshTeams().finally(() => router.replace(projectsHref()));
+                }}
               />
             </div>
           )}
