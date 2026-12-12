@@ -3,7 +3,7 @@ type: invariant
 title: "Claim model: task_pickup resolution order, backlog filtering, and single-active-claim"
 description: "Signals, then review, then open work, then idle; backlog is invisible to pickup; priority desc/createdAt asc; blockedBy filtering; one active claim per agent enforced in both pickup and start; status is an unconstrained free String; backlog tasks require human promotion before agent claim."
 tags: [claim, pickup, status, dependencies, backlog]
-timestamp: 2026-12-11T21:02:31Z
+timestamp: 2026-12-12T09:35:08Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/services/workflow-status-filter.ts
@@ -57,6 +57,8 @@ sources:
 
 **`POST /tasks/:id/start` refuses the work claim to the review holder too** (`backend/src/routes/tasks.ts`, work branch, reason `task_start_work_claim`, the route the MCP `task_start` verb uses): a task can sit in the initial state with no work claim and the review lock still set (rows left by the earlier `POST /tasks/:id/release` of a task in review, which reset the status and kept the review lock, and by `admin-reassign`; `/release` now refuses a task in review), so the review holder could start such a task, pass every check of the work branch and end with both claims. The branch now runs the same distinct-reviewer gate as `/claim`, with the review holder standing in as the claimant (the shared helper and the shared 409 text), on its pre-lock read right after the already-claimed check and ahead of the dependency, confidence and transition-rule gates, so a project that requires a distinct reviewer answers `409 { error: "bad_state" }` ("You hold this task's review claim ...") to the actor that holds the review claim, human or agent, without emitting their audit events, while a solo or opted-out project allows it; the locked revalidate repeats the rule for a review claim that lands between the read and the lock (the generic "Task state changed before the request completed" `409`). A distinct actor can still start the released task, and the review lock stays with its holder. The pre-lock project read selects `governanceMode` along with the legacy flags, like `/claim`, so the pre-lock and in-lock checks resolve the same mode. `backend/tests/integration/start-review-holder.test.ts` seeds the stale row directly and pins the refusal, the solo project, a project whose `governanceMode` is `AUTONOMOUS` with legacy flags still requiring a distinct reviewer, the agent holder and the race against Postgres.
 
+**Claim writes that keep losing answer `409 claim_write_conflict`** (`backend/src/routes/tasks.ts`, `answerClaimWriteConflict` in `backend/src/services/grounding-transaction.ts`): `POST /tasks/:id/claim`, `/release`, `/review/claim` and `/review/release` run in `groundingTransaction`, which retries a serialization failure or deadlock three times. When every attempt loses under many parallel writers, nothing was written and the route answers `409 { error: "claim_write_conflict", message, retryAfterSeconds: 1 }` with a `Retry-After: 1` header instead of a 500; any other error passes on unchanged.
+
 **Forced transitions are admin-only**: `POST /tasks/:id/transition` with `{ force: true }` returns `403` unless `isProjectAdmin(actor, task.projectId)`, checked unconditionally, before the workflow-precondition evaluation, specifically so a non-admin can't bypass the distinct-reviewer gate merely by having no failing preconditions to force past.
 
 **`debugFlavor` lazy classification**: see `task-lifecycle.md`.
@@ -71,8 +73,8 @@ CAS or other no-op commits without invalidating again. An unresolved durable
 finalization reservation blocks these mutations until recovery resolves it.
 
 **Member removal is a context mutation**: removing a project member selects
-that member's active work and review claims after the project lock (a work claim is active while its task is not in a terminal state of its own workflow, a review claim while the task sits in a review-like state of it: `done` and `review` in the built-in workflow). It clears
-the live claim fields, invalidates the selected attempts, writes the mandatory
+that member's active work and review claims, and the active claims in that project of the tokens the member created for other teams (those tokens reach the project only through the member's grant), after the project lock (a work claim is active while its task is not in a terminal state of its own workflow, a review claim while the task sits in a review-like state of it: `done` and `review` in the built-in workflow). It clears
+the live claim fields (the route answers `claimsReleased` for the member's own claims and `agentClaimsReleased` for the tokens' tasks; the tokens of the project's own team keep theirs), invalidates the selected attempts, writes the mandatory
 context audit, and deletes the membership in one transaction. An active
 finalization reservation rejects the whole removal before either a claim or
 membership changes, and so does a merge reservation: a task whose pull request
