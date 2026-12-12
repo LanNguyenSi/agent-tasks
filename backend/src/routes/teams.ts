@@ -454,6 +454,7 @@ teamRouter.post("/teams/:id/sync", async (c) => {
   const pruneRetained: { projectId: string; reason: PruneRetainedReason }[] = [];
   const deletedProjectIds: string[] = [];
   const deferredProjectIds: string[] = [];
+  const pruneNotAdmin: { projectId: string; reason: "not_admin" }[] = [];
   if (canPrune && repoFullNames.length > 0) {
     const listed = new Set(repoFullNames.map((fullName) => fullName.toLowerCase()));
     const boundProjects = await prisma.project.findMany({
@@ -471,7 +472,7 @@ teamRouter.post("/teams/:id/sync", async (c) => {
       .sort();
 
     try {
-      for (const projectId of staleIds) {
+      for (const [index, projectId] of staleIds.entries()) {
         const result = await deleteProjectWithSafeguards(prisma, projectId, {
           admit: async (db, project) => {
             if (
@@ -490,14 +491,18 @@ teamRouter.post("/teams/:id/sync", async (c) => {
               SELECT role::text AS role FROM team_members
               WHERE "teamId" = ${teamId} AND "userId" = ${actor.userId}
               FOR SHARE`;
-            if (rows[0]?.role !== "ADMIN") {
-              roleLostDuringPrune = true;
-              return false;
-            }
-            return true;
+            // Assigned on every call, so a retried transaction that reads
+            // ADMIN again clears a verdict an earlier attempt left.
+            roleLostDuringPrune = rows[0]?.role !== "ADMIN";
+            return !roleLostDuringPrune;
           },
         });
-        if (roleLostDuringPrune) break;
+        if (!result.ok && roleLostDuringPrune) {
+          // The caller is no longer a team admin: this project and every
+          // stale project after it stay, and are named in the response.
+          for (const id of staleIds.slice(index)) pruneNotAdmin.push({ projectId: id, reason: "not_admin" });
+          break;
+        }
         if (result.ok) {
           deletedProjectIds.push(projectId);
           await removeStoredAttachments(result.attachmentUrls);
@@ -556,6 +561,7 @@ teamRouter.post("/teams/:id/sync", async (c) => {
     fenced,
     pruneDeferred,
     pruneRetained,
+    pruneNotAdmin,
     skippedPrune,
     pruneSkipped,
     message:
