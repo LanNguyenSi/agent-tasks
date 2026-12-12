@@ -1347,7 +1347,8 @@ describe("the periodic release of claims whose holder has no access", () => {
     const gone = await person("gone");
     const teamId = await team(admin, [{ id: gone.id, role: "HUMAN_MEMBER" }]);
     const busy = await project(teamId);
-    const legacy = await db.project.create({ data: { id: `legacy-${U()}`, teamId, name: "Old", slug: `old-${U()}` } });
+    // Sorts before every GUID, so the failing project is visited first.
+    const legacy = await db.project.create({ data: { id: `0-legacy-${U()}`, teamId, name: "Old", slug: `old-${U()}` } });
     const free = await project(teamId);
     await endAccess(teamId, gone);
     const locked = await taskIn(busy.id, { status: "in_progress", claimedByUserId: gone.id, claimedAt: new Date() });
