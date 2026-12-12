@@ -138,14 +138,17 @@ export async function upsertUserFromGitHub(
       avatarUrl: githubUser.avatar_url,
       ...tokenFields,
     };
-    // The e-mail GitHub reports is copied into the account unless another user
-    // holds it: the column is unique, and a login must not fail on that. An
-    // account that cannot take the address keeps its own.
+    // The e-mail GitHub reports only fills an account that has none, and never
+    // replaces one: password login and the SSO link by e-mail depend on the
+    // address the account holds. The fill is conditional on the column still
+    // being empty, so a concurrent write is not overwritten. The column is
+    // unique, and a login must not fail on that: an account that cannot take
+    // the address stays without it.
     if (email !== null) {
       try {
-        return await prisma.user.update({
-          where: { id: known.id },
-          data: { ...profile, email },
+        await prisma.user.updateMany({
+          where: { id: known.id, email: null },
+          data: { email },
         });
       } catch (err) {
         if (!isUniqueViolation(err)) throw err;
