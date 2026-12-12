@@ -233,6 +233,12 @@ projectInviteAdminRouter.delete("/projects/:id/members/:userId", async (c) => {
   if (!selfRemoval && !(await isProjectAdmin(actor, projectId))) {
     return forbidden(c, "Only project admins can remove members");
   }
+  // The person's tokens of other teams reach this project only through the
+  // grant that goes now, so their claims here go with it. Tokens of the
+  // project's own team keep their access and their claims, live or not.
+  let foreignTokenIds: string[] = [];
+  let foreignTokenTaskIds: string[] = [];
+  let ownTaskIds: string[] = [];
   try {
     const result = await mutateGroundingContext(prisma, {
       projectIds: [projectId],
@@ -247,7 +253,15 @@ projectInviteAdminRouter.delete("/projects/:id/members/:userId", async (c) => {
         if (!selfRemoval && !await hasProjectRole(actor, projectId, "ADMIN", db)) {
           throw new GroundingAccessError("forbidden", 403);
         }
-        return selectHeldClaimTaskIds(db, [projectId], { userId: targetUserId });
+        const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { teamId: true } });
+        const tokens = await db.agentToken.findMany({
+          where: { createdById: targetUserId, teamId: { not: project.teamId } },
+          select: { id: true },
+        });
+        foreignTokenIds = tokens.map(token => token.id);
+        foreignTokenTaskIds = await selectHeldClaimTaskIds(db, [projectId], { agentIds: foreignTokenIds });
+        ownTaskIds = await selectHeldClaimTaskIds(db, [projectId], { userId: targetUserId });
+        return [...ownTaskIds, ...foreignTokenTaskIds];
       },
       mutate: async (db, tasks) => {
         const member = await db.projectMember.findUnique({
@@ -256,12 +270,17 @@ projectInviteAdminRouter.delete("/projects/:id/members/:userId", async (c) => {
         });
         if (!member) throw new GroundingAccessError("not_found", 404);
         // A task a merge currently holds keeps its claims (see releaseHeldClaims).
-        const releasedClaims = await releaseHeldClaims(db, tasks.map(task => task.id), { userId: targetUserId });
+        const writable = await releaseHeldClaims(db, tasks.map(task => task.id), { userId: targetUserId });
         // Some claim could not be released because a merge holds its task:
         // refuse the whole removal (the member stays, nothing is released).
-        if (releasedClaims !== tasks.length) throw new GroundingAccessError("merge_in_progress", 409);
+        if (writable !== tasks.length) throw new GroundingAccessError("merge_in_progress", 409);
+        await releaseHeldClaims(db, foreignTokenTaskIds, { agentIds: foreignTokenIds });
         await db.projectMember.delete({ where: { id: member.id } });
-        return { member, releasedClaims };
+        // `tasks` holds each selected task once: those with the person's own
+        // claim and those with a claim of one of their other teams' tokens.
+        const tokenOnly = new Set(foreignTokenTaskIds);
+        for (const id of ownTaskIds) tokenOnly.delete(id);
+        return { member, releasedClaims: writable - tokenOnly.size, agentClaimsReleased: foreignTokenTaskIds.length };
       },
     });
 
@@ -274,10 +293,11 @@ projectInviteAdminRouter.delete("/projects/:id/members/:userId", async (c) => {
         removedRole: result.member.role,
         selfRemoval,
         claimsReleased: result.releasedClaims,
+        agentClaimsReleased: result.agentClaimsReleased,
       },
     });
 
-    return c.json({ success: true, claimsReleased: result.releasedClaims });
+    return c.json({ success: true, claimsReleased: result.releasedClaims, agentClaimsReleased: result.agentClaimsReleased });
   } catch (err) {
     if (err instanceof GroundingAccessError) {
       if (err.code === "not_found") return notFound(c);
