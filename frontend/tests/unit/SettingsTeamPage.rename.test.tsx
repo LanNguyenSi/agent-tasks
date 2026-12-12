@@ -182,6 +182,30 @@ describe("team name card: who can edit", () => {
     await waitFor(() => expect(getAgentTokens).toHaveBeenCalledTimes(2));
     expect(getAgentTokens).toHaveBeenLastCalledWith("team-1");
   });
+
+  it("reloads the shell's team list and moves to /projects after the signed-in person left the team", async () => {
+    const user = userEvent.setup();
+    const entry = (id: string, login: string, role: "ADMIN" | "HUMAN_MEMBER") => ({
+      id: `m-${id}`,
+      userId: id,
+      role,
+      createdAt: "2026-01-01T00:00:00Z",
+      user: { id, login, name: null, avatarUrl: null },
+    });
+    vi.mocked(getTeamMembers).mockResolvedValue([entry("u-1", "lan", "HUMAN_MEMBER"), entry("u-2", "ada", "ADMIN")]);
+    vi.mocked(removeTeamMember).mockResolvedValue({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] });
+    await renderPage("HUMAN_MEMBER");
+    await screen.findByRole("list", { name: "Team members" });
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+
+    mockGetTeams.mockResolvedValue([]);
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+
+    await waitFor(() => expect(nav.url).toBe("/projects"));
+    expect(removeTeamMember).toHaveBeenCalledWith("team-1", "u-1");
+    expect(mockGetTeams).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("team name card: saving", () => {

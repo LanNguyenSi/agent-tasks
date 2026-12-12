@@ -67,8 +67,8 @@ function apiError(status: number, message: string) {
   return Object.assign(new Error(message), { status });
 }
 
-async function renderSection(role = "ADMIN", onMemberRemoved?: () => void) {
-  render(<TeamMembersSection team={team(role)} currentUserId="u-admin" onMemberRemoved={onMemberRemoved} />);
+async function renderSection(role = "ADMIN", onMemberRemoved?: () => void, self = "u-admin", onLeft?: () => void) {
+  render(<TeamMembersSection team={team(role)} currentUserId={self} onMemberRemoved={onMemberRemoved} onLeft={onLeft} />);
   await screen.findByRole("list", { name: "Team members" });
 }
 
@@ -497,5 +497,92 @@ describe("removing a member", () => {
     expect(await screen.findByText("Ada Lovelace is no longer a member of this team.")).toBeInTheDocument();
     expect(messages("Ada Lovelace is no longer a member of this team.")).toHaveFocus();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Remove Ada Lovelace from the team" })).not.toBeInTheDocument());
+  });
+});
+
+describe("leaving the team", () => {
+  const GONE = { projectMembershipsRemoved: 1, claimsReleased: 1, agentTokensRevoked: 1, agentClaimsReleased: 0, claimsPending: [] };
+
+  async function openLeaveDialog(role: string, self: string, onLeft?: () => void) {
+    const user = userEvent.setup();
+    await renderSection(role, undefined, self, onLeft);
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    const dialog = await screen.findByRole("dialog");
+    return { user, dialog };
+  }
+
+  it.each([
+    { role: "ADMIN", self: "u-admin", row: 0 },
+    { role: "HUMAN_MEMBER", self: "u-ada", row: 1 },
+    { role: "REVIEWER", self: "u-bob", row: 2 },
+  ])("offers Leave team in the own row only, for a $role", async ({ role, self, row }) => {
+    await renderSection(role, undefined, self);
+
+    const rows = within(screen.getByRole("list", { name: "Team members" })).getAllByRole("listitem");
+    rows.forEach((r, i) => {
+      expect(within(r).queryByRole("button", { name: "Leave team" }) !== null).toBe(i === row);
+    });
+    expect(screen.getAllByRole("button", { name: "Leave team" })).toHaveLength(1);
+  });
+
+  it("words the dialog for the person who leaves, with the SSO notice, and sends nothing before the confirm", async () => {
+    const { dialog } = await openLeaveDialog("HUMAN_MEMBER", "u-ada");
+
+    expect(dialog).toHaveTextContent("Leave Pandora?");
+    expect(dialog).toHaveTextContent("You lose all access to Pandora and its projects");
+    expect(dialog).toHaveTextContent("your claims on tasks of those projects are released");
+    expect(dialog).toHaveTextContent("The agent tokens you created for this team are revoked");
+    expect(dialog).toHaveTextContent("single sign-on with automatic joining");
+    expect(dialog).toHaveTextContent("you are added again");
+    expect(within(dialog).getByRole("button", { name: "Stay in team" })).toBeInTheDocument();
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { role: "ADMIN", self: "u-admin" },
+    { role: "HUMAN_MEMBER", self: "u-ada" },
+  ])("removes the signed-in $role by their own id, tells the page and shows no removal notice", async ({ role, self }) => {
+    mockRemove.mockResolvedValue(GONE);
+    const onLeft = vi.fn();
+    const onMemberRemoved = vi.fn();
+    const user = userEvent.setup();
+    await renderSection(role, onMemberRemoved, self, onLeft);
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    const dialog = await screen.findByRole("dialog");
+
+    await user.click(within(dialog).getByRole("button", { name: "Leave team" }));
+
+    await waitFor(() => expect(onLeft).toHaveBeenCalledTimes(1));
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+    expect(mockRemove).toHaveBeenCalledWith("team-1", self);
+    expect(onMemberRemoved).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText(/was removed from the team/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "the last admin", message: "You are the last admin of this team. Make someone else an admin first." },
+    { name: "a change by someone else", message: "The members are being changed. Try again." },
+  ])("keeps the dialog open with the server's words for a 409 about $name", async ({ message }) => {
+    mockRemove.mockRejectedValue(apiError(409, message));
+    const onLeft = vi.fn();
+    const { user, dialog } = await openLeaveDialog("ADMIN", "u-admin", onLeft);
+
+    await user.click(within(dialog).getByRole("button", { name: "Leave team" }));
+
+    expect(await within(dialog).findByText(message)).toBeInTheDocument();
+    expect(within(dialog).getByText("Not left")).toBeInTheDocument();
+    expect(onLeft).not.toHaveBeenCalled();
+  });
+
+  it("says the person is no longer a member on a 404 and does not leave the page", async () => {
+    mockRemove.mockRejectedValue(apiError(404, "Resource not found"));
+    const onLeft = vi.fn();
+    const { user, dialog } = await openLeaveDialog("HUMAN_MEMBER", "u-ada", onLeft);
+
+    await user.click(within(dialog).getByRole("button", { name: "Leave team" }));
+
+    expect(await screen.findByText("You are no longer a member of this team.")).toBeInTheDocument();
+    expect(onLeft).not.toHaveBeenCalled();
   });
 });
