@@ -166,7 +166,10 @@ describe("SettingsPage: GitHub connection state", () => {
     ).not.toBeInTheDocument();
   });
 
-  describe("switching the GitHub account", () => {
+  describe.each([
+    ["healthy", { state: "healthy", lastCheckedAt: null }],
+    ["unknown", { state: "unknown", lastCheckedAt: null }],
+  ] as const)("switching the GitHub account, token %s", (_name, health) => {
     const assign = vi.fn();
     beforeEach(() => {
       assign.mockClear();
@@ -178,6 +181,7 @@ describe("SettingsPage: GitHub connection state", () => {
 
     async function openDialog() {
       mockGetCurrentUser.mockResolvedValue(makeUser({ githubConnected: true }));
+      mockGetGithubTokenHealth.mockResolvedValue(health);
       await renderPage();
       await screen.findByText(/GitHub is connected\./);
       fireEvent.click(screen.getByRole("button", { name: "Connect a different GitHub account" }));
@@ -188,6 +192,8 @@ describe("SettingsPage: GitHub connection state", () => {
       const dialog = await openDialog();
 
       expect(dialog).toHaveTextContent(/replaces the GitHub account linked/);
+      expect(dialog).toHaveTextContent(/signed in to on github\.com/);
+      expect(dialog).toHaveTextContent(/switch accounts or sign out on github\.com first/);
       expect(assign).not.toHaveBeenCalled();
     });
 

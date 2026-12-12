@@ -369,7 +369,7 @@ export default function SettingsPage() {
                 <ConfirmDialog
                   open={confirmSwitchGithub}
                   title="Connect a different GitHub account?"
-                  message="Continuing replaces the GitHub account linked to your agent-tasks account, and its stored token, with the GitHub account you sign in with next. Repo sync and agent actions then run as that account."
+                  message="Continuing replaces the GitHub account linked to your agent-tasks account, and its stored token, with the account you are currently signed in to on github.com. To use another account, switch accounts or sign out on github.com first, then continue. Repo sync and agent actions then run as the new account."
                   confirmLabel="Continue to GitHub"
                   cancelLabel="Cancel"
                   onConfirm={() => {
