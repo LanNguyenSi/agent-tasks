@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import type { Context } from "hono";
+import type { Context, Env, Input } from "hono";
 import { z } from "zod";
+import type { AppVariables } from "../types/hono.js";
 import { GroundingAccessError, mismatch, type GroundingTask } from "./grounding-context.js";
 import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
 
@@ -15,11 +16,15 @@ export class GroundingDecisionError extends GroundingAccessError {
 }
 /**
  * A database failure that a fresh attempt can get past: a serialization
- * failure or a deadlock the database resolved against this transaction.
+ * failure or a deadlock the database resolved against this transaction. A
+ * deadlock on a model query reaches Prisma 5 as an unknown request error that
+ * carries no code, only the database's code in its message.
  */
 export function isTransactionConflict(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError &&
-    (error.code === "P2034" || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))));
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === "P2034" || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code)));
+  }
+  return error instanceof Prisma.PrismaClientUnknownRequestError && /\b(40001|40P01)\b/.test(error.message);
 }
 
 /**
@@ -60,29 +65,42 @@ export async function groundingTransaction<T>(
 const CLAIM_WRITE_RETRY_AFTER_SECONDS = 1;
 
 /**
- * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
- * `/review/claim`, `/review/release`). Under many parallel writers the
- * database can resolve a serialization failure or a deadlock against the
- * write's transaction more often than `groundingTransaction` retries it. The
- * write then did not happen, so the answer is `409 claim_write_conflict` with a
- * `Retry-After`, not the 500 of an unexpected error. Every other error passes
- * on unchanged.
+ * The `409 claim_write_conflict` answer: the write's transaction lost to
+ * competing writers, nothing was changed, and the same request can succeed
+ * once they have drained.
  */
-export function answerClaimWriteConflict<C extends Context>(handler: (c: C) => Promise<Response>): (c: C) => Promise<Response> {
+export function claimWriteConflictResponse(c: Context): Response {
+  c.header("Retry-After", String(CLAIM_WRITE_RETRY_AFTER_SECONDS));
+  return c.json(
+    {
+      error: "claim_write_conflict",
+      message: "Many writers changed this task's claims at the same moment and the write did not go through. Nothing was changed; try again.",
+      retryAfterSeconds: CLAIM_WRITE_RETRY_AFTER_SECONDS,
+    },
+    409,
+  );
+}
+
+/**
+ * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
+ * `/review/claim`, `/review/release`, `/start`, and the admin release and
+ * reassign). Under many parallel writers the database can resolve a
+ * serialization failure or a deadlock against the write's transaction more
+ * often than `groundingTransaction` retries it. The write then did not
+ * happen, so the answer is `409 claim_write_conflict` with a `Retry-After`,
+ * not the 500 of an unexpected error. Every other error passes on unchanged.
+ * A handler that writes first and reads through a grounding transaction
+ * afterwards must keep that later read from reaching this wrapper.
+ */
+export function answerClaimWriteConflict<E extends Env = { Variables: AppVariables }, P extends string = string, I extends Input = Input, R = Response>(
+  handler: (c: Context<E, P, I>) => Promise<R>,
+): (c: Context<E, P, I>) => Promise<R | Response> {
   return async (c) => {
     try {
       return await handler(c);
     } catch (error) {
       if (!isConflictRetriesExhausted(error)) throw error;
-      c.header("Retry-After", String(CLAIM_WRITE_RETRY_AFTER_SECONDS));
-      return c.json(
-        {
-          error: "claim_write_conflict",
-          message: "Many writers changed this task's claims at the same moment and the write did not go through. Nothing was changed; try again.",
-          retryAfterSeconds: CLAIM_WRITE_RETRY_AFTER_SECONDS,
-        },
-        409,
-      );
+      return claimWriteConflictResponse(c);
     }
   };
 }

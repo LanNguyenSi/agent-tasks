@@ -2167,24 +2167,40 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect(await db.task.count({ where: { projectId: p.id, OR: [{ claimedByUserId: { not: null } }, { claimedByAgentId: { not: null } }, { reviewClaimedByUserId: { not: null } }] } })).toBe(0);
   }, 120_000);
 
+  type Who = { me: string; reviewer: string };
   it.each([
-    { step: "claim", as: "me", data: () => ({ status: "open" }) },
-    { step: "release", as: "me", data: (who: { me: string; reviewer: string }) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
-    { step: "review/claim", as: "reviewer", data: () => ({ status: "review" }) },
-    { step: "review/release", as: "reviewer", data: (who: { me: string; reviewer: string }) => ({ status: "review", reviewClaimedByUserId: who.reviewer, reviewClaimedAt: new Date() }) },
-  ] as const)("$step with the database undoing every attempt as a serialization failure: 409 claim_write_conflict, nothing changed", async ({ step, data, as }) => {
+    { variant: "serialization failure 40001", step: "claim", as: "me", data: () => ({ status: "open" }) },
+    { variant: "serialization failure 40001", step: "release", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "review/claim", as: "reviewer", data: () => ({ status: "review" }) },
+    { variant: "serialization failure 40001", step: "review/release", as: "reviewer", data: (who: Who) => ({ status: "review", reviewClaimedByUserId: who.reviewer, reviewClaimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "start", as: "me", data: () => ({ status: "open" }) },
+    { variant: "serialization failure 40001", step: "start", as: "reviewer", data: () => ({ status: "review" }) },
+    { variant: "serialization failure 40001", step: "admin-release", as: "admin", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "serialization failure 40001", step: "admin-reassign", as: "admin", body: (who: Who) => ({ claim: "work", target: { type: "human", id: who.reviewer } }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    // Not a grounding transaction: the raw database error is what the route has to recognise.
+    { variant: "serialization failure 40001", step: "abandon", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    // Only the write that sets the claim is undone: the rows the route wrote before it must not survive the 409.
+    { variant: "serialization failure 40001, only on the claim write", step: "start", as: "me", only: `NEW."claimedByUserId" IS NOT NULL`, data: () => ({ status: "open" }) },
+    // A deadlock on a model query reaches the route without a Prisma code.
+    { variant: "deadlock 40P01", step: "abandon", as: "me", errcode: "40P01", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { variant: "deadlock 40P01", step: "admin-release", as: "admin", errcode: "40P01", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+  ] as const)("$step as $as with the database undoing every attempt ($variant): 409 claim_write_conflict, nothing changed", async ({ step, data, as, ...rest }) => {
     const admin = await person("admin");
     const me = await person("me");
     const reviewer = await person("reviewer");
     const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "HUMAN_MEMBER" }]);
     const p = await project(teamId);
-    const row = await taskIn(p.id, data({ me: me.id, reviewer: reviewer.id }));
+    const who = { me: me.id, reviewer: reviewer.id };
+    const row = await taskIn(p.id, data(who));
     const before = await db.task.findUniqueOrThrow({ where: { id: row.id } });
-    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update_as_conflict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$`);
+    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update_as_conflict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '${(rest as { errcode?: string }).errcode ?? "40001"}'; END $$`);
     onTestFinished(async () => { await db.$executeRawUnsafe("DROP FUNCTION refuse_task_update_as_conflict() CASCADE"); });
-    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update_as_conflict BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${row.id}') EXECUTE FUNCTION refuse_task_update_as_conflict()`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update_as_conflict BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${row.id}' AND ${(rest as { only?: string }).only ?? "TRUE"}) EXECUTE FUNCTION refuse_task_update_as_conflict()`);
 
-    const res = await call(as === "me" ? me : reviewer, "POST", `/api/tasks/${row.id}/${step}`);
+    const caller = { me, reviewer, admin }[as];
+    const makeBody = (rest as { body?: (w: Who) => unknown }).body;
+    const body = makeBody?.(who);
+    const res = await call(caller, "POST", `/api/tasks/${row.id}/${step}`, body);
 
     expect(res.status).toBe(409);
     expect(res.headers.get("retry-after")).toBe("1");
@@ -2192,18 +2208,48 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toEqual(before);
   });
 
-  it("a database failure that is not a conflict still ends a claim and its release as a 500", async () => {
+  it.each([
+    { failure: "loses every attempt as a conflict", error: (P: typeof import("@prisma/client").Prisma) => new P.PrismaClientKnownRequestError("undone", { code: "P2034", clientVersion: "test" }), status: 200 },
+    { failure: "fails with an error that is no conflict", error: () => new Error("storage gone"), status: 500 },
+    // Only a Prisma error counts: a message that merely quotes a conflict code is no conflict.
+    { failure: "fails with a plain error whose message quotes 40001", error: () => new Error("storage gone, last seen code 40001"), status: 500 },
+  ])("start on a task in review: a presentation read that $failure after the review claim is written answers $status", async ({ error, status }) => {
+    const admin = await person("admin");
+    const reviewer = await person("reviewer");
+    const teamId = await team(admin, [{ id: reviewer.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const row = await taskIn(p.id, { status: "review" });
+    // The database undoes every transaction that starts once the claim is committed.
+    const { Prisma } = await import("@prisma/client");
+    const transaction = db.$transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    const undoing = vi.spyOn(db, "$transaction");
+    onTestFinished(() => undoing.mockRestore());
+    undoing.mockImplementation((async (...args: unknown[]) => {
+      const claimed = await db.task.findUniqueOrThrow({ where: { id: row.id } });
+      if (claimed.reviewClaimedByUserId) throw error(Prisma);
+      return transaction(...args);
+    }) as never);
+
+    const res = await call(reviewer, "POST", `/api/tasks/${row.id}/start`);
+
+    expect(res.status).toBe(status);
+    if (status === 200) expect(await res.json()).toMatchObject({ kind: "review", task: { id: row.id, reviewClaimedByUserId: reviewer.id } });
+    expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ reviewClaimedByUserId: reviewer.id });
+  });
+
+  it("a database failure that is not a conflict still ends a claim, its release and an abandon as a 500", async () => {
     const admin = await person("admin");
     const me = await person("me");
     const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }]);
     const p = await project(teamId);
     const open = await taskIn(p.id, { status: "open" });
     const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: me.id, claimedAt: new Date() });
+    const abandoned = await taskIn(p.id, { status: "in_progress", claimedByUserId: me.id, claimedAt: new Date() });
     await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
     onTestFinished(async () => { await db.$executeRawUnsafe("DROP FUNCTION refuse_task_update() CASCADE"); });
-    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id IN ('${open.id}', '${held.id}')) EXECUTE FUNCTION refuse_task_update()`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id IN ('${open.id}', '${held.id}', '${abandoned.id}')) EXECUTE FUNCTION refuse_task_update()`);
 
-    for (const [taskId, step] of [[open.id, "claim"], [held.id, "release"]]) {
+    for (const [taskId, step] of [[open.id, "claim"], [held.id, "release"], [abandoned.id, "abandon"]]) {
       const res = await call(me, "POST", `/api/tasks/${taskId}/${step}`);
       expect(res.status).toBe(500);
       expect(res.headers.get("retry-after")).toBeNull();
