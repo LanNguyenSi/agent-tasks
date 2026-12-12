@@ -642,7 +642,7 @@ const transitionSchema = z.object({
   // Optional justification surfaced in the audit payload when force=true.
   forceReason: z.string().max(500).optional(),
 });
-
+import { answerClaimWriteConflict } from "../lib/error-handler.js";
 import {
   evaluateTransitionRules,
   RULE_MESSAGES,
@@ -7236,7 +7236,7 @@ taskRouter.delete("/tasks/:id/dependencies/:blockerTaskId", async (c) => {
 
 // ── Claim task ────────────────────────────────────────────────────────────────
 
-taskRouter.post("/tasks/:id/claim", async (c) => {
+taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
   const actor = c.get("actor") as Actor;
 
   if (actor.type === "agent" && !actor.scopes.includes("tasks:claim")) {
@@ -7459,11 +7459,11 @@ taskRouter.post("/tasks/:id/claim", async (c) => {
   });
 
   return c.json({ task: await withInReviewState(updated, prisma) });
-});
+}));
 
 // ── Release task ──────────────────────────────────────────────────────────────
 
-taskRouter.post("/tasks/:id/release", async (c) => {
+taskRouter.post("/tasks/:id/release", answerClaimWriteConflict(async (c) => {
   const actor = c.get("actor") as Actor;
   const task = await prisma.task.findUnique({ where: { id: c.req.param("id") } });
   if (!task) return notFound(c);
@@ -7537,7 +7537,7 @@ taskRouter.post("/tasks/:id/release", async (c) => {
   });
 
   return c.json({ task: await withInReviewState(updated, prisma) });
-});
+}));
 
 // ── Admin release: force-release a work/review claim held by ANYONE ─────────
 //
@@ -8366,7 +8366,7 @@ taskRouter.post(
 
 // ── Claim review (review lock) ──────────────────────────────────────────────
 
-taskRouter.post("/tasks/:id/review/claim", async (c) => {
+taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) => {
   const actor = c.get("actor") as Actor;
 
   if (actor.type === "agent" && !actor.scopes.includes("tasks:transition")) {
@@ -8465,11 +8465,11 @@ taskRouter.post("/tasks/:id/review/claim", async (c) => {
   });
 
   return c.json({ task: updated });
-});
+}));
 
 // ── Release review (review lock) ────────────────────────────────────────────
 
-taskRouter.post("/tasks/:id/review/release", async (c) => {
+taskRouter.post("/tasks/:id/review/release", answerClaimWriteConflict(async (c) => {
   const actor = c.get("actor") as Actor;
 
   const task = await prisma.task.findUnique({ where: { id: c.req.param("id") } });
@@ -8526,4 +8526,4 @@ taskRouter.post("/tasks/:id/review/release", async (c) => {
   });
 
   return c.json({ task: updated });
-});
+}));

@@ -22,12 +22,22 @@ export function isTransactionConflict(error: unknown): boolean {
 }
 
 /**
+ * Whether `error` is a `groundingTransaction` that gave up after its
+ * conflict retries: a competing writer beat every attempt, nothing was
+ * written, and the same request can succeed once the writers have drained.
+ */
+export function isConflictRetriesExhausted(error: unknown): boolean {
+  return error instanceof GroundingReceiptVerificationError && error.code === "grounding_verification_unavailable" && isTransactionConflict(error.cause);
+}
+
+/**
  * Runs `run` in one transaction, serializable unless the caller names another
  * isolation level (a caller that locks every row it decides from may run in
  * read committed and so wait for a competing writer instead of failing
- * against it). A conflict is retried up to three times. Any other database
- * error ends as `grounding_verification_unavailable` with the database error
- * as its `cause`.
+ * against it). A conflict is retried up to three times; when all attempts
+ * lose, and for any other database error, it ends as
+ * `grounding_verification_unavailable` with the database error as its `cause`
+ * (`isConflictRetriesExhausted` tells the first from the second).
  */
 export async function groundingTransaction<T>(
   client: PrismaClient,

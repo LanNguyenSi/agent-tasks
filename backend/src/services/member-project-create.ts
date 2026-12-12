@@ -26,8 +26,12 @@ export const PROJECT_CREATE_RETRY_AFTER_SECONDS = 1;
 
 export type CreateProjectAsMemberResult =
   | { ok: true; project: Project }
-  /** `not_member`: no team row. `busy`: the row stayed locked by another writer beyond the limit. */
-  | { ok: false; reason: "not_member" | "busy" };
+  /**
+   * `not_member`: no team row. `busy`: the row stayed locked by another writer
+   * beyond the limit. `slug_taken`: a concurrent create took the slug between
+   * the caller's check and this insert.
+   */
+  | { ok: false; reason: "not_member" | "busy" | "slug_taken" };
 
 export async function createProjectAsMember(
   userId: string,
@@ -47,7 +51,15 @@ export async function createProjectAsMember(
       if (err.code === "P2010" && String(err.meta?.code) === "55P03") return { ok: false, reason: "busy" };
       // No connection became free in time.
       if (err.code === "P2028" && err.message.includes("Unable to start a transaction")) return { ok: false, reason: "busy" };
+      // The unique index on (teamId, slug) lost against a concurrent create; any other unique index is not this.
+      if (err.code === "P2002" && isTeamSlugTarget(err.meta?.target)) return { ok: false, reason: "slug_taken" };
     }
     throw err;
   }
+}
+
+/** The `meta.target` of a P2002: the column list, or the index name where the driver reports that. */
+function isTeamSlugTarget(target: unknown): boolean {
+  if (Array.isArray(target)) return target.includes("teamId") && target.includes("slug");
+  return typeof target === "string" && target.includes("teamId") && target.includes("slug");
 }

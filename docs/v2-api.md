@@ -56,6 +56,7 @@ POST  /api/agent-tokens/:id/revoke
 # Projects
 GET  /api/projects/available       # Agent discovery (recommended)
 GET  /api/projects?teamId=         # Full project list
+POST /api/projects                 # Humans only; team members. 201 { project }; 409 conflict when the slug exists in the team, also when another request took it at the same moment
 GET  /api/projects/by-slug/:slug
 GET  /api/projects/:id           # Project plus the caller's `accessSource`, `accessRole` (team role first) and `canAdmin` (the project-admin check the workflow, force-transition, invite and settings write routes enforce; false for agents)
 DELETE /api/projects/:id           # Humans only
@@ -77,15 +78,15 @@ POST /api/tasks/:id/abandon        # v2: release held claim(s)
 POST /api/tasks/:id/creator-abandon # v2: creator retires their own unclaimed open/backlog task
 POST /api/tasks/:id/respec         # v2: spec update on an unclaimed open or backlog task; agents: any agent while in backlog, creator-only from open unless allowNonCreatorRespec; humans: project write access
 POST /api/tasks/:id/submit-pr      # v2: record branchName, prUrl, prNumber on a work-claimed task
-POST /api/tasks/:id/claim          # Deprecated v1; use /start
-POST /api/tasks/:id/release        # v1; agents use /abandon
+POST /api/tasks/:id/claim          # Deprecated v1; use /start. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
+POST /api/tasks/:id/release        # v1; agents use /abandon. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/transition     # v1; validated against the workflow; agents use /start and /finish
 GET  /api/tasks/:id/instructions   # Agent context: state, instructions, allowed transitions
 
 # Review (v1; prefer /start and /finish)
 POST /api/tasks/:id/review                                # Approve or request changes
-POST /api/tasks/:id/review/claim                          # Take the review lock
-POST /api/tasks/:id/review/release                        # Release the review lock
+POST /api/tasks/:id/review/claim                          # Take the review lock. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
+POST /api/tasks/:id/review/release                        # Release the review lock. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 
 # Comments
 POST   /api/tasks/:id/comments

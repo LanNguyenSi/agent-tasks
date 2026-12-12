@@ -351,6 +351,8 @@ projectRouter.get("/projects/by-slug/:slug", async (c) => {
 
 // ── Create project ────────────────────────────────────────────────────────────
 
+const PROJECT_SLUG_TAKEN_BODY = { error: "conflict", message: "Project slug already exists in this team" } as const;
+
 projectRouter.post("/projects", zValidate("json", createProjectSchema), async (c) => {
   const actor = c.get("actor");
   const body = c.req.valid("json");
@@ -373,9 +375,7 @@ projectRouter.post("/projects", zValidate("json", createProjectSchema), async (c
   const existing = await prisma.project.findUnique({
     where: { teamId_slug: { teamId: body.teamId, slug: body.slug } },
   });
-  if (existing) {
-    return c.json({ error: "conflict", message: "Project slug already exists in this team" }, 409);
-  }
+  if (existing) return c.json(PROJECT_SLUG_TAKEN_BODY, 409);
 
   // Written with the creator's team row locked and read again: a creator who
   // was removed in the meantime makes no project (see
@@ -389,6 +389,8 @@ projectRouter.post("/projects", zValidate("json", createProjectSchema), async (c
   });
   if (!created.ok) {
     if (created.reason === "not_member") return forbidden(c, "Access denied to this team");
+    // A concurrent create took the slug after the check above: the same answer.
+    if (created.reason === "slug_taken") return c.json(PROJECT_SLUG_TAKEN_BODY, 409);
     c.header("Retry-After", String(PROJECT_CREATE_RETRY_AFTER_SECONDS));
     return c.json(
       {
