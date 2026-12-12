@@ -361,6 +361,9 @@ teamRouter.post("/teams/:id/sync", async (c) => {
 
   let fenced = 0;
   let pruneDeferred = false;
+  // Set when the caller's team ADMIN role is gone at the moment a project is
+  // about to be deleted; the prune stops there.
+  let roleLostDuringPrune = false;
 
   // The prune deletes every bound project (with its tasks, comments, artifacts
   // and attachments) that is missing from THIS caller's GitHub repository list,
@@ -451,6 +454,7 @@ teamRouter.post("/teams/:id/sync", async (c) => {
   const pruneRetained: { projectId: string; reason: PruneRetainedReason }[] = [];
   const deletedProjectIds: string[] = [];
   const deferredProjectIds: string[] = [];
+  const pruneNotAdmin: { projectId: string; reason: "not_admin" }[] = [];
   if (canPrune && repoFullNames.length > 0) {
     const listed = new Set(repoFullNames.map((fullName) => fullName.toLowerCase()));
     const boundProjects = await prisma.project.findMany({
@@ -468,13 +472,37 @@ teamRouter.post("/teams/:id/sync", async (c) => {
       .sort();
 
     try {
-      for (const projectId of staleIds) {
+      for (const [index, projectId] of staleIds.entries()) {
         const result = await deleteProjectWithSafeguards(prisma, projectId, {
-          admit: async (_db, project) =>
-            project.teamId === teamId &&
-            project.githubRepo !== null &&
-            !listed.has(project.githubRepo.toLowerCase()),
+          admit: async (db, project) => {
+            if (
+              project.teamId !== teamId ||
+              project.githubRepo === null ||
+              listed.has(project.githubRepo.toLowerCase())
+            ) {
+              return false;
+            }
+            // The role read above was taken before the GitHub call and the
+            // loop. Read it again with a share lock on the caller's
+            // team_members row, so a demotion or removal either lands first
+            // (and stops the prune) or waits for this delete. Team ADMIN
+            // only: a project admin role never allows the prune.
+            const rows = await db.$queryRaw<{ role: string }[]>`
+              SELECT role::text AS role FROM team_members
+              WHERE "teamId" = ${teamId} AND "userId" = ${actor.userId}
+              FOR SHARE`;
+            // Assigned on every call, so a retried transaction that reads
+            // ADMIN again clears a verdict an earlier attempt left.
+            roleLostDuringPrune = rows[0]?.role !== "ADMIN";
+            return !roleLostDuringPrune;
+          },
         });
+        if (!result.ok && roleLostDuringPrune) {
+          // The caller is no longer a team admin: this project and every
+          // stale project after it stay, and are named in the response.
+          for (const id of staleIds.slice(index)) pruneNotAdmin.push({ projectId: id, reason: "not_admin" });
+          break;
+        }
         if (result.ok) {
           deletedProjectIds.push(projectId);
           await removeStoredAttachments(result.attachmentUrls);
@@ -523,7 +551,7 @@ teamRouter.post("/teams/:id/sync", async (c) => {
   // an empty list therefore gets both, and the message carries the
   // empty-list sentence first and the admin clause after it.
   const skippedPrune = repoFullNames.length === 0;
-  const pruneSkipped = canPrune ? null : ("not_admin" as const);
+  const pruneSkipped = canPrune && !roleLostDuringPrune ? null : ("not_admin" as const);
 
   return c.json({
     synced: repos.length,
@@ -533,6 +561,7 @@ teamRouter.post("/teams/:id/sync", async (c) => {
     fenced,
     pruneDeferred,
     pruneRetained,
+    pruneNotAdmin,
     skippedPrune,
     pruneSkipped,
     message:
@@ -548,6 +577,6 @@ teamRouter.post("/teams/:id/sync", async (c) => {
           (pruneRetained.length > 0
             ? `; ${pruneRetained.length} stale project${pruneRetained.length === 1 ? " was" : "s were"} kept because of grounding history or a pending grounding operation (see pruneRetained)`
             : "")) +
-      (canPrune ? "" : " Stale projects are only removed by a team admin."),
+      (pruneSkipped ? " Stale projects are only removed by a team admin." : ""),
   });
 });
