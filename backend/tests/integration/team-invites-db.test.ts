@@ -2179,7 +2179,12 @@ describe("a removal waits for the writers it meets and then sees what they left"
     { step: "admin-reassign", as: "admin", body: (who: Who) => ({ claim: "work", target: { type: "human", id: who.reviewer } }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
     // Not a grounding transaction: the raw database error is what the route has to recognise.
     { step: "abandon", as: "me", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
-  ] as const)("$step as $as with the database undoing every attempt as a serialization failure: 409 claim_write_conflict, nothing changed", async ({ step, data, as, ...rest }) => {
+    // Only the write that sets the claim is undone: the rows the route wrote before it must not survive the 409.
+    { step: "start", as: "me", only: `NEW."claimedByUserId" IS NOT NULL`, data: () => ({ status: "open" }) },
+    // A deadlock on a model query reaches the route without a Prisma code.
+    { step: "abandon", as: "me", errcode: "40P01", data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+    { step: "admin-release", as: "admin", errcode: "40P01", body: () => ({ releaseWorkClaim: true }), data: (who: Who) => ({ status: "in_progress", claimedByUserId: who.me, claimedAt: new Date() }) },
+  ] as const)("$step as $as with the database undoing every attempt as a serialization failure or deadlock ($errcode, only when $only): 409 claim_write_conflict, nothing changed", async ({ step, data, as, ...rest }) => {
     const admin = await person("admin");
     const me = await person("me");
     const reviewer = await person("reviewer");
@@ -2188,9 +2193,9 @@ describe("a removal waits for the writers it meets and then sees what they left"
     const who = { me: me.id, reviewer: reviewer.id };
     const row = await taskIn(p.id, data(who));
     const before = await db.task.findUniqueOrThrow({ where: { id: row.id } });
-    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update_as_conflict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$`);
+    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_task_update_as_conflict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '${(rest as { errcode?: string }).errcode ?? "40001"}'; END $$`);
     onTestFinished(async () => { await db.$executeRawUnsafe("DROP FUNCTION refuse_task_update_as_conflict() CASCADE"); });
-    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update_as_conflict BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${row.id}') EXECUTE FUNCTION refuse_task_update_as_conflict()`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_task_update_as_conflict BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${row.id}' AND ${(rest as { only?: string }).only ?? "TRUE"}) EXECUTE FUNCTION refuse_task_update_as_conflict()`);
 
     const caller = { me, reviewer, admin }[as];
     const makeBody = (rest as { body?: (w: Who) => unknown }).body;
@@ -2203,7 +2208,10 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toEqual(before);
   });
 
-  it("start on a task in review: a presentation read that loses every attempt after the review claim is written still answers 200, without a hint", async () => {
+  it.each([
+    { failure: "loses every attempt as a conflict", error: (P: typeof import("@prisma/client").Prisma) => new P.PrismaClientKnownRequestError("undone", { code: "P2034", clientVersion: "test" }), status: 200 },
+    { failure: "fails with an error that is no conflict", error: () => new Error("storage gone"), status: 500 },
+  ])("start on a task in review: a presentation read that $failure after the review claim is written answers $status", async ({ error, status }) => {
     const admin = await person("admin");
     const reviewer = await person("reviewer");
     const teamId = await team(admin, [{ id: reviewer.id, role: "HUMAN_MEMBER" }]);
@@ -2216,14 +2224,14 @@ describe("a removal waits for the writers it meets and then sees what they left"
     onTestFinished(() => undoing.mockRestore());
     undoing.mockImplementation((async (...args: unknown[]) => {
       const claimed = await db.task.findUniqueOrThrow({ where: { id: row.id } });
-      if (claimed.reviewClaimedByUserId) throw new Prisma.PrismaClientKnownRequestError("undone", { code: "P2034", clientVersion: "test" });
+      if (claimed.reviewClaimedByUserId) throw error(Prisma);
       return transaction(...args);
     }) as never);
 
     const res = await call(reviewer, "POST", `/api/tasks/${row.id}/start`);
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ kind: "review", task: { id: row.id, reviewClaimedByUserId: reviewer.id } });
+    expect(res.status).toBe(status);
+    if (status === 200) expect(await res.json()).toMatchObject({ kind: "review", task: { id: row.id, reviewClaimedByUserId: reviewer.id } });
     expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ reviewClaimedByUserId: reviewer.id });
   });
 

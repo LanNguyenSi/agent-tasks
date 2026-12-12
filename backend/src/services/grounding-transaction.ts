@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import type { Context } from "hono";
+import type { Context, Env, Input } from "hono";
 import { z } from "zod";
+import type { AppVariables } from "../types/hono.js";
 import { GroundingAccessError, mismatch, type GroundingTask } from "./grounding-context.js";
 import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
 
@@ -15,11 +16,15 @@ export class GroundingDecisionError extends GroundingAccessError {
 }
 /**
  * A database failure that a fresh attempt can get past: a serialization
- * failure or a deadlock the database resolved against this transaction.
+ * failure or a deadlock the database resolved against this transaction. A
+ * deadlock on a model query reaches Prisma 5 as an unknown request error that
+ * carries no code, only the database's code in its message.
  */
 export function isTransactionConflict(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError &&
-    (error.code === "P2034" || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))));
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === "P2034" || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code)));
+  }
+  return error instanceof Prisma.PrismaClientUnknownRequestError && /\b(40001|40P01)\b/.test(error.message);
 }
 
 /**
@@ -87,16 +92,17 @@ export function claimWriteConflictResponse(c: Context): Response {
  * A handler that writes first and reads through a grounding transaction
  * afterwards must keep that later read from reaching this wrapper.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a route with a validator types its context by the validated input, which the wrapper must pass through
-export function answerClaimWriteConflict<H extends (c: any) => Promise<Response>>(handler: H): H {
-  return (async (c: Context) => {
+export function answerClaimWriteConflict<E extends Env = { Variables: AppVariables }, P extends string = string, I extends Input = Input, R = Response>(
+  handler: (c: Context<E, P, I>) => Promise<R>,
+): (c: Context<E, P, I>) => Promise<R | Response> {
+  return async (c) => {
     try {
       return await handler(c);
     } catch (error) {
       if (!isConflictRetriesExhausted(error)) throw error;
       return claimWriteConflictResponse(c);
     }
-  }) as H;
+  };
 }
 
 /** Participating writers lock every parent first, then tasks in stable order. */

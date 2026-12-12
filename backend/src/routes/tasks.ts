@@ -642,6 +642,8 @@ const transitionSchema = z.object({
   // Optional justification surfaced in the audit payload when force=true.
   forceReason: z.string().max(500).optional(),
 });
+/** The validator input a handler sees for a route that validates its JSON body with `schema`. */
+type ValidatedJson<S extends z.ZodType> = { in: { json: z.input<S> }; out: { json: z.output<S> } };
 import { answerClaimWriteConflict, claimWriteConflictResponse, isConflictRetriesExhausted, isTransactionConflict } from "../services/grounding-transaction.js";
 import {
   evaluateTransitionRules,
@@ -2545,15 +2547,9 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
           : getGroundingClient(),
         reclassify,
       ),
-      persist: async (db, lockedTask, flavor) => {
-        if (flavor.isFresh || reclassify) {
-          await db.task.update({
-            where: { id: lockedTask.id },
-            data: { metadata: flavor.mergedMetadata as Prisma.InputJsonValue },
-          });
-        }
-      },
     });
+    // The flavor is stored by the claim write below, in the same update, so a
+    // claim that loses leaves the row as it was.
     const flavor = presentation.value;
     // Atomic compare-and-swap: only claim if the row is still unclaimed. The
     // `task.claimedBy*` null-check above is a fast path, but two actors can
@@ -7579,7 +7575,7 @@ const adminReleaseSchema = z.object({
 taskRouter.post(
   "/tasks/:id/admin-release",
   zValidate("json", adminReleaseSchema),
-  answerClaimWriteConflict(async (c) => {
+  answerClaimWriteConflict<{ Variables: AppVariables }, "/tasks/:id/admin-release", ValidatedJson<typeof adminReleaseSchema>>(async (c) => {
     const actor = c.get("actor") as Actor;
     if (actor.type !== "human") {
       return forbidden(c, "Agents cannot admin-release claims");
@@ -7718,7 +7714,7 @@ type ReassignOutcome =
 taskRouter.post(
   "/tasks/:id/admin-reassign",
   zValidate("json", adminReassignSchema),
-  answerClaimWriteConflict(async (c) => {
+  answerClaimWriteConflict<{ Variables: AppVariables }, "/tasks/:id/admin-reassign", ValidatedJson<typeof adminReassignSchema>>(async (c) => {
     const actor = c.get("actor") as Actor;
     if (actor.type !== "human") {
       return forbidden(c, "Agents cannot admin-reassign claims");
