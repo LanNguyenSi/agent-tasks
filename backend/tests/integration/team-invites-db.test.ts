@@ -1497,7 +1497,9 @@ describe("refusals of the removal that are not about the last admin", () => {
     const { logger } = await import("../../src/lib/logger.js");
     const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
     const message = "team member removal: claims could not be read";
-    const logs = () => logged.mock.calls.filter((call) => call[1] === message);
+    // Rounds of tries left over from earlier tests in this file read through the same mock and log for their own
+    // team, so only this team's lines count.
+    const logs = () => logged.mock.calls.filter((call) => call[1] === message && (call[0] as { teamId?: string } | undefined)?.teamId === teamId);
     const one = [[expect.objectContaining({ teamId, targetUserId: leaver.id }), message]];
     // The tasks cannot be read outside a transaction: that is the read of the claims still there.
     const fail = () => vi.spyOn(db.task, "findMany").mockRejectedValue(new Error("database said no"));
