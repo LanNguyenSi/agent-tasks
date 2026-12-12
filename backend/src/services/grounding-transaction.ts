@@ -60,31 +60,43 @@ export async function groundingTransaction<T>(
 const CLAIM_WRITE_RETRY_AFTER_SECONDS = 1;
 
 /**
- * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
- * `/review/claim`, `/review/release`). Under many parallel writers the
- * database can resolve a serialization failure or a deadlock against the
- * write's transaction more often than `groundingTransaction` retries it. The
- * write then did not happen, so the answer is `409 claim_write_conflict` with a
- * `Retry-After`, not the 500 of an unexpected error. Every other error passes
- * on unchanged.
+ * The `409 claim_write_conflict` answer: the write's transaction lost to
+ * competing writers, nothing was changed, and the same request can succeed
+ * once they have drained.
  */
-export function answerClaimWriteConflict<C extends Context>(handler: (c: C) => Promise<Response>): (c: C) => Promise<Response> {
-  return async (c) => {
+export function claimWriteConflictResponse(c: Context): Response {
+  c.header("Retry-After", String(CLAIM_WRITE_RETRY_AFTER_SECONDS));
+  return c.json(
+    {
+      error: "claim_write_conflict",
+      message: "Many writers changed this task's claims at the same moment and the write did not go through. Nothing was changed; try again.",
+      retryAfterSeconds: CLAIM_WRITE_RETRY_AFTER_SECONDS,
+    },
+    409,
+  );
+}
+
+/**
+ * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
+ * `/review/claim`, `/review/release`, `/start`, and the admin release and
+ * reassign). Under many parallel writers the database can resolve a
+ * serialization failure or a deadlock against the write's transaction more
+ * often than `groundingTransaction` retries it. The write then did not
+ * happen, so the answer is `409 claim_write_conflict` with a `Retry-After`,
+ * not the 500 of an unexpected error. Every other error passes on unchanged.
+ * A handler that writes first and reads through a grounding transaction
+ * afterwards must keep that later read from reaching this wrapper.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a route with a validator types its context by the validated input, which the wrapper must pass through
+export function answerClaimWriteConflict<H extends (c: any) => Promise<Response>>(handler: H): H {
+  return (async (c: Context) => {
     try {
       return await handler(c);
     } catch (error) {
       if (!isConflictRetriesExhausted(error)) throw error;
-      c.header("Retry-After", String(CLAIM_WRITE_RETRY_AFTER_SECONDS));
-      return c.json(
-        {
-          error: "claim_write_conflict",
-          message: "Many writers changed this task's claims at the same moment and the write did not go through. Nothing was changed; try again.",
-          retryAfterSeconds: CLAIM_WRITE_RETRY_AFTER_SECONDS,
-        },
-        409,
-      );
+      return claimWriteConflictResponse(c);
     }
-  };
+  }) as H;
 }
 
 /** Participating writers lock every parent first, then tasks in stable order. */

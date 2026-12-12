@@ -642,7 +642,7 @@ const transitionSchema = z.object({
   // Optional justification surfaced in the audit payload when force=true.
   forceReason: z.string().max(500).optional(),
 });
-import { answerClaimWriteConflict } from "../services/grounding-transaction.js";
+import { answerClaimWriteConflict, claimWriteConflictResponse, isConflictRetriesExhausted, isTransactionConflict } from "../services/grounding-transaction.js";
 import {
   evaluateTransitionRules,
   RULE_MESSAGES,
@@ -2331,7 +2331,7 @@ taskRouter.post("/tasks/pickup", async (c) => {
 //
 // See ADR 0008.
 
-taskRouter.post("/tasks/:id/start", async (c) => {
+taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
   const actor = c.get("actor") as Actor;
 
   if (actor.type === "agent") {
@@ -2777,6 +2777,12 @@ taskRouter.post("/tasks/:id/start", async (c) => {
       present: async (lockedTask, routeContext) => routeContext.mode === "EXTERNAL_V1"
         ? buildExternalGroundingHint(lockedTask.id, "approve")
         : null,
+     }).catch((error: unknown) => {
+      // The review claim above is already written, so a read that exhausts its
+      // conflict retries must not answer "nothing was changed": the start
+      // succeeded and only the hint is left out.
+      if (isConflictRetriesExhausted(error)) return { value: null };
+      throw error;
     });
 
     return c.json({
@@ -2808,7 +2814,7 @@ taskRouter.post("/tasks/:id/start", async (c) => {
     },
     409,
   );
-});
+}));
 
 // ── Agent finish (v2 MCP) ────────────────────────────────────────────────────
 //
@@ -4655,10 +4661,18 @@ taskRouter.post("/tasks/:id/abandon", async (c) => {
     else claimGuard.reviewClaimedByAgentId = actor.tokenId;
   }
 
-  const abandonResult = await prisma.task.updateMany({
-    where: withNoLiveMergeReservation(claimGuard),
-    data: updateData,
-  });
+  // This write runs outside a grounding transaction, so a serialization
+  // failure or deadlock reaches here as the raw database error.
+  let abandonResult: { count: number };
+  try {
+    abandonResult = await prisma.task.updateMany({
+      where: withNoLiveMergeReservation(claimGuard),
+      data: updateData,
+    });
+  } catch (error) {
+    if (isTransactionConflict(error)) return claimWriteConflictResponse(c);
+    throw error;
+  }
   if (abandonResult.count === 0) {
     return conflictOrMergeInProgress(c, task.id, CLAIM_RELEASE_LOST_CONFLICT_MESSAGE);
   }
@@ -7565,7 +7579,7 @@ const adminReleaseSchema = z.object({
 taskRouter.post(
   "/tasks/:id/admin-release",
   zValidate("json", adminReleaseSchema),
-  async (c) => {
+  answerClaimWriteConflict(async (c) => {
     const actor = c.get("actor") as Actor;
     if (actor.type !== "human") {
       return forbidden(c, "Agents cannot admin-release claims");
@@ -7661,7 +7675,7 @@ taskRouter.post(
     if (!updated) return notFound(c);
 
     return c.json({ task: await withInReviewState(updated, prisma), released });
-  },
+  }),
 );
 
 // ── Admin reassign: hand a work/review claim to a specific eligible actor ───
@@ -7704,7 +7718,7 @@ type ReassignOutcome =
 taskRouter.post(
   "/tasks/:id/admin-reassign",
   zValidate("json", adminReassignSchema),
-  async (c) => {
+  answerClaimWriteConflict(async (c) => {
     const actor = c.get("actor") as Actor;
     if (actor.type !== "human") {
       return forbidden(c, "Agents cannot admin-reassign claims");
@@ -7843,7 +7857,7 @@ taskRouter.post(
     if (!updated) return notFound(c);
 
     return c.json({ task: await withInReviewState(updated, prisma), reassigned: { claim: body.claim, priorHolder, newHolder: target } });
-  },
+  }),
 );
 
 function isEligibleTarget(eligible: EligibleActors, target: ReassignHolder): boolean {

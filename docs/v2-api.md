@@ -70,11 +70,11 @@ GET  /api/tasks/:id
 PATCH /api/tasks/:id               # Agents: branchName/prUrl/prNumber/result only; humans also promote backlog → open here
 DELETE /api/tasks/:id              # Humans only
 POST /api/tasks/pickup             # v2, agent-only: signals → review pool → open pool → idle
-POST /api/tasks/:id/start          # v2: claim an open task / acquire a review lock; 403 backlog_not_promoted on backlog tasks
+POST /api/tasks/:id/start          # v2: claim an open task / acquire a review lock; 403 backlog_not_promoted on backlog tasks; 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again (a review claim that is written keeps its 200 even when only the grounding hint could not be read)
 POST /api/tasks/:id/finish         # v2: work claim → review/done, review claim → done or back to in_progress
 POST /api/tasks/:id/advance        # v2: work claim → next work stage along one forward edge (multi-stage workflows); review/terminal targets are /finish's
 POST /api/tasks/:id/merge          # v2: standalone merge verb, lands the task on done
-POST /api/tasks/:id/abandon        # v2: release held claim(s)
+POST /api/tasks/:id/abandon        # v2: release held claim(s); 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/creator-abandon # v2: creator retires their own unclaimed open/backlog task
 POST /api/tasks/:id/respec         # v2: spec update on an unclaimed open or backlog task; agents: any agent while in backlog, creator-only from open unless allowNonCreatorRespec; humans: project write access
 POST /api/tasks/:id/submit-pr      # v2: record branchName, prUrl, prNumber on a work-claimed task
@@ -93,8 +93,8 @@ POST   /api/tasks/:id/comments
 DELETE /api/tasks/:id/comments/:commentId
 
 # Admin claim operations (human project admins)
-POST /api/tasks/:id/admin-release
-POST /api/tasks/:id/admin-reassign
+POST /api/tasks/:id/admin-release    # 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
+POST /api/tasks/:id/admin-reassign  # 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 GET  /api/projects/:id/eligible-actors
 
 # Attachments and artifacts: see attachments.md and artifacts.md
