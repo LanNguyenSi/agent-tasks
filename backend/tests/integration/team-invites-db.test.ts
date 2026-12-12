@@ -908,8 +908,9 @@ describe("DELETE /teams/:id/members/:userId", () => {
     // A token the person made for a team of their own, with a claim in this project.
     const foreign = await tokenOf(leaver, await team(leaver));
     const byForeign = await taskIn(p.id, { status: "in_progress", claimedByAgentId: foreign.id, claimedAt: new Date() });
+    const reviewedByForeign = await taskIn(p.id, { status: "review", claimedByUserId: admin.id, claimedAt: new Date(), reviewClaimedByAgentId: foreign.id, reviewClaimedAt: new Date() });
     // The access is gone; the release of the claims does not get these task rows.
-    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id IN (${work.id}, ${byForeign.id}) FOR UPDATE`);
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id IN (${work.id}, ${byForeign.id}, ${reviewedByForeign.id}) FOR UPDATE`);
 
     const removal = remove(admin, teamId, leaver.id);
     await eventually(async () => (await db.teamMember.count({ where: { teamId, userId: leaver.id } })) === 0);
@@ -926,6 +927,7 @@ describe("DELETE /teams/:id/members/:userId", () => {
     expect(await res.json()).toMatchObject({ claimsReleased: 0, agentClaimsReleased: 0, claimsPending: [] });
     expect((await db.task.findUniqueOrThrow({ where: { id: work.id } })).claimedByUserId).toBe(leaver.id);
     expect((await db.task.findUniqueOrThrow({ where: { id: byForeign.id } })).claimedByAgentId).toBe(foreign.id);
+    expect((await db.task.findUniqueOrThrow({ where: { id: reviewedByForeign.id } })).reviewClaimedByAgentId).toBe(foreign.id);
     if (theirs) expect((await db.task.findUniqueOrThrow({ where: { id: theirs.id } })).claimedByAgentId).toBe(fresh!.id);
   });
 
@@ -2277,6 +2279,38 @@ describe("a removal waits for the writers it meets and then sees what they left"
     expect((await call(foreign, "GET", `/api/projects/${p.id}`)).status).toBe(403);
   });
 
+  it.each([
+    { case: "a task with the person's own work claim and their other-team token's review claim", reserved: false, status: 200 },
+    { case: "a task of their other-team token that a merge holds", reserved: true, status: 409 },
+  ] as const)("removing the person from the project: $case", async ({ reserved, status }) => {
+    const admin = await person("admin");
+    const leaver = await person("leaver");
+    const teamId = await team(admin);
+    const p = await project(teamId);
+    await db.projectMember.create({ data: { projectId: p.id, userId: leaver.id, role: "PROJECT_CONTRIBUTOR", invitedById: admin.id } });
+    const foreign = await tokenOf(leaver, await team(leaver));
+    const now = new Date();
+    const t = reserved
+      ? await taskIn(p.id, { status: "in_progress", claimedByAgentId: foreign.id, claimedAt: now, mergeReservedAt: now, mergeReservedByUserId: admin.id })
+      : await taskIn(p.id, { status: "review", claimedByUserId: leaver.id, claimedAt: now, reviewClaimedByAgentId: foreign.id, reviewClaimedAt: now });
+
+    const res = await call(admin, "DELETE", `/api/projects/${p.id}/members/${leaver.id}`);
+
+    expect(res.status).toBe(status);
+    const after = await db.task.findUniqueOrThrow({ where: { id: t.id } });
+    if (reserved) {
+      // Refused as a whole: the member stays and the token keeps its claim.
+      expect(await db.projectMember.count({ where: { projectId: p.id, userId: leaver.id } })).toBe(1);
+      expect(after.claimedByAgentId).toBe(foreign.id);
+    } else {
+      // One task, counted once for the person and once for the token.
+      expect(await res.json()).toEqual({ success: true, claimsReleased: 1, agentClaimsReleased: 1 });
+      expect(after).toMatchObject({ claimedByUserId: null, reviewClaimedByAgentId: null });
+      await eventually(async () => (await db.auditLog.count({ where: { action: "project.member_removed", projectId: p.id } })) === 1);
+      expect((await db.auditLog.findFirstOrThrow({ where: { action: "project.member_removed", projectId: p.id } })).payload).toMatchObject({ claimsReleased: 1, agentClaimsReleased: 1 });
+    }
+  });
+
   it("an invitation the person sends while the removal is running is refused, not left behind", async () => {
     const admin = await person("admin");
     const eve = await person("eve");
@@ -2350,6 +2384,8 @@ describe("a removal waits for the writers it meets and then sees what they left"
       expect(res.status).toBe(200);
       if (outsider && p) {
         // A claim the loop held when the access ended is released, in the call or by the tries after it.
+        // The loop may hold none at that moment: the release itself is proved by the table
+        // 'removing the person from $via releases the claims their tokens of other teams got ...'.
         await eventually(async () => (await db.task.count({ where: { projectId: p.id, claimedByAgentId: outsider.id } })) === 0, 10_000);
         expect((await call(outsider, "GET", `/api/projects/${p.id}`)).status).toBe(403);
       }
