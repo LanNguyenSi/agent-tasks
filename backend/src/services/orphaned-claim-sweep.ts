@@ -72,6 +72,8 @@ export async function sweepOrphanedClaims(): Promise<OrphanedClaimSweepResult> {
         result.agent += released.agent;
         result.skipped += released.skipped > 0 ? 1 : 0;
         if (released.user + released.agent > 0) {
+          // taskIds are the tasks the release locked and considered; the two counts are the rows written
+          // (a person let in again between the selection and the write keeps the claim and is not counted).
           await logAuditEvent({
             action: "claims.orphan_released",
             projectId,

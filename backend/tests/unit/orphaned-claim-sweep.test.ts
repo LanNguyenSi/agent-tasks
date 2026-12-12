@@ -48,6 +48,8 @@ describe("scheduleOrphanedClaimSweep", () => {
     vi.useFakeTimers();
     const handle = scheduleOrphanedClaimSweep(undefined, {});
 
+    // An unref'd timer never keeps the process alive on its own.
+    expect(handle!.hasRef()).toBe(false);
     expect(ORPHANED_CLAIM_SWEEP_INTERVAL_MS).toBe(15 * 60 * 1000);
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000 - 1);
     expect(mockTaskFindMany).not.toHaveBeenCalled();

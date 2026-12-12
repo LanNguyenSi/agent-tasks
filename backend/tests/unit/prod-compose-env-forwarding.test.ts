@@ -66,6 +66,12 @@ describe("prod compose forwards LOG_LEVEL and REDIS_KEY_PREFIX", () => {
     expect(interpolation(env.REDIS_KEY_PREFIX, "REDIS_KEY_PREFIX")).toBe("agent-tasks:");
   });
 
+  it("forwards ORPHANED_CLAIM_SWEEP_ENABLED to the backend container, empty when unset", () => {
+    // The sweep reads the raw variable and treats empty like unset, so the empty-default form is right here
+    // (docs/development.md); without the line the switch would never reach the container.
+    expect(backendEnvironment().ORPHANED_CLAIM_SWEEP_ENABLED).toBe("${ORPHANED_CLAIM_SWEEP_ENABLED:-}");
+  });
+
   it("keeps the fallbacks the compose defaults are written against", () => {
     const loggerSrc = fs.readFileSync(path.join(REPO_ROOT, "backend/src/lib/logger.ts"), "utf8");
     expect(loggerSrc).toMatch(/process\.env\.LOG_LEVEL \?\? \(isProd \? "info" : "debug"\)/);

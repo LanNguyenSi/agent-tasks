@@ -1218,6 +1218,7 @@ describe("the periodic release of claims whose holder has no access", () => {
   const work = ["claimedByUserId", "claimedAt"] as const;
   const review = ["reviewClaimedByUserId", "reviewClaimedAt"] as const;
   const byAgent = ["claimedByAgentId", "claimedAt"] as const;
+  const reviewByAgent = ["reviewClaimedByAgentId", "reviewClaimedAt"] as const;
 
   it.each<{ name: string; arrange: (w: World) => Promise<Arranged> }>([
     {
@@ -1227,6 +1228,32 @@ describe("the periodic release of claims whose holder has no access", () => {
         const mine = await taskIn(w.p.id, { status: "in_progress", claimedByUserId: w.gone.id, claimedAt: w.now });
         const reviewed = await taskIn(w.p.id, { status: "review", claimedByUserId: w.admin.id, claimedAt: w.now, reviewClaimedByUserId: w.gone.id, reviewClaimedAt: w.now });
         return { claimed: [{ task: mine, cleared: [...work] }, { task: reviewed, cleared: [...review] }], released: { claimsReleased: 2, agentClaimsReleased: 0 } };
+      },
+    },
+    {
+      name: "a removed member's review claim alone, no other claim of theirs in the team",
+      arrange: async (w) => {
+        await endAccess(w.teamId, w.gone);
+        const reviewed = await taskIn(w.p.id, { status: "review", reviewClaimedByUserId: w.gone.id, reviewClaimedAt: w.now });
+        return { claimed: [{ task: reviewed, cleared: [...review] }], released: { claimsReleased: 1, agentClaimsReleased: 0 } };
+      },
+    },
+    {
+      name: "the review claim of a revoked token of the team, its creator still a member",
+      arrange: async (w: World) => {
+        const token = await tokenOf(w.gone, w.teamId);
+        await db.agentToken.update({ where: { id: token.id }, data: { revokedAt: new Date() } });
+        const reviewed = await taskIn(w.p.id, { status: "review", reviewClaimedByAgentId: token.id, reviewClaimedAt: w.now });
+        return { claimed: [{ task: reviewed, cleared: [...reviewByAgent] }], released: { claimsReleased: 0, agentClaimsReleased: 1 } };
+      },
+    },
+    {
+      name: "the review claim of a live token made for another team, its creator without access to the project",
+      arrange: async (w: World) => {
+        await endAccess(w.teamId, w.gone);
+        const token = await tokenOf(w.gone, await team(w.gone));
+        const reviewed = await taskIn(w.p.id, { status: "review", reviewClaimedByAgentId: token.id, reviewClaimedAt: w.now });
+        return { claimed: [{ task: reviewed, cleared: [...reviewByAgent] }], released: { claimsReleased: 0, agentClaimsReleased: 1 } };
       },
     },
     {
