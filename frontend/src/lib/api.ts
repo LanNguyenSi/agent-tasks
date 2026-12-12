@@ -449,6 +449,98 @@ export async function declineTeamInvite(inviteId: string): Promise<void> {
   await request(`/api/team-invites/${encodeURIComponent(inviteId)}/decline`, { method: "POST" });
 }
 
+export type TeamRole = "ADMIN" | "HUMAN_MEMBER" | "REVIEWER";
+
+/** One member of a team. `agentTokenCount` is only sent to team admins. */
+export interface TeamMemberEntry {
+  id: string;
+  userId: string;
+  role: TeamRole;
+  createdAt: string;
+  agentTokenCount?: number;
+  user: { id: string; login: string; name: string | null; avatarUrl: string | null };
+}
+
+/** The team's members (every member may read them). */
+export async function getTeamMembers(teamId: string): Promise<TeamMemberEntry[]> {
+  const data = await request<{ team: { members: TeamMemberEntry[] } }>(
+    `/api/teams/${encodeURIComponent(teamId)}`,
+  );
+  return data.team.members;
+}
+
+/** An invitation the team has sent and nobody has answered yet (team admins only). */
+export interface OpenTeamInvite {
+  id: string;
+  role: TeamRole;
+  expiresAt: string;
+  createdAt: string;
+  user: { id: string; login: string; name: string | null; avatarUrl: string | null };
+  invitedBy: { id: string; login: string; name: string | null; avatarUrl: string | null };
+}
+
+export async function getTeamInvites(teamId: string): Promise<OpenTeamInvite[]> {
+  const data = await request<{ invites: OpenTeamInvite[] }>(
+    `/api/teams/${encodeURIComponent(teamId)}/invites`,
+  );
+  return data.invites;
+}
+
+/**
+ * Invite a person by their exact login name (team admins only). The server
+ * answers 404 for a login nobody has. A person who already is a member gets
+ * the role at once instead of an invitation; `kind` tells the two apart.
+ */
+export async function inviteTeamMember(
+  teamId: string,
+  body: { login: string; role: TeamRole },
+): Promise<{ kind: "invite" | "member" }> {
+  const data = await request<{ invite?: unknown; member?: unknown }>(
+    `/api/teams/${encodeURIComponent(teamId)}/members`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+  return { kind: data.member ? "member" : "invite" };
+}
+
+export async function withdrawTeamInvite(teamId: string, inviteId: string): Promise<void> {
+  await request(
+    `/api/teams/${encodeURIComponent(teamId)}/invites/${encodeURIComponent(inviteId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** A claim the removal could not release yet, and why. */
+export interface TeamMemberPendingClaim {
+  taskId: string;
+  title: string;
+  reason: "merge_in_progress" | "grounding_finalization_pending" | "retry";
+  retryAfterSeconds: number;
+}
+
+/** What removing a member changed, as the server counted it. */
+export interface TeamMemberRemoval {
+  /** Set when the person was no longer a member and only claims left from an earlier removal were handled. */
+  alreadyRemoved?: true;
+  projectMembershipsRemoved: number;
+  claimsReleased: number;
+  agentTokensRevoked: number;
+  agentClaimsReleased: number;
+  /** Claims that are still there; the same call again releases them once nothing holds their tasks. */
+  claimsPending: TeamMemberPendingClaim[];
+}
+
+/**
+ * Remove a member from the team (team admins; 409 for the last admin). Called
+ * again for someone who is no longer a member it releases the claims an
+ * earlier removal left pending, and answers 404 when there are none.
+ */
+export async function removeTeamMember(teamId: string, userId: string): Promise<TeamMemberRemoval> {
+  return request<TeamMemberRemoval>(
+    `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export interface AgentToken {
   id: string;
   name: string;

@@ -26,11 +26,14 @@ A person joins a team only by consent: a team Admin's "add member" creates an in
 | Approve review | yes§ | yes§ | yes§ | yes*§ |
 | Create agent token | no | no | yes | no |
 | Rename the team (`PATCH /api/teams/:id`) | no | no | yes | no |
-| Invite a user to the team, change a member's role, list and withdraw the team's open invites (`POST /api/teams/:id/members`, `GET` and `DELETE /api/teams/:id/invites`) | no | no | yes | no |
+| Invite a user to the team (by id or exact login), change a member's role, list and withdraw the team's open invites (`POST /api/teams/:id/members`, `GET` and `DELETE /api/teams/:id/invites`) | no | no | yes | no |
+| Remove another member from the team (`DELETE /api/teams/:id/members/:userId`; also ends the agent tokens, open invitations and project links the person made for this team) | no | no | yes | no |
+| Leave the team (the same route, with your own id) | yes | yes | yes¶ | no |
 | Configure team SSO | no | no | no† | token‡ |
 
 `*` Only with the matching token scopes.
 `§` Any member with project write access may claim the review lock and approve, subject to the distinct-reviewer rule of the project's `governanceMode`. The Reviewer role controls who receives `review_needed` signals. A custom workflow can restrict the `review → done` edge to a role with `requiredRole`, which `/transition`, `/finish` and `PATCH` check; the v1 `POST /tasks/:id/review` route does not.
+`¶` Not when it would leave the team without an Admin: removing, leaving and demoting the last Admin answer `409 last_admin`.
 `†` SSO configuration is deliberately **not** tied to the ADMIN role: a stolen admin session cookie must not be able to redirect the IdP.
 `‡` SSO configuration runs only through an agent token with the `sso:admin` scope. The token is team-scoped and handed out of band to the person responsible for the IdP. See [enterprise-sso.md](enterprise-sso.md).
 

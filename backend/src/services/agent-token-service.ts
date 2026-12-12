@@ -46,6 +46,8 @@ export async function createAgentToken(actor: Actor, input: CreateAgentTokenInpu
     scopes: input.scopes,
     expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
   });
+  // The creator lost the team admin role between the check above and the write.
+  if (!token) return { ok: false, error: "forbidden" };
 
   return { ok: true, data: { token, rawToken: raw } };
 }

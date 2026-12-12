@@ -211,8 +211,13 @@ unchanged and still needs a membership.
 Residual, memberships from before this change: they were created by the old
 route without asking the user and they stay. A team `ADMIN` who controls the IdP
 and a claimed domain can link any such member by email. Review who is a member
-of a team with an SSO connection and remove the ones that should not be (there
-is no removal route yet, so this is done in the database).
+of a team with an SSO connection and remove the ones that should not be (a team
+admin does this in the Members section of the team settings or with
+`DELETE /api/teams/:id/members/:userId`, which also revokes the agent tokens
+the person created for the team and releases their claims). A removed person
+who signs in through the team's SSO with `autoProvision` on is added again as
+`HUMAN_MEMBER` at that login: switch `autoProvision` off first when the removal
+should hold.
 
 Residual, consent to a hostile team: a user who accepts an invite from a team
 that controls an IdP and a claimed domain can then be linked by that team by

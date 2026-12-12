@@ -33,13 +33,20 @@ const mocks = vi.hoisted(() => ({
   logAuditEvent: vi.fn(),
 }));
 
-vi.mock("../../src/lib/prisma.js", () => ({
-  prisma: {
+vi.mock("../../src/lib/prisma.js", () => {
+  const prisma = {
     project: { findUnique: mocks.projectFindUnique, create: mocks.projectCreate, update: mocks.projectUpdate },
     user: { findUnique: mocks.userFindUnique },
     teamMember: { findUnique: mocks.teamMemberFindUnique },
-  },
-}));
+    // A new project is written in a transaction (lock wait limit, own team
+    // row, insert): it runs on the same stubs, the limit does nothing here
+    // and the creator has a team row.
+    $executeRaw: async () => 0,
+    $queryRaw: async () => [{ id: "member-row" }],
+    $transaction: async (run: (tx: unknown) => unknown) => run(prisma),
+  };
+  return { prisma };
+});
 
 // The grounding transaction itself is covered by the integration suite. Here it
 // only has to run the route's own callbacks once and be countable.

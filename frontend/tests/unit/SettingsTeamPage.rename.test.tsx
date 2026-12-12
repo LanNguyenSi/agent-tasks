@@ -15,7 +15,7 @@
  *   - a rename that finishes after a team switch still reloads the list.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, cleanup, fireEvent, act } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { User, Team } from "../../src/lib/api";
 
@@ -30,12 +30,15 @@ vi.mock("next/navigation", async () => {
 
 vi.mock("../../src/lib/api", () => ({
   getCurrentUser: vi.fn(),
+  getTeamMembers: vi.fn(async () => []),
+  getTeamInvites: vi.fn(async () => []),
   getTeams: vi.fn(),
   getAgentTokens: vi.fn(),
   createAgentToken: vi.fn(),
   revokeAgentToken: vi.fn(),
   renameAgentToken: vi.fn(),
   renameTeam: vi.fn(),
+  removeTeamMember: vi.fn(),
   getAvailableScopes: vi.fn(),
 }));
 
@@ -47,7 +50,9 @@ import {
   getCurrentUser,
   getTeams,
   getAgentTokens,
+  getTeamMembers,
   renameTeam,
+  removeTeamMember,
   getAvailableScopes,
 } from "../../src/lib/api";
 
@@ -136,6 +141,46 @@ describe("team name card: who can edit", () => {
   it("lists the section in the side-nav", async () => {
     await renderPage("ADMIN");
     expect(screen.getByRole("link", { name: "Team name" })).toHaveAttribute("href", "#team-name");
+  });
+
+  it("shows the Members section for the current team and links it in the side-nav", async () => {
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-1",
+        userId: "u-1",
+        role: "ADMIN",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    await renderPage("ADMIN");
+
+    expect(screen.getByRole("link", { name: "Members" })).toHaveAttribute("href", "#members");
+    expect(await screen.findByRole("list", { name: "Team members" })).toHaveTextContent("lan (you)");
+    expect(getTeamMembers).toHaveBeenCalledWith("team-1");
+  });
+
+  it("reads the API tokens again after a member was removed, so revoked tokens leave the list", async () => {
+    const user = userEvent.setup();
+    const entry = (id: string, login: string, role: "ADMIN" | "HUMAN_MEMBER") => ({
+      id: `m-${id}`,
+      userId: id,
+      role,
+      createdAt: "2026-01-01T00:00:00Z",
+      user: { id, login, name: null, avatarUrl: null },
+      agentTokenCount: 1,
+    });
+    vi.mocked(getTeamMembers).mockResolvedValue([entry("u-1", "lan", "ADMIN"), entry("u-2", "ada", "HUMAN_MEMBER")]);
+    vi.mocked(removeTeamMember).mockResolvedValue({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 1, agentClaimsReleased: 0, claimsPending: [] });
+    await renderPage("ADMIN");
+    await screen.findByRole("list", { name: "Team members" });
+    expect(getAgentTokens).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Remove ada from the team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove from team" }));
+
+    await waitFor(() => expect(getAgentTokens).toHaveBeenCalledTimes(2));
+    expect(getAgentTokens).toHaveBeenLastCalledWith("team-1");
   });
 });
 

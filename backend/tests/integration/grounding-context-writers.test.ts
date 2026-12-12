@@ -214,7 +214,11 @@ describe("mounted indirect context writers with PostgreSQL", () => {
     if (kind === "member-remove") {
       expect(await response.json()).toEqual({ success: true, claimsReleased: 2 });
       expect(await store.db.projectMember.findUnique({ where: { projectId_userId: { projectId, userId: memberId } } })).toBeNull();
-      for (const item of f.affected) expect(await store.db.task.findUniqueOrThrow({ where: { id: item.task.id } })).toMatchObject({ claimedByUserId: null, claimedAt: null, reviewClaimedByUserId: null, reviewClaimedAt: null });
+      const [workTask, reviewTask] = f.affected;
+      expect(await store.db.task.findUniqueOrThrow({ where: { id: workTask!.task.id } })).toMatchObject({ claimedByUserId: null, claimedAt: null, reviewClaimedByUserId: null, reviewClaimedAt: null });
+      // Only the removed member's claim goes; the work claim of the admin on the task in review stays.
+      expect(await store.db.task.findUniqueOrThrow({ where: { id: reviewTask!.task.id } })).toMatchObject({ claimedByUserId: adminId, reviewClaimedByUserId: null, reviewClaimedAt: null });
+      expect((await store.db.task.findUniqueOrThrow({ where: { id: reviewTask!.task.id } })).claimedAt).toBeInstanceOf(Date);
       expect(await store.db.task.findMany({ where: { status: "done" } })).toEqual(before.tasks.filter(task => task.status === "done"));
       expect(await store.db.workflow.findMany({ orderBy: { id: "asc" } })).toEqual(before.workflows);
     } else {

@@ -38,6 +38,7 @@ import { checkActorRepoAccess } from "../services/github-repo-access.js";
 import { mutateGroundingContext } from "../services/grounding-context-mutation.js";
 import { GroundingAccessError, unavailable } from "../services/grounding-context.js";
 import { deleteProjectWithSafeguards, removeStoredAttachments, type ProjectDeletionResult } from "../services/project-deletion.js";
+import { createProjectAsMember, PROJECT_CREATE_RETRY_AFTER_SECONDS } from "../services/member-project-create.js";
 
 function assertNever(value: never): never {
   throw new Error(`Unhandled project deletion refusal: ${String(value)}`);
@@ -376,15 +377,29 @@ projectRouter.post("/projects", zValidate("json", createProjectSchema), async (c
     return c.json({ error: "conflict", message: "Project slug already exists in this team" }, 409);
   }
 
-  const project = await prisma.project.create({
-    data: {
-      teamId: body.teamId,
-      name: body.name,
-      slug: body.slug,
-      description: body.description,
-      githubRepo: body.githubRepo,
-    },
+  // Written with the creator's team row locked and read again: a creator who
+  // was removed in the meantime makes no project (see
+  // services/member-project-create.ts).
+  const created = await createProjectAsMember(actor.userId, {
+    teamId: body.teamId,
+    name: body.name,
+    slug: body.slug,
+    description: body.description,
+    githubRepo: body.githubRepo,
   });
+  if (!created.ok) {
+    if (created.reason === "not_member") return forbidden(c, "Access denied to this team");
+    c.header("Retry-After", String(PROJECT_CREATE_RETRY_AFTER_SECONDS));
+    return c.json(
+      {
+        error: "conflict",
+        message: "The team's members are being changed right now. Try again in a moment.",
+        retryAfterSeconds: PROJECT_CREATE_RETRY_AFTER_SECONDS,
+      },
+      409,
+    );
+  }
+  const project = created.project;
 
   await ensureDefaultBoardForProject(project.id);
 

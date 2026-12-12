@@ -38,8 +38,8 @@ const deletionMocks = vi.hoisted(() => ({
 const githubMocks = vi.hoisted(() => ({ listUserRepos: vi.fn() }));
 const boardMocks = vi.hoisted(() => ({ ensureDefaultBoardForProject: vi.fn() }));
 
-vi.mock("../../src/lib/prisma.js", () => ({
-  prisma: {
+vi.mock("../../src/lib/prisma.js", () => {
+  const prisma = {
     teamMember: { findUnique: prismaMocks.teamMemberFindUnique },
     user: { findUnique: prismaMocks.userFindUnique },
     project: {
@@ -49,8 +49,15 @@ vi.mock("../../src/lib/prisma.js", () => ({
       create: prismaMocks.projectCreate,
       update: prismaMocks.projectUpdate,
     },
-  },
-}));
+    // A new project is written in a transaction (lock wait limit, own team
+    // row, insert): it runs on the same stubs, the limit does nothing here
+    // and the creator has a team row.
+    $executeRaw: async () => 0,
+    $queryRaw: async () => [{ id: "member-row" }],
+    $transaction: async (run: (tx: unknown) => unknown) => run(prisma),
+  };
+  return { prisma };
+});
 
 vi.mock("../../src/services/github-sync.js", () => ({
   listUserRepos: githubMocks.listUserRepos,

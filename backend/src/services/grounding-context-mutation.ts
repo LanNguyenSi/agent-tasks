@@ -20,21 +20,31 @@ export async function mutateGroundingContext<T>(client: PrismaClient, input: {
   mutate: (db: Prisma.TransactionClient, tasks: readonly GroundingTask[]) => Promise<T>;
   /** A CAS/no-op result must commit without superseding an active attempt. */
   didMutate?: (result: T) => boolean;
+  /** Serializable unless a caller that locks what it decides from names another level. */
+  isolationLevel?: Prisma.TransactionIsolationLevel;
+  /**
+   * Longest wait for each lock of this transaction, for a caller that would
+   * rather fail and come back than wait. A wait beyond it ends the transaction
+   * with the database's lock_not_available error.
+   */
+  lockTimeoutMs?: number;
 }): Promise<T> {
   return groundingTransaction(client, async db => {
     if (!input.projectIds.length || !z.string().trim().min(1).max(2000).safeParse(input.audit.reason).success) mismatch();
-    await lockGroundingProjects(db, input.projectIds);
+    const projectIds = input.projectIds;
+    if (input.lockTimeoutMs !== undefined) await db.$executeRaw`SELECT set_config('lock_timeout', ${String(Math.max(1, Math.floor(input.lockTimeoutMs)))}, true)`;
+    await lockGroundingProjects(db, projectIds);
     const ids = [...new Set(await input.selectAndAuthorize(db))].sort();
     const tasks: GroundingTask[] = [];
-    for (const id of ids) tasks.push(await lockGroundingTaskUnderProject(db, id, input.projectIds));
+    for (const id of ids) tasks.push(await lockGroundingTaskUnderProject(db, id, projectIds));
     for (const task of tasks) await assertNoGroundingReservation(db, task.id);
     const result = await input.mutate(db, tasks);
     if (input.didMutate?.(result) ?? true) {
       for (const task of tasks) await invalidateGroundingContext(db, task.id);
-      for (const projectId of [...new Set(input.projectIds)].sort()) await logGroundingContextMutation(db, {
+      for (const projectId of [...new Set(projectIds)].sort()) await logGroundingContextMutation(db, {
         projectId, actorType: input.audit.actor.type, actorId: groundingActorId(input.audit.actor), reason: input.audit.reason.trim(), taskIds: tasks.filter(t => t.projectId === projectId).map(t => t.id),
       });
     }
     return result;
-  });
+  }, input.isolationLevel);
 }

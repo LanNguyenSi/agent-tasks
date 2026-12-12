@@ -64,10 +64,24 @@ export default function ConfirmDialog({
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = document.activeElement;
-      if (e.shiftKey && active === first) {
+      // Focus outside the card (it fell to the body when a button went
+      // disabled, say): Tab comes back into the dialog instead of going on
+      // behind it.
+      if (!(active instanceof HTMLElement) || !card.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+      }
+      // An element of the card that Tab does not visit itself (the card, a
+      // message that took the focus) counts as the start when no button
+      // comes before it and as the end when none comes after it.
+      const listed = Array.from(focusables).includes(active);
+      const atStart = active === first || (!listed && !(active.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_PRECEDING));
+      const atEnd = active === last || (!listed && !(active.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (e.shiftKey && atStart) {
         e.preventDefault();
         last.focus();
-      } else if (!e.shiftKey && active === last) {
+      } else if (!e.shiftKey && atEnd) {
         e.preventDefault();
         first.focus();
       }

@@ -25,6 +25,8 @@ vi.mock("next/navigation", async () => {
 
 vi.mock("../../src/lib/api", () => ({
   getCurrentUser: vi.fn(),
+  getTeamMembers: vi.fn(async () => []),
+  getTeamInvites: vi.fn(async () => []),
   getTeams: vi.fn(),
   getAgentTokens: vi.fn(),
   createAgentToken: vi.fn(),

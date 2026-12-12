@@ -1,6 +1,6 @@
 "use client";
 
-// Team settings: /settings/team. Team name (rename), API tokens (Connect an agent, create, rename,
+// Team settings: /settings/team. Team name (rename), members and invitations, API tokens (Connect an agent, create, rename,
 // revoke) and the Enterprise SSO entry. Personal settings (account,
 // appearance, GitHub, agent permissions) live at /settings.
 
@@ -21,6 +21,7 @@ import { PageHeader } from "../../../components/ui/PageHeader";
 import { PageShell } from "../../../components/ui/PageShell";
 import { SkeletonList } from "../../../components/ui/Skeleton";
 import ApiTokensSection from "../../../components/settings/ApiTokensSection";
+import TeamMembersSection from "../../../components/settings/TeamMembersSection";
 import TeamNameSection from "../../../components/settings/TeamNameSection";
 import {
   TokenRevealBanner,
@@ -30,6 +31,7 @@ import {
 // Section ids for the sticky side-nav anchors.
 const SECTIONS = [
   { id: "team-name", label: "Team name" },
+  { id: "members", label: "Members" },
   { id: "api-tokens", label: "API Tokens" },
   { id: "sso", label: "Enterprise SSO" },
 ];
@@ -37,6 +39,7 @@ const SECTIONS = [
 export default function TeamSettingsPage() {
   const router = useRouter();
   const [userReady, setUserReady] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   // The shell's team list (one lookup for the header and the pages), not a
   // copy of this page's own; empty until the session check answered, so
   // without a session no team resolves and nothing is requested or written
@@ -115,6 +118,7 @@ export default function TeamSettingsPage() {
         return;
       }
 
+      setCurrentUserId(me.id);
       setUserReady(true);
     })();
   }, [router]);
@@ -248,6 +252,12 @@ export default function TeamSettingsPage() {
             >
               Team name
             </a>
+            <a
+              href="#members"
+              className={`settings-side-nav-link${activeSection === "members" ? " settings-side-nav-link--active" : ""}`}
+            >
+              Members
+            </a>
             <p className="settings-side-nav-group-label">Developer</p>
             <a
               href="#api-tokens"
@@ -273,6 +283,12 @@ export default function TeamSettingsPage() {
                 key={team.id}
                 team={team}
                 onRenamed={() => void refreshTeams()}
+              />
+              <TeamMembersSection
+                key={`members:${team.id}`}
+                team={team}
+                currentUserId={currentUserId}
+                onMemberRemoved={() => setRetryToken((n) => n + 1)}
               />
             </div>
           )}

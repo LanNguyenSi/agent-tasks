@@ -28,12 +28,15 @@ const userSelect = { id: true, login: true, name: true, avatarUrl: true } as con
 export interface InviteTarget {
   teamId: string;
   actorUserId: string;
-  userId: string;
+  /** The person, by id or by exact login name (never a partial match). */
+  who: { userId: string } | { login: string };
   role: MemberRole;
 }
 
 export type InviteOrRoleResult =
   | { kind: "user_not_found" }
+  | { kind: "not_admin" }
+  | { kind: "last_admin" }
   | { kind: "member"; member: Awaited<ReturnType<typeof prisma.teamMember.update>> }
   | {
       kind: "invite";
@@ -53,29 +56,50 @@ export type InviteOrRoleResult =
  * `POST /teams/:id/members` for an actor who is already known to be a team
  * admin. A user who is a member gets the role change right away (they agreed
  * to the team already); anyone else gets an open invite, created or renewed.
+ *
+ * A role change that would leave the team without an admin is refused
+ * (`last_admin`). The check and the write run under the row locks described in
+ * services/team-member-removal.ts, so it also holds when two admins act at the
+ * same moment; the actor must still be an admin under those locks
+ * (`not_admin` otherwise).
  */
 export async function inviteOrChangeRole(target: InviteTarget): Promise<InviteOrRoleResult> {
-  const { teamId, actorUserId, userId, role } = target;
+  const { teamId, actorUserId, who, role } = target;
 
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
-  if (!user) return { kind: "user_not_found" };
-
-  const existing = await prisma.teamMember.findUnique({
-    where: { teamId_userId: { teamId, userId } },
+  const user = await prisma.user.findUnique({
+    where: "userId" in who ? { id: who.userId } : { login: who.login },
+    select: { id: true },
   });
-  if (existing) {
-    const member = await prisma.teamMember.update({
+  if (!user) return { kind: "user_not_found" };
+  const userId = user.id;
+
+  const changed = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ id: string; userId: string; role: MemberRole }[]>`
+      SELECT id, "userId", role FROM team_members
+      WHERE "teamId" = ${teamId} AND (role = 'ADMIN' OR "userId" IN (${actorUserId}, ${userId}))
+      ORDER BY id FOR UPDATE`;
+    if (rows.find((r) => r.userId === actorUserId)?.role !== "ADMIN") return { kind: "not_admin" as const };
+    const existing = rows.find((r) => r.userId === userId);
+    if (!existing) return null;
+    if (existing.role === "ADMIN" && role !== "ADMIN" && rows.filter((r) => r.role === "ADMIN").length === 1) {
+      return { kind: "last_admin" as const };
+    }
+    const member = await tx.teamMember.update({
       where: { teamId_userId: { teamId, userId } },
       data: { role },
     });
-    if (existing.role !== member.role) {
+    return { kind: "member" as const, member, from: existing.role };
+  });
+  if (changed?.kind === "not_admin" || changed?.kind === "last_admin") return { kind: changed.kind };
+  if (changed) {
+    if (changed.from !== changed.member.role) {
       await logAuditEvent({
         action: "team.member_role_changed",
         actorId: actorUserId,
-        payload: { teamId, userId, from: existing.role, to: member.role },
+        payload: { teamId, userId, from: changed.from, to: changed.member.role },
       });
     }
-    return { kind: "member", member };
+    return { kind: "member", member: changed.member };
   }
 
   // Raw timestamps go through utcTimestampSql: the columns are timestamp
