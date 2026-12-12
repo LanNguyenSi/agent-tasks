@@ -34,6 +34,7 @@ import { createApp } from "../../src/app.js";
 import { createSessionToken } from "../../src/services/session.js";
 import { createProjectAsMember } from "../../src/services/member-project-create.js";
 import { removeTeamMember } from "../../src/services/team-member-removal.js";
+import { sweepOrphanedClaims } from "../../src/services/orphaned-claim-sweep.js";
 
 let store: Awaited<ReturnType<typeof groundingPostgres>> | undefined;
 let app: Hono<{ Variables: AppVariables }>;
@@ -1197,6 +1198,175 @@ describe("DELETE /teams/:id/members/:userId", () => {
     expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(0);
     expect((await db.task.findUniqueOrThrow({ where: { id: work.id } })).claimedByUserId).toBeNull();
   });
+});
+
+// ── The periodic release of claims nobody with access holds ─────────────────
+
+const CLAIM_COLUMNS = ["claimedByUserId", "claimedByAgentId", "claimedAt", "reviewClaimedByUserId", "reviewClaimedByAgentId", "reviewClaimedAt"] as const;
+const claimsOf = async (taskId: string) => {
+  const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+  return Object.fromEntries(CLAIM_COLUMNS.map((column) => [column, row[column]]));
+};
+const orphanEvents = (projectId: string) => db.auditLog.findMany({ where: { action: "claims.orphan_released", projectId } });
+/** The access of `who` to the team ends, as step 1 of a removal does, with no release of the claims. */
+const endAccess = (teamId: string, who: Person) => db.teamMember.deleteMany({ where: { teamId, userId: who.id } });
+
+describe("the periodic release of claims whose holder has no access", () => {
+  interface World { admin: Person; gone: Person; teamId: string; p: { id: string }; now: Date }
+  type Claimed = { task: { id: string }; cleared: (typeof CLAIM_COLUMNS)[number][] };
+  interface Arranged { claimed: Claimed[]; released: { claimsReleased: number; agentClaimsReleased: number } | null; scopeTeamId?: string }
+  const work = ["claimedByUserId", "claimedAt"] as const;
+  const review = ["reviewClaimedByUserId", "reviewClaimedAt"] as const;
+  const byAgent = ["claimedByAgentId", "claimedAt"] as const;
+
+  it.each<{ name: string; arrange: (w: World) => Promise<Arranged> }>([
+    {
+      name: "a removed member's work claim and review claim",
+      arrange: async (w) => {
+        await endAccess(w.teamId, w.gone);
+        const mine = await taskIn(w.p.id, { status: "in_progress", claimedByUserId: w.gone.id, claimedAt: w.now });
+        const reviewed = await taskIn(w.p.id, { status: "review", claimedByUserId: w.admin.id, claimedAt: w.now, reviewClaimedByUserId: w.gone.id, reviewClaimedAt: w.now });
+        return { claimed: [{ task: mine, cleared: [...work] }, { task: reviewed, cleared: [...review] }], released: { claimsReleased: 2, agentClaimsReleased: 0 } };
+      },
+    },
+    {
+      name: "the claim of a revoked token of the team, its creator still a member",
+      arrange: async (w: World) => {
+        const token = await tokenOf(w.gone, w.teamId);
+        await db.agentToken.update({ where: { id: token.id }, data: { revokedAt: new Date() } });
+        const held = await taskIn(w.p.id, { status: "in_progress", claimedByAgentId: token.id, claimedAt: w.now });
+        return { claimed: [{ task: held, cleared: [...byAgent] }], released: { claimsReleased: 0, agentClaimsReleased: 1 } };
+      },
+    },
+    {
+      name: "the claim of a revoked token of another team, in a project its creator can still reach",
+      arrange: async (w: World) => {
+        const homeTeamId = await team(w.gone);
+        const token = await tokenOf(w.gone, homeTeamId);
+        await db.agentToken.update({ where: { id: token.id }, data: { revokedAt: new Date() } });
+        const held = await taskIn(w.p.id, { status: "in_progress", claimedByAgentId: token.id, claimedAt: w.now });
+        // The pair that releases it is the token's team and its creator, not the project's team.
+        return { claimed: [{ task: held, cleared: [...byAgent] }], released: { claimsReleased: 0, agentClaimsReleased: 1 }, scopeTeamId: homeTeamId };
+      },
+    },
+    {
+      name: "the claim of a live token made for another team, its creator without access to the project",
+      arrange: async (w: World) => {
+        await endAccess(w.teamId, w.gone);
+        const token = await tokenOf(w.gone, await team(w.gone));
+        const held = await taskIn(w.p.id, { status: "in_progress", claimedByAgentId: token.id, claimedAt: w.now });
+        return { claimed: [{ task: held, cleared: [...byAgent] }], released: { claimsReleased: 0, agentClaimsReleased: 1 } };
+      },
+    },
+    {
+      name: "a person let into the team again keeps their claim",
+      arrange: async (w: World) => {
+        await endAccess(w.teamId, w.gone);
+        const held = await taskIn(w.p.id, { status: "in_progress", claimedByUserId: w.gone.id, claimedAt: w.now });
+        await db.teamMember.create({ data: { teamId: w.teamId, userId: w.gone.id, role: "HUMAN_MEMBER" } });
+        return { claimed: [{ task: held, cleared: [] }], released: null };
+      },
+    },
+    {
+      name: "a person with a grant in the project and no team row keeps their claim",
+      arrange: async (w: World) => {
+        await endAccess(w.teamId, w.gone);
+        const held = await taskIn(w.p.id, { status: "in_progress", claimedByUserId: w.gone.id, claimedAt: w.now });
+        await db.projectMember.create({ data: { projectId: w.p.id, userId: w.gone.id, role: "PROJECT_CONTRIBUTOR", invitedById: w.admin.id } });
+        return { claimed: [{ task: held, cleared: [] }], released: null };
+      },
+    },
+    {
+      name: "control: an active member's claims and their live token's claim stay",
+      arrange: async (w: World) => {
+        const token = await tokenOf(w.gone, w.teamId);
+        const mine = await taskIn(w.p.id, { status: "in_progress", claimedByUserId: w.gone.id, claimedAt: w.now });
+        const theirs = await taskIn(w.p.id, { status: "in_progress", claimedByAgentId: token.id, claimedAt: w.now });
+        return { claimed: [{ task: mine, cleared: [] }, { task: theirs, cleared: [] }], released: null };
+      },
+    },
+    {
+      name: "a work claim on a finished task stays as the record of who did the work",
+      arrange: async (w: World) => {
+        await endAccess(w.teamId, w.gone);
+        const finished = await taskIn(w.p.id, { status: "done", claimedByUserId: w.gone.id, claimedAt: w.now });
+        return { claimed: [{ task: finished, cleared: [] }], released: null };
+      },
+    },
+  ])("$name", async ({ arrange }) => {
+    const admin = await person("admin");
+    const gone = await person("gone");
+    const teamId = await team(admin, [{ id: gone.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    const { claimed, released, scopeTeamId } = await arrange({ admin, gone, teamId, p, now: new Date() });
+    const before = await Promise.all(claimed.map(({ task }) => claimsOf(task.id)));
+
+    await sweepOrphanedClaims();
+    await sweepOrphanedClaims();
+
+    for (const [i, { task, cleared }] of claimed.entries()) {
+      expect(await claimsOf(task.id)).toEqual({ ...before[i], ...Object.fromEntries(cleared.map((column) => [column, null])) });
+    }
+    // One event for the person in the project, with no actor, naming ids and counts only; the second run found nothing.
+    const events = await orphanEvents(p.id);
+    if (released === null) {
+      expect(events).toEqual([]);
+      return;
+    }
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      actorId: null,
+      taskId: null,
+      payload: { teamId: scopeTeamId ?? teamId, userId: gone.id, projectId: p.id, taskIds: claimed.filter((c) => c.cleared.length).map((c) => c.task.id).sort(), ...released },
+    });
+    const context = await db.auditLog.findMany({ where: { action: "project.grounding.context_mutated", projectId: p.id } });
+    expect(context).toHaveLength(1);
+    expect(context[0]).toMatchObject({ actorId: null, payload: { actorType: "system", reason: "orphaned_claim_sweep_grounding_context" } });
+  });
+
+  it("a task a merge holds keeps its claim until the merge is over, and the next run releases it", async () => {
+    const admin = await person("admin");
+    const gone = await person("gone");
+    const teamId = await team(admin, [{ id: gone.id, role: "HUMAN_MEMBER" }]);
+    const p = await project(teamId);
+    await endAccess(teamId, gone);
+    const held = await taskIn(p.id, { status: "in_progress", claimedByUserId: gone.id, claimedAt: new Date(), mergeReservedAt: new Date(), mergeReservedByUserId: admin.id });
+
+    await sweepOrphanedClaims();
+
+    expect((await claimsOf(held.id)).claimedByUserId).toBe(gone.id);
+    expect(await orphanEvents(p.id)).toEqual([]);
+    await db.task.update({ where: { id: held.id }, data: { mergeReservedAt: null, mergeReservedByUserId: null } });
+    await sweepOrphanedClaims();
+    expect(await claimsOf(held.id)).toMatchObject({ claimedByUserId: null, claimedAt: null });
+    expect(await orphanEvents(p.id)).toHaveLength(1);
+  });
+
+  it("a task that a writer has locked is left for the next run, and a project that fails does not stop the others", async () => {
+    const admin = await person("admin");
+    const gone = await person("gone");
+    const teamId = await team(admin, [{ id: gone.id, role: "HUMAN_MEMBER" }]);
+    const busy = await project(teamId);
+    const legacy = await db.project.create({ data: { id: `legacy-${U()}`, teamId, name: "Old", slug: `old-${U()}` } });
+    const free = await project(teamId);
+    await endAccess(teamId, gone);
+    const locked = await taskIn(busy.id, { status: "in_progress", claimedByUserId: gone.id, claimedAt: new Date() });
+    const refused = await taskIn(legacy.id, { status: "in_progress", claimedByUserId: gone.id, claimedAt: new Date() });
+    const released = await taskIn(free.id, { status: "in_progress", claimedByUserId: gone.id, claimedAt: new Date() });
+    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM tasks WHERE id = ${locked.id} FOR UPDATE`);
+
+    await sweepOrphanedClaims();
+    holder.release();
+    await holder.done;
+
+    expect((await claimsOf(released.id)).claimedByUserId).toBeNull();
+    expect((await claimsOf(locked.id)).claimedByUserId).toBe(gone.id);
+    // The grounding path refuses a project whose id is not a GUID, every time.
+    expect((await claimsOf(refused.id)).claimedByUserId).toBe(gone.id);
+    await sweepOrphanedClaims();
+    expect((await claimsOf(locked.id)).claimedByUserId).toBeNull();
+    expect((await orphanEvents(busy.id)).length + (await orphanEvents(free.id)).length).toBe(2);
+  }, 30_000);
 });
 
 // ── What a person made before the removal ───────────────────────────────────

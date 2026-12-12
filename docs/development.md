@@ -95,6 +95,7 @@ The backend validates its environment at startup (`backend/src/config/index.ts`)
 | `TRUSTED_PROXY_HOPS` | `0` (`.env.example` ships `0`; the prod compose file defaults to `1`) | Number of reverse proxies in front of the backend; the rate limiter reads the client address that many `X-Forwarded-For` entries from the right |
 | `REDIS_URL`, `REDIS_KEY_PREFIX` | unset, `agent-tasks:` | Optional shared cache; in-memory without `REDIS_URL` |
 | `IDEMPOTENCY_TTL_DAYS` | `30` | Retention of the idempotency dedup tables before the 6-hourly sweep prunes them |
+| `ORPHANED_CLAIM_SWEEP_ENABLED` | unset (on) | `false` (any letter case) turns off the 15-minute run that releases claims whose holder has no access to the project any more (see [v2-api.md](v2-api.md), team member removal). Unset, empty or `true` leave it on; any other value leaves it on and is logged. Read from the process environment, not validated at startup; the prod compose file does not forward it |
 | `GROUNDING_RUNTIME_CONFIG` | empty | Grounding runtime configuration, see [grounding-migration.md](grounding-migration.md) |
 | `AGENT_TASKS_DISABLE_GROUNDING` | unset | `1` disables the grounding-wrapper session that pickup and start attach to debug-flavoured tasks |
 | `LOG_LEVEL` | `info` in production, `debug` otherwise | Backend log level |

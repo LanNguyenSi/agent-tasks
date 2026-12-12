@@ -73,8 +73,10 @@
  *
  * AFTER THE ANSWER the claims it listed as pending keep being tried, in this
  * process, for FOLLOW_UP_BUDGET_MS at most (releaseAfterAnswer). That is
- * step 2 again and nothing else. It is not durable: a restart ends it, and
- * nothing looks for such claims later.
+ * step 2 again and nothing else. It is not durable: a restart ends it. What
+ * it leaves is picked up by the periodic sweep (services/orphaned-claim-sweep.ts),
+ * which runs the same predicate and the same project transaction for every
+ * person with claims, whether or not a removal ever named them.
  *
  * Once step 1 has committed the caller always gets the removal as done.
  * Claims that are still there are returned as `claimsPending`, each with the
@@ -92,7 +94,8 @@
  *     It cannot set a claim.
  *   - Between step 1 and a complete step 2 a task can carry a claim of
  *     someone without access. A grounding finalization has no deadline here,
- *     so such a claim can stay until the removal is called again after it.
+ *     so such a claim can stay until the removal is called again after it or the
+ *     periodic sweep reaches it.
  *     So can the claim on a task that several writers change at once without
  *     a pause: its row is never free when step 2 has the project row.
  *   - A token the person created for another team keeps its claims in this
@@ -115,7 +118,7 @@ import { logger } from "../lib/logger.js";
 import type { Actor } from "../types/auth.js";
 import { logAuditEvent } from "./audit.js";
 import { GroundingAccessError } from "./grounding-context.js";
-import { mutateGroundingContext } from "./grounding-context-mutation.js";
+import { mutateGroundingContext, type SystemActor } from "./grounding-context-mutation.js";
 import {
   orphanedClaimProjectIds,
   releaseOrphanedClaims,
@@ -332,15 +335,25 @@ async function endAccess(
 /**
  * One project of step 2: releases what the predicate selects, no merge or
  * grounding finalization holds and no task write has locked at this moment.
- * `skipped` counts the tasks left out for the last reason.
+ * `skipped` counts the tasks left out for the last reason. The periodic sweep
+ * (services/orphaned-claim-sweep.ts) releases through this same transaction,
+ * with the system as `actor` and a reason of its own; a failure of the
+ * transaction (a lock wait over its limit, a project the grounding path
+ * refuses) is thrown to the caller.
  */
-async function releaseInProject(scope: FormerMember, actor: HumanActor, projectId: string, deadline: number) {
+export async function releaseInProject(
+  scope: FormerMember,
+  actor: HumanActor | SystemActor,
+  projectId: string,
+  deadline: number,
+  reason = "team_member_remove_grounding_context",
+) {
   let free: OrphanedClaim[] = [];
   let skipped = 0;
   const written = await mutateGroundingContext(prisma, {
     projectIds: [projectId],
     lockTimeoutMs: Math.min(deadline - Date.now() - STEP2_SETTLE_MS, STEP2_PROJECT_WAIT_MS),
-    audit: { actor, reason: "team_member_remove_grounding_context" },
+    audit: { actor, reason },
     selectAndAuthorize: async (db) => {
       // The project row is locked now. A task write that already has its task
       // row waits for the project row from here on, and would never give its

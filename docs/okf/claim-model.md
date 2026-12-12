@@ -11,6 +11,7 @@ sources:
   - backend/src/routes/mcp.ts
   - backend/src/services/grounding-route-context.ts
   - backend/src/services/grounding-context-mutation.ts
+  - backend/src/services/orphaned-claim-sweep.ts
   - backend/src/routes/workflows.ts
   - backend/src/routes/invites.ts
   - backend/src/services/task-claim-fields.ts
@@ -83,6 +84,8 @@ and the member stays (`backend/src/routes/invites.ts`, `backend/src/services/tas
 creation and webhook writers participate in it too (see `governance-merge.md`
 and the [receipt contract](../grounding-receipt-contract.md)). Public MCP
 transport remains separate follow-up work.
+
+**Claims nobody with access holds are released again by a periodic run** (`backend/src/services/orphaned-claim-sweep.ts`, started from `backend/src/server.ts` only, every 15 minutes, off with `ORPHANED_CLAIM_SWEEP_ENABLED=false`; unset, empty or `true` leave it on). The second step of a team member's removal is retried only in the process for a minute, so a restart, a task that stayed locked the whole minute or a token revoked on its own left claims behind. The run looks at every person with a claim that still counts (`orphanedClaimCandidates`), selects their orphaned claims with the predicate of the removal (`selectOrphanedClaims`) and writes through the removal's own project transaction (`releaseInProject`: project lock first, free task rows only, the holder condition repeated in each write), so a person who has access again keeps their claims and a task a merge or a grounding finalization holds stays. A project or person that fails (a lock wait over its limit, a project id that is not a GUID) is logged and tried again at the next run; the others go on. The run is the system acting: each project it writes gets one `claims.orphan_released` audit event with no `actorId` (`{ teamId, userId, projectId, taskIds, claimsReleased, agentClaimsReleased }`), and the grounding context row of the write names the actor type `system`.
 
 Related: `workflow-gates.md`, `governance-merge.md`, `task-lifecycle.md`.
 
