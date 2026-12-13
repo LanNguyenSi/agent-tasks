@@ -59,9 +59,13 @@ interface TeamListState {
 export interface TeamListValue extends TeamListState {
   /**
    * Reload the list. Never rejects: a failure keeps the list that is there.
-   * A no-op while the shell is suppressed (no provider data to refresh).
+   * Resolves `true` when the newest lookup applied a list, `false` when it
+   * failed (or was dropped because the shell went away): an older lookup that
+   * a newer one overtook reports the newer one's result, never `true` for a
+   * list it did not apply. A no-op (`true`) while the shell is suppressed
+   * (no provider data to refresh).
    */
-  refreshTeams: () => Promise<void>;
+  refreshTeams: () => Promise<boolean>;
   /**
    * Reload the list because `teamId` is missing from it. At most one reload
    * per id for as long as the list lacks it.
@@ -102,13 +106,23 @@ export function TeamListProvider({
   // which also drops answers that arrive late.
   const seqRef = useRef(0);
   const askedRef = useRef<Set<string>>(new Set());
+  // The newest lookup, so an overtaken one can report its result.
+  const latestRef = useRef<{ seq: number; done: Promise<boolean> } | null>(null);
 
-  const load = useCallback((): Promise<void> => {
+  const load = useCallback((): Promise<boolean> => {
     const seq = ++seqRef.current;
     setState((s) => ({ ...s, refreshing: true, asked: new Set(askedRef.current) }));
-    return getTeams().then(
+    // What an overtaken lookup reports: the newest one's outcome, or false
+    // when nothing newer is running (the shell went away).
+    const superseded = (): Promise<boolean> => {
+      const latest = latestRef.current;
+      return latest && latest.seq === seqRef.current && latest.seq !== seq
+        ? latest.done
+        : Promise.resolve(false);
+    };
+    const done = getTeams().then(
       (teams) => {
-        if (seq !== seqRef.current) return;
+        if (seq !== seqRef.current) return superseded();
         // An id the list now has is no longer missing; it may be asked for
         // again if it goes missing later.
         for (const id of [...askedRef.current]) {
@@ -121,17 +135,21 @@ export function TeamListProvider({
           refreshing: false,
           asked: new Set(askedRef.current),
         });
+        return true;
       },
       (err: unknown) => {
-        if (seq !== seqRef.current) return;
+        if (seq !== seqRef.current) return superseded();
         // Keep the list that is there; only a first lookup has none.
         setState((s) =>
           s.teams
             ? { ...s, refreshing: false }
             : { ...s, status: "error", error: toError(err), refreshing: false },
         );
+        return false;
       },
     );
+    latestRef.current = { seq, done };
+    return done;
   }, []);
 
   useEffect(() => {
@@ -148,7 +166,7 @@ export function TeamListProvider({
   }, [enabled, load]);
 
   const refreshTeams = useCallback(
-    () => (enabled ? load() : Promise.resolve()),
+    () => (enabled ? load() : Promise.resolve(true)),
     [enabled, load],
   );
 
