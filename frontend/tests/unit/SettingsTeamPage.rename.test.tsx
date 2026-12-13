@@ -322,7 +322,10 @@ describe("leaving a team with claims still pending", () => {
   it.each([
     { name: "another team is still on the stale list", teams: [makeTeam("HUMAN_MEMBER"), makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" })], url: "/projects?teamId=team-2" },
     { name: "no other team is on the stale list", teams: [makeTeam("HUMAN_MEMBER")], url: "/projects" },
-  ])("moves on at Continue when the reload keeps failing and never names the left team: $name", async ({ teams, url }) => {
+    // The left team is not the first one, so a pick by position would name it.
+    { name: "the left team is not first on the stale list", start: "/settings/team?teamId=team-1", teams: [makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" }), makeTeam("HUMAN_MEMBER")], url: "/projects?teamId=team-2" },
+  ])("moves on at Continue when the reload keeps failing and never names the left team: $name", async ({ start, teams, url }: { start?: string; teams: Team[]; url: string }) => {
+    if (start) nav.reset(start);
     const user = userEvent.setup();
     vi.mocked(getTeamMembers).mockResolvedValue([
       {
