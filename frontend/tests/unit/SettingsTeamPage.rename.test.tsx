@@ -208,6 +208,53 @@ describe("team name card: who can edit", () => {
   });
 });
 
+describe("leaving a team with claims still pending", () => {
+  it("reloads the shell's list at once, shows the result for the left team and moves on only at Continue", async () => {
+    const user = userEvent.setup();
+    const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
+    const entry = (id: string, login: string, role: "ADMIN" | "HUMAN_MEMBER") => ({
+      id: `m-${id}`,
+      userId: id,
+      role,
+      createdAt: "2026-01-01T00:00:00Z",
+      user: { id, login, name: null, avatarUrl: null },
+    });
+    vi.mocked(getTeamMembers).mockResolvedValue([entry("u-1", "lan", "HUMAN_MEMBER"), entry("u-2", "ada", "ADMIN")]);
+    vi.mocked(removeTeamMember).mockResolvedValue({
+      projectMembershipsRemoved: 0,
+      claimsReleased: 0,
+      agentTokensRevoked: 0,
+      agentClaimsReleased: 0,
+      claimsPending: [{ taskId: "t-1", title: "Task", reason: "merge_in_progress", retryAfterSeconds: 30 }],
+    });
+    await renderPage("HUMAN_MEMBER", [makeTeam("HUMAN_MEMBER"), other]);
+    await screen.findByRole("list", { name: "Team members" });
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+    vi.mocked(getAgentTokens).mockClear();
+    vi.mocked(getTeamMembers).mockClear();
+
+    mockGetTeams.mockResolvedValue([other]);
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+
+    expect(await screen.findByText("1 task claim not released yet")).toBeInTheDocument();
+    // The list is reloaded before Continue, the result stays on screen for the
+    // team that was left, and nothing is asked of that team any more.
+    await waitFor(() => expect(mockGetTeams.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.getByRole("heading", { name: "You left Pandora" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Team name" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "API Tokens" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Enterprise SSO" })).not.toBeInTheDocument();
+    expect(getAgentTokens).not.toHaveBeenCalled();
+    expect(getTeamMembers).not.toHaveBeenCalled();
+    expect(nav.url).not.toMatch(/^\/projects/);
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(nav.url).toMatch(/^\/projects/);
+    expect(nav.url).not.toContain("team-1");
+  });
+});
+
 describe("team name card: saving", () => {
   it("sends the trimmed name, shows it and reloads the shared team list", async () => {
     const user = userEvent.setup();

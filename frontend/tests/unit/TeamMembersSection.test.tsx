@@ -583,7 +583,8 @@ describe("leaving the team", () => {
       return;
     }
     expect(await screen.findByText(notice)).toBeInTheDocument();
-    expect(screen.getByText(/periodic cleanup releases/)).toBeInTheDocument();
+    expect(screen.getByText(/periodic cleanup releases.*it can be switched off, so there is no fixed time/)).toBeInTheDocument();
+    expect(messages(notice)).toHaveFocus();
     expect(screen.queryByRole("button", { name: /release/i })).not.toBeInTheDocument();
     expect(onLeft).not.toHaveBeenCalled();
     expect(mockMembers).toHaveBeenCalledTimes(1);

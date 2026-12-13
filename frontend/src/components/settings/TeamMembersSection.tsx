@@ -40,6 +40,8 @@ interface TeamMembersSectionProps {
   onMemberRemoved?: () => void;
   /** Called after the signed-in person left the team: the page they were on no longer belongs to them. */
   onLeft?: () => void;
+  /** The person left but claims stay pending: their access is gone now, `onLeft` follows their Continue. */
+  onLeftPending?: () => void;
 }
 
 interface Loaded {
@@ -73,7 +75,7 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft }: TeamMembersSectionProps) {
+export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft, onLeftPending }: TeamMembersSectionProps) {
   const isAdmin = team.role === "ADMIN";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // The failure of one particular load; a later load (a retry, another team) outdates it.
@@ -212,6 +214,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
         setRemoveTarget(null);
         if (result.claimsPending.length > 0) {
           setLeftPending(result.claimsPending.length);
+          onLeftPending?.();
         } else {
           onLeft?.();
         }

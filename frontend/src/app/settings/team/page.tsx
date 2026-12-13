@@ -63,7 +63,13 @@ export default function TeamSettingsPage() {
   // switcher uses (?teamId, then the remembered team, then the first team).
   // The page keeps no team state of its own: a switch, back/forward and a
   // pasted link all re-resolve it.
-  const team = useCurrentTeam(teams, { hold: teamsHeld });
+  const currentTeam = useCurrentTeam(teams, { hold: teamsHeld });
+  // The team the signed-in person just left with claims still pending: the
+  // shell's list is reloaded at once (so the header stops offering it), which
+  // makes the team resolve to another one or to none. The page keeps showing
+  // the result of the leave, for the team that was left, until Continue.
+  const [leftTeam, setLeftTeam] = useState<typeof currentTeam>(null);
+  const team = leftTeam ?? currentTeam;
   const teamId = team?.id ?? null;
 
   // Tokens of the team that was loaded last, tagged with that team so the
@@ -243,6 +249,7 @@ export default function TeamSettingsPage() {
     <PageShell header={header}>
       <div className="settings-layout">
         {/* Sticky side-nav: hidden under 1000px via CSS */}
+        {!leftTeam && (
         <aside className="settings-side-nav" aria-label="Team settings sections">
           <nav>
             <p className="settings-side-nav-group-label">General</p>
@@ -274,21 +281,30 @@ export default function TeamSettingsPage() {
             </a>
           </nav>
         </aside>
+        )}
 
         <div className="settings-content">
           {team && (
             <div className="settings-section-group">
               <p className="settings-group-eyebrow">General</p>
-              <TeamNameSection
-                key={team.id}
-                team={team}
-                onRenamed={() => void refreshTeams()}
-              />
+              {!leftTeam && (
+                <TeamNameSection
+                  key={team.id}
+                  team={team}
+                  onRenamed={() => void refreshTeams()}
+                />
+              )}
               <TeamMembersSection
                 key={`members:${team.id}`}
                 team={team}
                 currentUserId={currentUserId}
                 onMemberRemoved={() => setRetryToken((n) => n + 1)}
+                onLeftPending={() => {
+                  // Reload the shell's list now, so the header does not offer
+                  // the team that was just left while the result is shown.
+                  setLeftTeam(team);
+                  void refreshTeams();
+                }}
                 onLeft={() => {
                   // Reload the shell's list first, so /projects does not still
                   // offer the team that was just left.
@@ -298,6 +314,7 @@ export default function TeamSettingsPage() {
             </div>
           )}
 
+          {!leftTeam && (<>
           <div className="settings-section-group">
             <p className="settings-group-eyebrow">Developer</p>
 
@@ -393,6 +410,7 @@ export default function TeamSettingsPage() {
               </section>
             </Card>
           </div>
+          </>)}
         </div>
       </div>
     </PageShell>
