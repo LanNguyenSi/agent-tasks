@@ -42,6 +42,11 @@ interface TeamMembersSectionProps {
   onLeft?: () => void;
   /** The person left but claims stay pending: their access is gone now, `onLeft` follows their Continue. */
   onLeftPending?: () => void;
+  /** After `onLeftPending`: reloading the team list failed, so the shell may still offer the left team. */
+  listReloadFailed?: boolean;
+  /** A retry of that reload is in flight. */
+  listReloading?: boolean;
+  onRetryListReload?: () => void;
 }
 
 interface Loaded {
@@ -75,7 +80,7 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft, onLeftPending }: TeamMembersSectionProps) {
+export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft, onLeftPending, listReloadFailed, listReloading, onRetryListReload }: TeamMembersSectionProps) {
   const isAdmin = team.role === "ADMIN";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // The failure of one particular load; a later load (a retry, another team) outdates it.
@@ -296,6 +301,16 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
               </p>
             </AlertBanner>
           </div>
+          {listReloadFailed && (
+            <div className="settings-member-messages">
+              <AlertBanner tone="danger" title="Could not reload your teams">
+                <p>The team list may still show {team.name}. Retry, or continue; the list is read again on the next page.</p>
+              </AlertBanner>
+              <Button variant="secondary" size="sm" disabled={listReloading} onClick={() => onRetryListReload?.()}>
+                {listReloading ? "Retrying…" : "Retry"}
+              </Button>
+            </div>
+          )}
           <div className="settings-team-name-actions">
             <Button size="sm" onClick={() => onLeft?.()}>
               Continue

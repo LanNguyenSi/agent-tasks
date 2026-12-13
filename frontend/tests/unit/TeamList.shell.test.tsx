@@ -620,6 +620,51 @@ describe("TeamListProvider", () => {
     expect(getTeams).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    { name: "a lookup that applied a list", seq: [["ok", [A]]], expected: ["true"] },
+    { name: "a failed lookup", seq: [["fail"]], expected: ["false"] },
+    // The older lookup is overtaken by the newer one: both report the
+    // newest one's outcome, never "ok" for a list that was not applied.
+    { name: "an overtaken lookup, newest failed", seq: [["slow", [A]], ["fail"]], expected: ["false", "false"] },
+    { name: "an overtaken lookup, newest applied", seq: [["slow", [A]], ["ok", [A, B]]], expected: ["true", "true"] },
+  ] as { name: string; seq: ([string] | [string, Team[]])[]; expected: string[] }[])(
+    "refreshTeams reports whether the newest lookup applied a list: $name",
+    async ({ seq, expected }) => {
+      vi.mocked(getTeams).mockResolvedValueOnce([A]);
+      const results: string[] = [];
+      let slow!: (t: Team[]) => void;
+      function Trigger() {
+        const list = useTeamList();
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              for (const [kind, teams] of seq) {
+                if (kind === "slow") {
+                  vi.mocked(getTeams).mockReturnValueOnce(new Promise<Team[]>((r) => (slow = r)));
+                } else if (kind === "fail") {
+                  vi.mocked(getTeams).mockRejectedValueOnce(new Error("down"));
+                } else {
+                  vi.mocked(getTeams).mockResolvedValueOnce(teams!);
+                }
+                void list.refreshTeams().then((ok) => results.push(String(ok)));
+              }
+            }}
+          >
+            go
+          </button>
+        );
+      }
+      render(<TeamListProvider enabled><Probe /><Trigger /></TeamListProvider>);
+      await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("ready"));
+      fireEvent.click(screen.getByRole("button", { name: "go" }));
+      await settleAll();
+      if (slow) await act(async () => slow([A]));
+      await settleAll();
+      expect(results).toEqual(expected);
+    },
+  );
+
   it("does nothing while the shell is suppressed", async () => {
     render(<TeamListProvider enabled={false}><Probe /></TeamListProvider>);
     fireEvent.click(screen.getByRole("button", { name: "refresh" }));

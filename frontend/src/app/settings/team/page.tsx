@@ -10,6 +10,7 @@ import {
   getCurrentUser,
   getAgentTokens,
   type AgentToken,
+  type Team,
 } from "../../../lib/api";
 import { projectsHref, settingsHref, ssoSettingsHref } from "../../../lib/routes";
 import { useCurrentTeam } from "../../../lib/teamSwitch";
@@ -63,12 +64,20 @@ export default function TeamSettingsPage() {
   // switcher uses (?teamId, then the remembered team, then the first team).
   // The page keeps no team state of its own: a switch, back/forward and a
   // pasted link all re-resolve it.
-  const currentTeam = useCurrentTeam(teams, { hold: teamsHeld });
   // The team the signed-in person just left with claims still pending: the
   // shell's list is reloaded at once (so the header stops offering it), which
   // makes the team resolve to another one or to none. The page keeps showing
   // the result of the leave, for the team that was left, until Continue.
-  const [leftTeam, setLeftTeam] = useState<typeof currentTeam>(null);
+  const [leftTeam, setLeftTeam] = useState<Team | null>(null);
+  // Set from Continue (or a leave without pending claims) until the page has
+  // moved on. With `leftTeam` it holds back useCurrentTeam's fallback write:
+  // the reload that drops the left team would otherwise put another team into
+  // the URL, racing the navigation to /projects.
+  const [leaving, setLeaving] = useState(false);
+  // The reload after a leave with pending claims: `failed` keeps the old list
+  // (it still has the left team), shown on the result with a Retry.
+  const [leaveReload, setLeaveReload] = useState<"idle" | "retrying" | "failed">("idle");
+  const currentTeam = useCurrentTeam(teams, { hold: teamsHeld || leftTeam !== null || leaving });
   const team = leftTeam ?? currentTeam;
   const teamId = team?.id ?? null;
 
@@ -303,11 +312,20 @@ export default function TeamSettingsPage() {
                   // Reload the shell's list now, so the header does not offer
                   // the team that was just left while the result is shown.
                   setLeftTeam(team);
-                  void refreshTeams();
+                  setLeaveReload("idle");
+                  void refreshTeams().then((ok) => setLeaveReload(ok ? "idle" : "failed"));
+                }}
+                listReloadFailed={leaveReload !== "idle"}
+                listReloading={leaveReload === "retrying"}
+                onRetryListReload={() => {
+                  setLeaveReload("retrying");
+                  void refreshTeams().then((ok) => setLeaveReload(ok ? "idle" : "failed"));
                 }}
                 onLeft={() => {
                   // Reload the shell's list first, so /projects does not still
-                  // offer the team that was just left.
+                  // offer the team that was just left. A failed reload does not
+                  // stop the move: the URL carries no team id.
+                  setLeaving(true);
                   void refreshTeams().finally(() => router.replace(projectsHref()));
                 }}
               />

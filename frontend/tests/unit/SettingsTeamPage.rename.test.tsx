@@ -45,7 +45,7 @@ vi.mock("../../src/lib/api", () => ({
 import TeamSettingsPageRaw from "../../src/app/settings/team/page";
 import { withTeamList } from "./helpers/withTeamList";
 const TeamSettingsPage = withTeamList(TeamSettingsPageRaw);
-import { nav } from "../setup/fakeNavigation";
+import { nav, router } from "../setup/fakeNavigation";
 import {
   getCurrentUser,
   getTeams,
@@ -194,17 +194,22 @@ describe("team name card: who can edit", () => {
     });
     vi.mocked(getTeamMembers).mockResolvedValue([entry("u-1", "lan", "HUMAN_MEMBER"), entry("u-2", "ada", "ADMIN")]);
     vi.mocked(removeTeamMember).mockResolvedValue({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] });
-    await renderPage("HUMAN_MEMBER");
+    // Another team remains, so a fallback write would have a team to write.
+    const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
+    await renderPage("HUMAN_MEMBER", [makeTeam("HUMAN_MEMBER"), other]);
     await screen.findByRole("list", { name: "Team members" });
+    router.replace.mockClear(); // the first team's own ?teamId write is not the leave
     expect(mockGetTeams).toHaveBeenCalledTimes(1);
 
-    mockGetTeams.mockResolvedValue([]);
+    mockGetTeams.mockResolvedValue([other]);
     await user.click(screen.getByRole("button", { name: "Leave team" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
 
     await waitFor(() => expect(nav.url).toBe("/projects"));
     expect(removeTeamMember).toHaveBeenCalledWith("team-1", "u-1");
     expect(mockGetTeams).toHaveBeenCalledTimes(2);
+    // The reload drops the left team, but no fallback write to the remaining one precedes the move.
+    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
   });
 });
 
@@ -232,6 +237,7 @@ describe("leaving a team with claims still pending", () => {
     expect(mockGetTeams).toHaveBeenCalledTimes(1);
     vi.mocked(getAgentTokens).mockClear();
     vi.mocked(getTeamMembers).mockClear();
+    router.replace.mockClear(); // the first team's own ?teamId write is not the leave
 
     mockGetTeams.mockResolvedValue([other]);
     await user.click(screen.getByRole("button", { name: "Leave team" }));
@@ -248,10 +254,95 @@ describe("leaving a team with claims still pending", () => {
     expect(getAgentTokens).not.toHaveBeenCalled();
     expect(getTeamMembers).not.toHaveBeenCalled();
     expect(nav.url).not.toMatch(/^\/projects/);
+    // The reload drops the left team, but the page writes no other team into
+    // the URL while the result stands.
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(nav.url).toBe("/settings/team?teamId=team-1");
 
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(nav.url).toMatch(/^\/projects/);
     expect(nav.url).not.toContain("team-1");
+    // The one move is the one to /projects: no fallback write to
+    // /settings/team ever follows or precedes it.
+    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
+  });
+
+  it("keeps the result when the reload failed, offers a Retry that clears the notice, and Continue still moves on", async () => {
+    const user = userEvent.setup();
+    const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-u-1",
+        userId: "u-1",
+        role: "HUMAN_MEMBER",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    vi.mocked(removeTeamMember).mockResolvedValue({
+      projectMembershipsRemoved: 0,
+      claimsReleased: 0,
+      agentTokensRevoked: 0,
+      agentClaimsReleased: 0,
+      claimsPending: [{ taskId: "t-1", title: "Task", reason: "merge_in_progress", retryAfterSeconds: 30 }],
+    });
+    await renderPage("HUMAN_MEMBER", [makeTeam("HUMAN_MEMBER"), other]);
+    await screen.findByRole("list", { name: "Team members" });
+    router.replace.mockClear();
+
+    // The reload after the leave fails: the old list, still with the left
+    // team, stays.
+    mockGetTeams.mockRejectedValue(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+
+    expect(await screen.findByText("Could not reload your teams")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "You left Pandora" })).toBeInTheDocument();
+    expect(screen.getByText("1 task claim not released yet")).toBeInTheDocument();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    // Retry reloads the list; success removes the notice, the result stays.
+    mockGetTeams.mockResolvedValue([other]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText("Could not reload your teams")).not.toBeInTheDocument());
+    expect(screen.getByRole("heading", { name: "You left Pandora" })).toBeInTheDocument();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(nav.url).toBe("/projects");
+    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
+  });
+
+  it("still moves on at Continue when the reload keeps failing, without a team id", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-u-1",
+        userId: "u-1",
+        role: "HUMAN_MEMBER",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    vi.mocked(removeTeamMember).mockResolvedValue({
+      projectMembershipsRemoved: 0,
+      claimsReleased: 0,
+      agentTokensRevoked: 0,
+      agentClaimsReleased: 0,
+      claimsPending: [{ taskId: "t-1", title: "Task", reason: "merge_in_progress", retryAfterSeconds: 30 }],
+    });
+    await renderPage("HUMAN_MEMBER");
+    await screen.findByRole("list", { name: "Team members" });
+    router.replace.mockClear();
+
+    mockGetTeams.mockRejectedValue(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+    await screen.findByText("Could not reload your teams");
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(nav.url).toBe("/projects"));
+    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
   });
 });
 
