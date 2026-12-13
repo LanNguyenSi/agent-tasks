@@ -15,7 +15,7 @@ sources:
 
 Three independent tag axes, two workflow files:
 
-- **`v*`** (root release) → `.github/workflows/release.yml`: runs the shared `ci.yml` first (`workflow_call`), then extracts the version from the tag (`${GITHUB_REF_NAME#v}`), pulls the matching `## [x.y.z]` section out of `CHANGELOG.md` (`awk`), and publishes it as a GitHub Release via `softprops/action-gh-release@v3`. No npm publish happens here.
+- **`v*`** (root release) → `.github/workflows/release.yml`: runs the shared `ci.yml` first (`workflow_call`), then extracts the version from the tag (`${GITHUB_REF_NAME#v}`), pulls the matching `## [x.y.z]` section out of `CHANGELOG.md` (`awk`), and publishes it as a GitHub Release via `softprops/action-gh-release` (pinned to the v3.0.6 commit digest). No npm publish happens here.
 - **`mcp-server-v*`** and **`mcp-bridge-v*`** → the *same* single workflow, `.github/workflows/publish-npm.yml`, which branches on the tag prefix (`case "$tag" in mcp-server-v*) ... mcp-bridge-v*) ... esac`) to pick the npm workspace and the expected version.
 
 The `cli` workspace (`@agent-tasks/cli`) has no tag axis: `publish-npm.yml` triggers only on `mcp-server-v*` and `mcp-bridge-v*` tags, and its workspace step exits with `Unsupported tag` for any other prefix, so no workflow in this repo publishes the CLI to npm, although `cli/package.json` carries `publishConfig.access: public`.
