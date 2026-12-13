@@ -626,6 +626,7 @@ describe("TeamListProvider", () => {
     // The older lookup is overtaken by the newer one: both report the
     // newest one's outcome, never "ok" for a list that was not applied.
     { name: "an overtaken lookup, newest failed", seq: [["slow", [A]], ["fail"]], expected: ["false", "false"] },
+    { name: "an overtaken lookup that failed itself, newest failed", seq: [["slowfail"], ["fail"]], expected: ["false", "false"] },
     { name: "an overtaken lookup, newest applied", seq: [["slow", [A]], ["ok", [A, B]]], expected: ["true", "true"] },
   ] as { name: string; seq: ([string] | [string, Team[]])[]; expected: string[] }[])(
     "refreshTeams reports whether the newest lookup applied a list: $name",
@@ -633,6 +634,7 @@ describe("TeamListProvider", () => {
       vi.mocked(getTeams).mockResolvedValueOnce([A]);
       const results: string[] = [];
       let slow!: (t: Team[]) => void;
+      let slowFail: ((e: unknown) => void) | undefined;
       function Trigger() {
         const list = useTeamList();
         return (
@@ -640,7 +642,9 @@ describe("TeamListProvider", () => {
             type="button"
             onClick={() => {
               for (const [kind, teams] of seq) {
-                if (kind === "slow") {
+                if (kind === "slowfail") {
+                  vi.mocked(getTeams).mockReturnValueOnce(new Promise<Team[]>((_, rej) => (slowFail = rej)));
+                } else if (kind === "slow") {
                   vi.mocked(getTeams).mockReturnValueOnce(new Promise<Team[]>((r) => (slow = r)));
                 } else if (kind === "fail") {
                   vi.mocked(getTeams).mockRejectedValueOnce(new Error("down"));
@@ -660,6 +664,7 @@ describe("TeamListProvider", () => {
       fireEvent.click(screen.getByRole("button", { name: "go" }));
       await settleAll();
       if (slow) await act(async () => slow([A]));
+      if (slowFail) await act(async () => slowFail!(new Error("late")));
       await settleAll();
       expect(results).toEqual(expected);
     },

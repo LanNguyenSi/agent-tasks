@@ -302,8 +302,14 @@ describe("leaving a team with claims still pending", () => {
     expect(router.replace).not.toHaveBeenCalled();
 
     // Retry reloads the list; success removes the notice, the result stays.
-    mockGetTeams.mockResolvedValue([other]);
+    const retry = deferred<Team[]>();
+    mockGetTeams.mockReturnValue(retry.promise);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    // While the retry is in flight the button says so and cannot be pressed again.
+    const retrying = await screen.findByRole("button", { name: "Retrying…" });
+    expect(retrying).toBeDisabled();
+    expect(screen.getByText("Could not reload your teams")).toBeInTheDocument();
+    await act(async () => retry.resolve([other]));
     await waitFor(() => expect(screen.queryByText("Could not reload your teams")).not.toBeInTheDocument());
     expect(screen.getByRole("heading", { name: "You left Pandora" })).toBeInTheDocument();
     expect(router.replace).not.toHaveBeenCalled();
@@ -313,7 +319,10 @@ describe("leaving a team with claims still pending", () => {
     await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
   });
 
-  it("still moves on at Continue when the reload keeps failing, without a team id", async () => {
+  it.each([
+    { name: "another team is still on the stale list", teams: [makeTeam("HUMAN_MEMBER"), makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" })], url: "/projects?teamId=team-2" },
+    { name: "no other team is on the stale list", teams: [makeTeam("HUMAN_MEMBER")], url: "/projects" },
+  ])("moves on at Continue when the reload keeps failing and never names the left team: $name", async ({ teams, url }) => {
     const user = userEvent.setup();
     vi.mocked(getTeamMembers).mockResolvedValue([
       {
@@ -331,7 +340,7 @@ describe("leaving a team with claims still pending", () => {
       agentClaimsReleased: 0,
       claimsPending: [{ taskId: "t-1", title: "Task", reason: "merge_in_progress", retryAfterSeconds: 30 }],
     });
-    await renderPage("HUMAN_MEMBER");
+    await renderPage("HUMAN_MEMBER", teams);
     await screen.findByRole("list", { name: "Team members" });
     router.replace.mockClear();
 
@@ -341,8 +350,9 @@ describe("leaving a team with claims still pending", () => {
     await screen.findByText("Could not reload your teams");
 
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() => expect(nav.url).toBe("/projects"));
-    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
+    await waitFor(() => expect(nav.url).toBe(url));
+    expect(nav.url).not.toContain("team-1");
+    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual([url]));
   });
 });
 

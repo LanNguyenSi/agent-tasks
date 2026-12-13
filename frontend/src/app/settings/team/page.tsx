@@ -324,9 +324,15 @@ export default function TeamSettingsPage() {
                 onLeft={() => {
                   // Reload the shell's list first, so /projects does not still
                   // offer the team that was just left. A failed reload does not
-                  // stop the move: the URL carries no team id.
+                  // stop the move, but the list it leaves still has the left
+                  // team: /projects would resolve it again (the remembered
+                  // team), so the move names a remaining team of that list, or
+                  // none when there is no other.
                   setLeaving(true);
-                  void refreshTeams().finally(() => router.replace(projectsHref()));
+                  void refreshTeams().then((ok) => {
+                    const remaining = ok ? undefined : teams.find((t) => t.id !== team.id);
+                    router.replace(projectsHref({ teamId: remaining?.id }));
+                  });
                 }}
               />
             </div>

@@ -304,7 +304,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
           {listReloadFailed && (
             <div className="settings-member-messages">
               <AlertBanner tone="danger" title="Could not reload your teams">
-                <p>The team list may still show {team.name}. Retry, or continue; the list is read again on the next page.</p>
+                <p>The team list may still show {team.name}. Retry to reload it, or continue.</p>
               </AlertBanner>
               <Button variant="secondary" size="sm" disabled={listReloading} onClick={() => onRetryListReload?.()}>
                 {listReloading ? "Retrying…" : "Retry"}
