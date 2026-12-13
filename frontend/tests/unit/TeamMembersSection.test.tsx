@@ -530,7 +530,7 @@ describe("leaving the team", () => {
 
     expect(dialog).toHaveTextContent("Leave Pandora?");
     expect(dialog).toHaveTextContent("You lose all access to Pandora and its projects");
-    expect(dialog).toHaveTextContent("your claims on tasks of those projects are released");
+    expect(dialog).toHaveTextContent("your claims on tasks of those projects are released; a claim on a task that is being changed at that moment can stay for a while");
     expect(dialog).toHaveTextContent("The agent tokens you created for this team are revoked");
     expect(dialog).toHaveTextContent("single sign-on with automatic joining");
     expect(dialog).toHaveTextContent("you are added again");
@@ -558,6 +558,38 @@ describe("leaving the team", () => {
     expect(onMemberRemoved).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByText(/was removed from the team/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "one claim pending", count: 1, notice: "1 task claim not released yet" },
+    { name: "two claims pending", count: 2, notice: "2 task claims not released yet" },
+    { name: "no claim pending", count: 0, notice: null },
+  ])("with $name: the notice shows first and onLeft follows the click, or onLeft comes at once", async ({ count, notice }) => {
+    const claimsPending = Array.from({ length: count }, (_, i) => ({
+      taskId: `t-${i}`,
+      title: `Task ${i}`,
+      reason: "merge_in_progress" as const,
+      retryAfterSeconds: 30,
+    }));
+    mockRemove.mockResolvedValue({ ...GONE, claimsPending });
+    const onLeft = vi.fn();
+    const { user, dialog } = await openLeaveDialog("HUMAN_MEMBER", "u-ada", onLeft);
+
+    await user.click(within(dialog).getByRole("button", { name: "Leave team" }));
+
+    if (notice === null) {
+      await waitFor(() => expect(onLeft).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText(/not released yet/)).not.toBeInTheDocument();
+      return;
+    }
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(screen.getByText(/periodic cleanup releases/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /release/i })).not.toBeInTheDocument();
+    expect(onLeft).not.toHaveBeenCalled();
+    expect(mockMembers).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(onLeft).toHaveBeenCalledTimes(1);
   });
 
   it.each([

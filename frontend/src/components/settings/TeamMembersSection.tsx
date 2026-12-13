@@ -96,6 +96,10 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
   // removed person of each team: removing the next member keeps the earlier ones.
   const [pendingClaims, setPendingClaims] = useState<PendingClaims[]>([]);
   const [releasingId, setReleasingId] = useState<string | null>(null);
+  // Set when the signed-in person left and claims could not be released at once:
+  // the page stays on this result until they continue.
+  const [leftPending, setLeftPending] = useState<number | null>(null);
+  const leftRef = useRef<HTMLDivElement>(null);
   // Results show above a long list, possibly far off screen: they take the focus.
   const messageRef = useRef<HTMLDivElement>(null);
   const removeErrorRef = useRef<HTMLDivElement>(null);
@@ -110,6 +114,9 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
   useEffect(() => {
     if (removeError) removeErrorRef.current?.focus();
   }, [removeError]);
+  useEffect(() => {
+    if (leftPending !== null) leftRef.current?.focus();
+  }, [leftPending]);
 
   const reload = useCallback(() => setReloadKey((n) => n + 1), []);
 
@@ -200,9 +207,14 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
       const result = await removeTeamMember(team.id, target.userId);
       if (target.userId === currentUserId) {
         // Their own access is gone: nothing on this page is theirs to read or
-        // change any more, so no notice and no reload; the page moves on.
+        // change any more, so nothing is reloaded. Without pending claims the
+        // page moves on; with them, the result is shown first.
         setRemoveTarget(null);
-        onLeft?.();
+        if (result.claimsPending.length > 0) {
+          setLeftPending(result.claimsPending.length);
+        } else {
+          onLeft?.();
+        }
         return;
       }
       setNotice(
@@ -264,6 +276,31 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
       busy.current.remove = false;
       setReleasingId(null);
     }
+  }
+
+  if (leftPending !== null) {
+    const many = leftPending !== 1;
+    return (
+      <Card>
+        <section id="members">
+          <h2 className="settings-section-heading">You left {team.name}</h2>
+          <div ref={leftRef} tabIndex={-1} className="settings-member-messages">
+            <AlertBanner tone="warning" title={`${leftPending} task ${many ? "claims" : "claim"} not released yet`}>
+              <p>
+                {many ? `${leftPending} tasks you held were` : "One task you held was"} being changed at that moment, so{" "}
+                {many ? "their claims stay" : "its claim stays"} for now. The periodic cleanup releases{" "}
+                {many ? "them" : "it"}; it can be switched off, so there is no fixed time.
+              </p>
+            </AlertBanner>
+          </div>
+          <div className="settings-team-name-actions">
+            <Button size="sm" onClick={() => onLeft?.()}>
+              Continue
+            </Button>
+          </div>
+        </section>
+      </Card>
+    );
   }
 
   return (
@@ -506,7 +543,8 @@ function RemoveMessage({
         <>
           <p className="settings-remove-note">
             You lose all access to {team.name} and its projects, and your claims on tasks of those
-            projects are released. Project links and invitations you sent stop working.
+            projects are released; a claim on a task that is being changed at that moment can stay for a while.
+            Project links and invitations you sent stop working.
           </p>
           <p className="settings-remove-note">
             The agent tokens you created for this team are revoked and stop working at once.
