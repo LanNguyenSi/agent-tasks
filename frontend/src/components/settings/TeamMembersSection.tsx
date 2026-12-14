@@ -47,6 +47,8 @@ interface TeamMembersSectionProps {
   /** A retry of that reload is in flight. */
   listReloading?: boolean;
   onRetryListReload?: () => void;
+  /** The page is moving on after a confirmed leave: Leave, its confirmation and Continue stay off until it has. */
+  leaveInFlight?: boolean;
 }
 
 interface Loaded {
@@ -80,7 +82,7 @@ function messageOf(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft, onLeftPending, listReloadFailed, listReloading, onRetryListReload }: TeamMembersSectionProps) {
+export default function TeamMembersSection({ team, currentUserId, onMemberRemoved, onLeft, onLeftPending, listReloadFailed, listReloading, onRetryListReload, leaveInFlight }: TeamMembersSectionProps) {
   const isAdmin = team.role === "ADMIN";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // The failure of one particular load; a later load (a retry, another team) outdates it.
@@ -312,7 +314,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
             </div>
           )}
           <div className="settings-team-name-actions">
-            <Button size="sm" onClick={() => onLeft?.()}>
+            <Button size="sm" disabled={leaveInFlight} onClick={() => onLeft?.()}>
               Continue
             </Button>
           </div>
@@ -396,6 +398,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
                         <Button
                           variant="outline-danger"
                           size="sm"
+                          disabled={leaveInFlight}
                           onClick={() => {
                             setActionError(null);
                             setRemoveError(null);
@@ -528,7 +531,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
         confirmLabel={leaving ? "Leave team" : "Remove from team"}
         cancelLabel={leaving ? "Stay in team" : "Keep member"}
         tone="danger"
-        busy={removing}
+        busy={removing || leaveInFlight}
         onConfirm={() => void handleConfirmRemove()}
         onCancel={() => {
           if (removing) return;
