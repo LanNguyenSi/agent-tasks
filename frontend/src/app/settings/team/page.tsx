@@ -54,7 +54,7 @@ export default function TeamSettingsPage() {
   } = usePageTeams(userReady);
   // A rename reloads the shell's one list, so the header, the switcher and
   // this page all show the new name without a page reload.
-  const { refreshTeams } = useTeamList();
+  const { refreshTeams, forgetTeam } = useTeamList();
   // Retry of a failed team list: while that request is in flight the page
   // stays in its loading frame, exactly as the hook's own mount retry does.
   const [teamsRetrying, setTeamsRetrying] = useState(false);
@@ -309,8 +309,11 @@ export default function TeamSettingsPage() {
                 currentUserId={currentUserId}
                 onMemberRemoved={() => setRetryToken((n) => n + 1)}
                 onLeftPending={() => {
-                  // Reload the shell's list now, so the header does not offer
-                  // the team that was just left while the result is shown.
+                  // Forget the team and reload the shell's list now, so the
+                  // header does not offer the team that was just left while
+                  // the result is shown (a failed reload keeps the rest of
+                  // the list, never the left team).
+                  forgetTeam(team.id);
                   setLeftTeam(team);
                   setLeaveReload("idle");
                   void refreshTeams().then((ok) => setLeaveReload(ok ? "idle" : "failed"));
@@ -322,12 +325,12 @@ export default function TeamSettingsPage() {
                   void refreshTeams().then((ok) => setLeaveReload(ok ? "idle" : "failed"));
                 }}
                 onLeft={() => {
-                  // Reload the shell's list first, so /projects does not still
-                  // offer the team that was just left. A failed reload does not
-                  // stop the move, but the list it leaves still has the left
-                  // team: /projects would resolve it again (the remembered
-                  // team), so the move names a remaining team of that list, or
-                  // none when there is no other.
+                  // Forget the left team (list and remembered id), then reload
+                  // the shell's list, so /projects does not offer or resolve
+                  // it. A failed reload does not stop the move: the list it
+                  // keeps no longer has the left team, so the move names a
+                  // remaining team of it, or none when there is no other.
+                  forgetTeam(team.id);
                   setLeaving(true);
                   void refreshTeams().then((ok) => {
                     const remaining = ok ? undefined : teams.find((t) => t.id !== team.id);

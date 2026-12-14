@@ -20,6 +20,12 @@
  * team the refresh may be about to bring). A failed refresh keeps the list
  * that was already there.
  *
+ * A team the user left is forgotten (`forgetTeam`): it leaves the list at
+ * once and every answer of a lookup that started before the call is filtered
+ * of it, so a failed reload cannot keep offering it and a late answer cannot
+ * bring it back. A lookup that starts after the call is the server's word
+ * (the team is gone there; if the user joins it again, the list has it).
+ *
  * A first lookup that failed leaves the list in `error`. A team-scoped page
  * that mounts in that state retries it once (`usePageTeams`), so the next
  * navigation recovers like each page's own lookup did; a persistent failure
@@ -40,6 +46,7 @@ import {
 import type { ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { getTeams, type Team } from "./api";
+import { forgetRememberedTeam } from "./currentTeam";
 import { retrySharedProjects, type AccessContext } from "./access";
 
 /** `loading`: no answer yet; `error`: the first lookup failed (no list). */
@@ -71,6 +78,12 @@ export interface TeamListValue extends TeamListState {
    * per id for as long as the list lacks it.
    */
   refreshForTeam: (teamId: string) => void;
+  /**
+   * The signed-in user left `teamId`: drop it from the list now and from
+   * every answer of a lookup already started, and forget it as the
+   * remembered team. Call it before reloading the list.
+   */
+  forgetTeam: (teamId: string) => void;
 }
 
 const NO_ASKED: ReadonlySet<string> = new Set<string>();
@@ -106,11 +119,15 @@ export function TeamListProvider({
   // which also drops answers that arrive late.
   const seqRef = useRef(0);
   const askedRef = useRef<Set<string>>(new Set());
+  // Teams the user left and no lookup that started after the leave has
+  // confirmed gone yet.
+  const leftRef = useRef<Set<string>>(new Set());
   // The newest lookup, so an overtaken one can report its result.
   const latestRef = useRef<{ seq: number; done: Promise<boolean> } | null>(null);
 
   const load = useCallback((): Promise<boolean> => {
     const seq = ++seqRef.current;
+    const leftAtStart = new Set(leftRef.current);
     setState((s) => ({ ...s, refreshing: true, asked: new Set(askedRef.current) }));
     // What an overtaken lookup reports: the newest one's outcome, or false
     // when nothing newer is running (the shell went away).
@@ -128,8 +145,14 @@ export function TeamListProvider({
         for (const id of [...askedRef.current]) {
           if (teams.some((t) => t.id === id)) askedRef.current.delete(id);
         }
+        // A lookup that started after a leave is the server's word on it;
+        // one that started before may still carry the left team.
+        for (const id of leftAtStart) leftRef.current.delete(id);
+        const kept = leftRef.current.size
+          ? teams.filter((t) => !leftRef.current.has(t.id))
+          : teams;
         setState({
-          teams,
+          teams: kept,
           status: "ready",
           error: null,
           refreshing: false,
@@ -156,6 +179,7 @@ export function TeamListProvider({
     if (!enabled) {
       seqRef.current += 1;
       askedRef.current = new Set();
+      leftRef.current = new Set();
       setState(INITIAL);
       return;
     }
@@ -179,9 +203,15 @@ export function TeamListProvider({
     [enabled, load],
   );
 
+  const forgetTeam = useCallback((teamId: string) => {
+    leftRef.current.add(teamId);
+    forgetRememberedTeam(teamId);
+    setState((s) => (s.teams ? { ...s, teams: s.teams.filter((t) => t.id !== teamId) } : s));
+  }, []);
+
   const value = useMemo<TeamListValue>(
-    () => ({ ...state, refreshTeams, refreshForTeam }),
-    [state, refreshTeams, refreshForTeam],
+    () => ({ ...state, refreshTeams, refreshForTeam, forgetTeam }),
+    [state, refreshTeams, refreshForTeam, forgetTeam],
   );
 
   return <TeamListContext.Provider value={value}>{children}</TeamListContext.Provider>;

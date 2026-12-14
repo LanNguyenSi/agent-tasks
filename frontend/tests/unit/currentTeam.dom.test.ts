@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import {
   LAST_TEAM_KEY,
+  forgetRememberedTeam,
   readRememberedTeamId,
   rememberTeam,
   resolveCurrentTeam,
@@ -57,6 +58,25 @@ describe("resolveCurrentTeam with real storage", () => {
   it("an invalid stored id falls back to the first team", () => {
     window.localStorage.setItem(LAST_TEAM_KEY, "ghost");
     expect(resolveCurrentTeam(TEAMS, { urlTeamId: null })).toBe(t1);
+  });
+});
+
+describe("forgetRememberedTeam", () => {
+  it.each([
+    ["the remembered team is the one left", "t1", "t1", null],
+    ["another team is remembered", "t2", "t1", "t2"],
+    ["nothing is remembered", null, "t1", null],
+  ])("%s", (_label, stored, left, expected) => {
+    if (stored) rememberTeam(stored);
+    forgetRememberedTeam(left);
+    expect(readRememberedTeamId()).toBe(expected);
+  });
+
+  it("blocked storage does not throw", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError: storage blocked");
+    });
+    expect(() => forgetRememberedTeam("t1")).not.toThrow();
   });
 });
 
