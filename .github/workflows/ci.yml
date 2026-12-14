@@ -43,7 +43,7 @@ jobs:
           --health-retries 5
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -95,7 +95,7 @@ jobs:
         node-version: [22, 26]
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node-version }}
@@ -135,7 +135,7 @@ jobs:
     name: MCP Server
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -160,7 +160,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: mcp-server
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -176,7 +176,7 @@ jobs:
     name: CLI
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
