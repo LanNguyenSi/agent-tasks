@@ -248,6 +248,12 @@ describe("team name card: who can edit", () => {
     expect(getAgentTokens).not.toHaveBeenCalledWith("team-2");
     expect(getTeamMembers).not.toHaveBeenCalledWith("team-2");
     expect(router.replace).not.toHaveBeenCalled();
+    // Leave stays off until the move, so a second click cannot start a second removal.
+    const leave = screen.getByRole("button", { name: "Leave team" });
+    expect(leave).toBeDisabled();
+    await user.click(leave);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(removeTeamMember).toHaveBeenCalledTimes(1);
 
     await act(async () => reload.resolve([other]));
     await waitFor(() => expect(nav.url).toBe("/projects"));
@@ -306,6 +312,51 @@ describe("leaving a team with claims still pending", () => {
     expect(nav.url).not.toContain("team-1");
     // The one move is the one to /projects: no fallback write to
     // /settings/team ever follows or precedes it.
+    await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
+  });
+
+  it("disables Continue while the reload behind it is in flight, so a double click reloads once", async () => {
+    const user = userEvent.setup();
+    const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-u-1",
+        userId: "u-1",
+        role: "HUMAN_MEMBER",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    vi.mocked(removeTeamMember).mockResolvedValue({
+      projectMembershipsRemoved: 0,
+      claimsReleased: 0,
+      agentTokensRevoked: 0,
+      agentClaimsReleased: 0,
+      claimsPending: [{ taskId: "t-1", title: "Task", reason: "merge_in_progress", retryAfterSeconds: 30 }],
+    });
+    await renderPage("HUMAN_MEMBER", [makeTeam("HUMAN_MEMBER"), other]);
+    await screen.findByRole("list", { name: "Team members" });
+    mockGetTeams.mockResolvedValue([other]);
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+    await screen.findByText("1 task claim not released yet");
+    await waitFor(() => expect(mockGetTeams.mock.calls.length).toBeGreaterThan(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    mockGetTeams.mockClear();
+    router.replace.mockClear();
+
+    const reload = deferred<Team[]>();
+    mockGetTeams.mockReturnValue(reload.promise);
+    const proceed = screen.getByRole("button", { name: "Continue" });
+    await user.click(proceed);
+    expect(proceed).toBeDisabled();
+    await user.click(proceed);
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+
+    await act(async () => reload.resolve([other]));
+    await waitFor(() => expect(nav.url).toMatch(/^\/projects/));
     await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
   });
 

@@ -322,6 +322,7 @@ export default function TeamSettingsPage() {
                   setLeaveReload("idle");
                   void refreshTeams().then((ok) => setLeaveReload(ok ? "idle" : "failed"));
                 }}
+                leaveInFlight={leaving}
                 listReloadFailed={leaveReload !== "idle"}
                 listReloading={leaveReload === "retrying"}
                 onRetryListReload={() => {
