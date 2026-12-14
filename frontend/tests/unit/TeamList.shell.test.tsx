@@ -695,3 +695,65 @@ describe("TeamListProvider", () => {
     expect(screen.getByTestId("count")).toHaveTextContent("none");
   });
 });
+
+describe("a team the user left is forgotten", () => {
+  function IdsProbe() {
+    const list = useTeamList();
+    return (
+      <div>
+        <span data-testid="ids">{list.teams?.map((t) => t.id).join(",") ?? "none"}</span>
+        <button type="button" onClick={() => void list.refreshTeams()}>refresh</button>
+        <button type="button" onClick={() => list.forgetTeam("t1")}>forget t1</button>
+      </div>
+    );
+  }
+  const ids = () => screen.getByTestId("ids").textContent;
+
+  it.each([
+    {
+      name: "the list loses it at once",
+      reload: null,
+      expected: "t2",
+    },
+    {
+      name: "a lookup already in flight answers with it: filtered out",
+      reload: { when: "before", answer: [A, B] },
+      expected: "t2",
+    },
+    {
+      name: "a reload that fails keeps the other teams, not the left one",
+      reload: { when: "after", answer: new Error("down") },
+      expected: "t2",
+    },
+    {
+      name: "a reload started after the leave is the server's word (the user joined again)",
+      reload: { when: "after", answer: [A, B] },
+      expected: "t1,t2",
+    },
+  ])("$name", async ({ reload, expected }) => {
+    window.localStorage.setItem("agent-tasks:lastTeamId", "t1");
+    vi.mocked(getTeams).mockResolvedValueOnce([A, B]);
+    render(<TeamListProvider enabled><IdsProbe /></TeamListProvider>);
+    await waitFor(() => expect(ids()).toBe("t1,t2"));
+
+    const late = deferred<Team[]>();
+    if (reload?.when === "before") {
+      vi.mocked(getTeams).mockReturnValueOnce(late.promise);
+      fireEvent.click(screen.getByRole("button", { name: "refresh" }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "forget t1" }));
+    expect(ids()).toBe("t2");
+    expect(window.localStorage.getItem("agent-tasks:lastTeamId")).toBeNull();
+
+    if (reload?.when === "before") {
+      await act(async () => late.resolve(reload.answer as Team[]));
+    } else if (reload) {
+      if (reload.answer instanceof Error) vi.mocked(getTeams).mockRejectedValueOnce(reload.answer);
+      else vi.mocked(getTeams).mockResolvedValueOnce(reload.answer);
+      fireEvent.click(screen.getByRole("button", { name: "refresh" }));
+      await settleAll();
+    }
+    await settleAll();
+    expect(ids()).toBe(expected);
+  });
+});

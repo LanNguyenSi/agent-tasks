@@ -72,6 +72,21 @@ export function rememberTeam(id: string): void {
 }
 
 /**
+ * Drop the remembered team id when it is `id` (a team the user left); a
+ * different remembered team stays. Blocked storage silently no-ops.
+ */
+export function forgetRememberedTeam(id: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (window.localStorage.getItem(LAST_TEAM_KEY) === id) {
+      window.localStorage.removeItem(LAST_TEAM_KEY);
+    }
+  } catch {
+    // No-op for blocked storage contexts.
+  }
+}
+
+/**
  * Page-facing resolution: reads the remembered team id and applies the
  * precedence in `pickCurrentTeam`. Returns null only for an empty team list.
  */
