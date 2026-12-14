@@ -256,7 +256,7 @@ export default function TeamSettingsPage() {
 
   return (
     <PageShell header={header}>
-      <div className="settings-layout">
+      <div className={`settings-layout${leftTeam ? " settings-layout--single" : ""}`}>
         {/* Sticky side-nav: hidden under 1000px via CSS */}
         {!leftTeam && (
         <aside className="settings-side-nav" aria-label="Team settings sections">

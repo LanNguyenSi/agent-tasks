@@ -7439,6 +7439,12 @@ a.proj-chip:hover {
   margin-top: var(--space-4);
 }
 
+/* Without the side nav (the result of leaving a team) the content takes the
+   whole width instead of the 240px nav column. */
+.settings-layout--single {
+  grid-template-columns: 1fr;
+}
+
 .settings-content {
   min-width: 0;
   display: flex;
