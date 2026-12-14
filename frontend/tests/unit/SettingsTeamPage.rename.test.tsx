@@ -211,6 +211,48 @@ describe("team name card: who can edit", () => {
     // The reload drops the left team, but no fallback write to the remaining one precedes the move.
     await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
   });
+
+  it("keeps the left team on screen while the list reload is pending and asks for no other team", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-u-1",
+        userId: "u-1",
+        role: "HUMAN_MEMBER",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    vi.mocked(removeTeamMember).mockResolvedValue({ projectMembershipsRemoved: 0, claimsReleased: 0, agentTokensRevoked: 0, agentClaimsReleased: 0, claimsPending: [] });
+    const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
+    await renderPage("HUMAN_MEMBER", [makeTeam("HUMAN_MEMBER"), other]);
+    await screen.findByRole("list", { name: "Team members" });
+    vi.mocked(getAgentTokens).mockClear();
+    vi.mocked(getTeamMembers).mockClear();
+    router.replace.mockClear();
+
+    const reload = deferred<Team[]>();
+    mockGetTeams.mockReturnValue(reload.promise);
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+    await waitFor(() => expect(mockGetTeams.mock.calls.length).toBeGreaterThan(1));
+    expect(removeTeamMember).toHaveBeenCalledWith("team-1", "u-1");
+
+    // The reload is still in flight: the page shows no other team and asks
+    // for none of its data, and has not moved yet.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector("#team-name")?.textContent).toContain("Pandora");
+    expect(screen.queryByText("Other")).not.toBeInTheDocument();
+    expect(getAgentTokens).not.toHaveBeenCalledWith("team-2");
+    expect(getTeamMembers).not.toHaveBeenCalledWith("team-2");
+    expect(router.replace).not.toHaveBeenCalled();
+
+    await act(async () => reload.resolve([other]));
+    await waitFor(() => expect(nav.url).toBe("/projects"));
+    expect(getAgentTokens).not.toHaveBeenCalledWith("team-2");
+  });
 });
 
 describe("leaving a team with claims still pending", () => {

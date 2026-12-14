@@ -78,7 +78,11 @@ export default function TeamSettingsPage() {
   // (it still has the left team), shown on the result with a Retry.
   const [leaveReload, setLeaveReload] = useState<"idle" | "retrying" | "failed">("idle");
   const currentTeam = useCurrentTeam(teams, { hold: teamsHeld || leftTeam !== null || leaving });
-  const team = leftTeam ?? currentTeam;
+  // The team left without a result to show: kept on screen while the reload
+  // that drops it is in flight, so the page does not render another team's
+  // settings (nor fetch its data) before the move to /projects.
+  const [leavingTeam, setLeavingTeam] = useState<Team | null>(null);
+  const team = leftTeam ?? leavingTeam ?? currentTeam;
   const teamId = team?.id ?? null;
 
   // Tokens of the team that was loaded last, tagged with that team so the
@@ -331,6 +335,7 @@ export default function TeamSettingsPage() {
                   // keeps no longer has the left team, so the move names a
                   // remaining team of it, or none when there is no other.
                   forgetTeam(team.id);
+                  setLeavingTeam(team);
                   setLeaving(true);
                   void refreshTeams().then((ok) => {
                     const remaining = ok ? undefined : teams.find((t) => t.id !== team.id);
