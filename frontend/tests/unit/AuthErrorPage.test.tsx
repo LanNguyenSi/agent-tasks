@@ -95,7 +95,19 @@ describe("/auth/error page", () => {
     expect(screen.getByRole("heading", { name: "Authentication failed" })).toBeTruthy();
     expect(screen.getByText(authErrorMessage(reason))).toBeTruthy();
     expect(screen.getByText(reason, { selector: "code" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/auth");
+  });
+
+  it.each([
+    ["github_linked_elsewhere", "Back to settings", "/settings"],
+    ["callback_failed", "Try again", "/auth"],
+    ["brand_new_code", "Try again", "/auth"],
+    [null, "Try again", "/auth"],
+  ])("?reason=%s offers the action %s to %s", (reason, label, href) => {
+    renderPage(reason === null ? "" : `reason=${reason}`);
+    const links = screen.getAllByRole("link").filter((l) => l.className.includes("auth-btn-full"));
+    expect(links).toHaveLength(1);
+    expect(links[0]!.textContent).toBe(label);
+    expect(links[0]!.getAttribute("href")).toBe(href);
   });
 
   it("?reason=github_not_linked points to the earlier sign-in method and names neither an e-mail nor the kind of account", () => {
@@ -110,7 +122,7 @@ describe("/auth/error page", () => {
     const { container } = renderPage("reason=github_linked_elsewhere");
     const text = container.querySelector(".auth-error-copy")?.textContent ?? "";
     expect(text).toMatch(/already connected to a different user/i);
-    expect(text).toMatch(/sign in with that account/i);
+    expect(text).toMatch(/sign out and sign in with it/i);
     expect(text).toMatch(/trying again will not help/i);
     expect(text).not.toMatch(/e-?mail|address|disconnect/i);
   });

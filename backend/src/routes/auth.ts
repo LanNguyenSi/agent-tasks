@@ -131,9 +131,10 @@ function clearOAuthCookies(c: CookieWriter): void {
 // (`/auth/error?reason=<code>`): `bad_request`, `state_mismatch`,
 // `session_mismatch`, `registration_closed`, `github_not_linked`,
 // `github_linked_elsewhere` (a connect from the settings with a GitHub account
-// another user here already holds), `callback_failed`, or GitHub's own sanitised `error` value (for example
-// `access_denied`). The page maps each code to a user-facing message (frontend/src/app/auth/error/messages.ts); the SSO
-// callback uses the same parameter name (and `registration_closed` too).
+// another user here already holds), `callback_failed`, or GitHub's own
+// sanitised `error` value (for example `access_denied`). The page maps each
+// code to a user-facing message (frontend/src/app/auth/error/messages.ts); the
+// SSO callback uses the same parameter name (and `registration_closed` too).
 //
 // Every failed callback ends here: the transient OAuth cookies are cleared
 // (as on success) and the browser lands on the error page with a reason.

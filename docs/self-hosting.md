@@ -260,7 +260,9 @@ Adding a person to the team does not need it once they have an account.
   to an account by e-mail, on a closed instance or an open one: a GitHub login
   with no user of its own whose e-mail an account holds ends on
   `/auth/error?reason=github_not_linked` (the broker route answers `409
-  github_not_linked`), and nothing is created or changed.
+  github_not_linked`), and nothing is created or changed. "Connect GitHub" in
+  the settings with a GitHub account that another user here already holds ends
+  on `/auth/error?reason=github_linked_elsewhere` and stores nothing.
 - The sign-in page asks `GET /api/auth/registration` (public; the answer is
   `{ "open": true|false }` and nothing else) and hides "No account yet? Create
   one" when it says closed. If that request fails, the page behaves as on an

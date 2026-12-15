@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Button } from "../../../components/ui/Button";
 import { FullPageLoader } from "../../../components/ui/FullPageLoader";
 import { AuthShell } from "../../../components/AuthShell";
-import { authErrorMessage, referenceFor } from "./messages";
+import { authErrorAction, authErrorMessage, referenceFor } from "./messages";
 
 /**
  * Wraps the inner component in a Suspense boundary because useSearchParams()
@@ -25,6 +25,7 @@ function AuthErrorPageInner() {
   // callbacks in the backend); see ./messages.ts.
   const reason = searchParams.get("reason");
   const reference = referenceFor(reason);
+  const action = authErrorAction(reason);
 
   return (
     <AuthShell heading="Authentication failed">
@@ -35,8 +36,8 @@ function AuthErrorPageInner() {
             Reference: <code>{reference}</code>
           </p>
         )}
-        <Button href="/auth" className="auth-btn-full">
-          Try again
+        <Button href={action.href} className="auth-btn-full">
+          {action.label}
         </Button>
       </div>
     </AuthShell>

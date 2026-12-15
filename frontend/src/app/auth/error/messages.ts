@@ -33,7 +33,7 @@ const MESSAGES: ReadonlyMap<string, string> = new Map([
   ],
   [
     "github_linked_elsewhere",
-    "This GitHub account is already connected to a different user here, so it was not connected to yours. Sign in with that account instead. Trying again will not help.",
+    "This GitHub account is already connected to a different user here, so it was not connected to yours. To use that account, sign out and sign in with it. Trying again will not help.",
   ],
   // Shared by the GitHub and SSO callbacks
   [
@@ -74,6 +74,27 @@ const MESSAGES: ReadonlyMap<string, string> = new Map([
     "Single sign-on failed. Please try again; if it keeps failing, contact your team admin.",
   ],
 ]);
+
+export interface AuthErrorAction {
+  readonly label: string;
+  readonly href: string;
+}
+
+const DEFAULT_ACTION: AuthErrorAction = { label: "Try again", href: "/auth" };
+
+/**
+ * Reasons whose person is already signed in (a connect from the settings), so
+ * `/auth` would only bounce them on: they go back to the settings instead.
+ */
+const ACTIONS: ReadonlyMap<string, AuthErrorAction> = new Map([
+  ["github_linked_elsewhere", { label: "Back to settings", href: "/settings" }],
+]);
+
+/** The button under the message: the reason's own action, else "Try again" to `/auth`. */
+export function authErrorAction(reason: string | null): AuthErrorAction {
+  const safe = referenceFor(reason);
+  return (safe !== null ? ACTIONS.get(safe) : undefined) ?? DEFAULT_ACTION;
+}
 
 /** Reason codes with their own message (the generic fallback covers the rest). */
 export const KNOWN_AUTH_ERROR_REASONS: readonly string[] = [...MESSAGES.keys()];

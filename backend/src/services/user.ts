@@ -268,7 +268,10 @@ export async function connectGitHubToExistingUser(
     // Another user took this GitHub id between the check and the write. Only
     // the index on the GitHub id means that; any other unique violation is not
     // this refusal.
-    if (isUniqueViolation(err) && isGithubIdTarget((err as Prisma.PrismaClientKnownRequestError).meta?.target)) {
+    if (
+      isUniqueViolation(err) &&
+      isGithubIdTarget((err as Prisma.PrismaClientKnownRequestError).meta?.target)
+    ) {
       throw new GitHubAlreadyLinkedError();
     }
     throw err;
