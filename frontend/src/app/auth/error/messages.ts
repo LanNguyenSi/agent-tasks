@@ -31,6 +31,10 @@ const MESSAGES: ReadonlyMap<string, string> = new Map([
     "github_not_linked",
     "This GitHub account could not be used to sign in. Sign in with the method you used before, then connect GitHub in the settings.",
   ],
+  [
+    "github_linked_elsewhere",
+    "This GitHub account is already connected to a different user here, so it was not connected to yours. Sign in with that account instead. Trying again will not help.",
+  ],
   // Shared by the GitHub and SSO callbacks
   [
     "registration_closed",

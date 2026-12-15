@@ -106,6 +106,15 @@ describe("/auth/error page", () => {
     expect(text).not.toMatch(/e-?mail|address|password|single sign-on|sso|team/i);
   });
 
+  it("?reason=github_linked_elsewhere says the account belongs to another user, offers sign-in with it, and names no user, address or product step that does not exist", () => {
+    const { container } = renderPage("reason=github_linked_elsewhere");
+    const text = container.querySelector(".auth-error-copy")?.textContent ?? "";
+    expect(text).toMatch(/already connected to a different user/i);
+    expect(text).toMatch(/sign in with that account/i);
+    expect(text).toMatch(/trying again will not help/i);
+    expect(text).not.toMatch(/e-?mail|address|disconnect/i);
+  });
+
   it("an unknown but well-formed code renders the fallback and shows the code as the reference", () => {
     renderPage("reason=brand_new_code");
     expect(screen.getByText(GENERIC_AUTH_ERROR_MESSAGE)).toBeTruthy();
@@ -180,6 +189,7 @@ describe("producer parity with the backend redirects", () => {
         "session_mismatch",
         "registration_closed",
         "github_not_linked",
+        "github_linked_elsewhere",
         "callback_failed",
       ]),
     );

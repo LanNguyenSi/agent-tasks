@@ -36,6 +36,20 @@ export class GitHubEmailLinkRefusedError extends Error {
   }
 }
 
+/**
+ * Thrown by `connectGitHubToExistingUser` when the GitHub account is already
+ * connected to a different user, either seen by the check or refused by the
+ * unique index on the GitHub id after the check passed. Carries no id of the
+ * other user: the caller answers the person connecting, who is not told who
+ * holds the account.
+ */
+export class GitHubAlreadyLinkedError extends Error {
+  constructor() {
+    super("This GitHub account is already connected to another user");
+    this.name = "GitHubAlreadyLinkedError";
+  }
+}
+
 function isUniqueViolation(err: unknown): boolean {
   return (
     err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
@@ -231,22 +245,37 @@ export async function connectGitHubToExistingUser(
   const existing = await prisma.user.findUnique({ where: { githubId } });
 
   if (existing && existing.id !== userId) {
-    throw new Error("This GitHub account is already connected to another user");
+    throw new GitHubAlreadyLinkedError();
   }
 
-  return prisma.user.update({
-    where: { id: userId },
-    data: {
-      githubId,
-      avatarUrl: githubUser.avatar_url,
-      name: githubUser.name ?? undefined,
-      githubAccessToken: encryptGithubToken(accessToken),
-      githubConnectedAt: new Date(),
-      // See upsertUserFromGitHub — clear probe state so the next
-      // Settings visit re-probes with the new token instead of showing
-      // a stale "invalid" banner.
-      githubTokenHealthy: null,
-      githubTokenLastCheckedAt: null,
-    },
-  });
+  try {
+    return await prisma.user.update({
+      where: { id: userId },
+      data: {
+        githubId,
+        avatarUrl: githubUser.avatar_url,
+        name: githubUser.name ?? undefined,
+        githubAccessToken: encryptGithubToken(accessToken),
+        githubConnectedAt: new Date(),
+        // See upsertUserFromGitHub — clear probe state so the next
+        // Settings visit re-probes with the new token instead of showing
+        // a stale "invalid" banner.
+        githubTokenHealthy: null,
+        githubTokenLastCheckedAt: null,
+      },
+    });
+  } catch (err) {
+    // Another user took this GitHub id between the check and the write. Only
+    // the index on the GitHub id means that; any other unique violation is not
+    // this refusal.
+    if (isUniqueViolation(err) && isGithubIdTarget((err as Prisma.PrismaClientKnownRequestError).meta?.target)) {
+      throw new GitHubAlreadyLinkedError();
+    }
+    throw err;
+  }
+}
+
+/** The `meta.target` of a P2002 is the list of columns of the violated index. */
+function isGithubIdTarget(target: unknown): boolean {
+  return Array.isArray(target) && target.includes("githubId");
 }
