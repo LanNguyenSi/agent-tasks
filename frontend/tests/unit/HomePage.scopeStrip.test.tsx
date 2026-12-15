@@ -6,7 +6,7 @@
  * hrefs, accessible names, separator semantics and the layout-deciding CSS.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, cleanup, screen } from "@testing-library/react";
+import { render, cleanup, screen, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
@@ -59,6 +59,20 @@ const counts: TeamTasksCounts = {
   total: 30,
 };
 
+// The strip renders before the task aggregation answers (page.tsx shows it
+// with zeroed counts while `tasksLoaded` is false), so waiting only for the
+// links would let a test read those zeros. Wait for the counts of the mocked
+// answer to be on screen; the labels are derived from that same `counts`
+// object so the gate cannot drift from it.
+const stripLabels = (c: TeamTasksCounts): string[] => [
+  `${c.mine} Mine`,
+  `${c.priority} Priority`,
+  `${c.backlog} Backlog`,
+  `${c.open} Active`,
+  `${c.review} In Review`,
+  `${c.doneRecent} Done · 14 days`,
+];
+
 async function renderStrip(): Promise<HTMLElement> {
   vi.mocked(getCurrentUser).mockResolvedValue(user);
   vi.mocked(getTeams).mockResolvedValue([team]);
@@ -66,7 +80,9 @@ async function renderStrip(): Promise<HTMLElement> {
   render(<HomeDashboardPage />);
   return vi.waitFor(() => {
     const nav = screen.getByRole("navigation", { name: "Task scopes" });
-    expect(nav.querySelector('a[href*="scope=done"]')).not.toBeNull();
+    for (const label of stripLabels(counts)) {
+      expect(within(nav).getByRole("link", { name: label })).toBeDefined();
+    }
     return nav;
   });
 }
