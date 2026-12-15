@@ -23,6 +23,7 @@ import {
   getUserByEmail,
   createLocalUser,
   connectGitHubToExistingUser,
+  GitHubAlreadyLinkedError,
   updateUserDelegation,
   isRegistrationOpen,
   RegistrationClosedError,
@@ -129,9 +130,11 @@ function clearOAuthCookies(c: CookieWriter): void {
 // Reason codes the GitHub callback hands to the frontend error page
 // (`/auth/error?reason=<code>`): `bad_request`, `state_mismatch`,
 // `session_mismatch`, `registration_closed`, `github_not_linked`,
-// `callback_failed`, or GitHub's own sanitised `error` value (for example
-// `access_denied`). The page maps each code to a user-facing message (frontend/src/app/auth/error/messages.ts); the SSO
-// callback uses the same parameter name (and `registration_closed` too).
+// `github_linked_elsewhere` (a connect from the settings with a GitHub account
+// another user here already holds), `callback_failed`, or GitHub's own
+// sanitised `error` value (for example `access_denied`). The page maps each
+// code to a user-facing message (frontend/src/app/auth/error/messages.ts); the
+// SSO callback uses the same parameter name (and `registration_closed` too).
 //
 // Every failed callback ends here: the transient OAuth cookies are cleared
 // (as on success) and the browser lands on the error page with a reason.
@@ -374,6 +377,14 @@ authRouter.get("/github/callback", async (c) => {
     if (err instanceof GitHubEmailLinkRefusedError) {
       recordGitHubEmailLinkRefusal(err, "github-callback");
       return redirectToAuthError(c, "github_not_linked");
+    }
+    if (err instanceof GitHubAlreadyLinkedError) {
+      // The log names no GitHub login, token, e-mail or user id.
+      logger.warn(
+        { component: "oauth", phase: "connect" },
+        "GitHub connect refused: the account is already connected to another user",
+      );
+      return redirectToAuthError(c, "github_linked_elsewhere");
     }
     if (err instanceof RegistrationClosedError) {
       // Only a GitHub account with no user here gets this far, and the

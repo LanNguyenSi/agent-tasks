@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   verifySessionToken: vi.fn(),
   extractSessionCookie: vi.fn(),
   findUser: vi.fn(),
+  logWarn: vi.fn(),
+  logError: vi.fn(),
 }));
 
 vi.mock("../../src/config/index.js", () => ({
@@ -27,7 +29,7 @@ vi.mock("../../src/config/index.js", () => ({
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: { user: { findUnique: mocks.findUser } } }));
 vi.mock("../../src/lib/logger.js", () => ({
-  logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+  logger: { error: mocks.logError, warn: mocks.logWarn, info: vi.fn(), debug: vi.fn() },
 }));
 vi.mock("../../src/services/audit.js", () => ({ logAuditEvent: vi.fn() }));
 vi.mock("../../src/services/github-health.js", () => ({ getTokenHealth: vi.fn() }));
@@ -61,10 +63,12 @@ vi.mock("../../src/services/user.js", () => ({
   isRegistrationOpen: () => true,
   RegistrationClosedError: class RegistrationClosedError extends Error {},
   GitHubEmailLinkRefusedError: class GitHubEmailLinkRefusedError extends Error {},
+  GitHubAlreadyLinkedError: class GitHubAlreadyLinkedError extends Error {},
 }));
 
 import { authRouter } from "../../src/routes/auth.js";
 import { buildAuthorizationUrl, generateState } from "../../src/services/github-oauth.js";
+import { GitHubAlreadyLinkedError } from "../../src/services/user.js";
 
 const LOGIN_COOKIES = "oauth_state=STATE123; oauth_intent=login";
 const CONNECT_COOKIES = "oauth_state=STATE123; oauth_intent=connect; oauth_connect_user=user-1";
@@ -384,6 +388,32 @@ describe("GET /github/callback failure redirects", () => {
     expect(res.headers.get("Location")).toBe(`${ERROR_PAGE}?reason=session_mismatch`);
     expectOAuthCookiesCleared(res);
     expect(mocks.connectGitHubToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it("connect of a GitHub account another user holds → reason=github_linked_elsewhere, cookies cleared, logged below error without the login or token", async () => {
+    mocks.fetchGitHubUser.mockResolvedValue({ id: 1, login: "octocat-secret-login", email: "octo@example.com" });
+    mocks.connectGitHubToExistingUser.mockRejectedValue(new GitHubAlreadyLinkedError());
+    const res = await authRouter.request("/github/callback?code=C&state=STATE123", {
+      headers: { Cookie: CONNECT_COOKIES },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(`${ERROR_PAGE}?reason=github_linked_elsewhere`);
+    expectOAuthCookiesCleared(res);
+    expect(mocks.logError).not.toHaveBeenCalled();
+    expect(mocks.logWarn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(mocks.logWarn.mock.calls);
+    for (const secret of ["octocat-secret-login", "octo@example.com", "gh-token"]) {
+      expect(logged).not.toContain(secret);
+    }
+  });
+
+  it("connect that fails with any other error stays reason=callback_failed", async () => {
+    mocks.connectGitHubToExistingUser.mockRejectedValue(new Error("unique constraint on another column"));
+    const res = await authRouter.request("/github/callback?code=C&state=STATE123", {
+      headers: { Cookie: CONNECT_COOKIES },
+    });
+    expect(res.headers.get("Location")).toBe(`${ERROR_PAGE}?reason=callback_failed`);
+    expectOAuthCookiesCleared(res);
   });
 
   it("connect intent without a session cookie → reason=session_mismatch", async () => {
