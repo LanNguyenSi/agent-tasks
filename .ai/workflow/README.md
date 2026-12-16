@@ -55,9 +55,11 @@ also runs `okf-kit check docs/okf`, two run
 `node scripts/grounding-receipt-contract.mjs check` (context-writers,
 github), and one (runtime) runs a `docker compose ... config` check.
 
-They are run ad hoc by an orchestrator run as an approved verification set
-(the orchestrator-workflow "verification sets" concept). Neither CI nor any
-script in this repo reads them, and `kit-tracking.yml` does not count them.
+They are historical records of the checks those changes were accepted with.
+They belong to the "verification sets" concept, which orchestrator-workflow
+removes after 0.63.0: do not add new manifests, name the checks of a task in
+its briefing instead. Neither CI nor any script in this repo reads the files,
+and `kit-tracking.yml` does not count them.
 
 | File | Adding commit |
 | --- | --- |
