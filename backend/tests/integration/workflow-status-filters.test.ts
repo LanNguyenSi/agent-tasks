@@ -215,7 +215,7 @@ describe("the free-edge fixtures", () => {
   });
 });
 
-describe("review pickup and the distinct-reviewer exclusion (real SQL: `<>` never matches NULL)", () => {
+describe("review pickup and who created the task (the distinct-reviewer gate looks at the work claimant, not the creator)", () => {
   it("offers a human-created task (createdByAgentId NULL) in review to an agent", async () => {
     const project = await seedProject();
     const humanTask = await seedTask(project, { status: "review", createdByAgentId: null });
@@ -224,10 +224,12 @@ describe("review pickup and the distinct-reviewer exclusion (real SQL: `<>` neve
     expect(body.task.id).toBe(humanTask);
   });
 
-  it("does not offer a task the same agent created", async () => {
+  it("offers a task the same agent created, as task_start would let it review it", async () => {
     const project = await seedProject();
-    await seedTask(project, { status: "review", ...authoredBy(worker) });
-    expect(await (await pickup(worker)).json()).toEqual({ kind: "idle" });
+    const own = await seedTask(project, { status: "review", ...authoredBy(worker) });
+    const body = await (await pickup(worker)).json();
+    expect(body.kind).toBe("review");
+    expect(body.task.id).toBe(own);
   });
 
   it("offers a task another agent created", async () => {
@@ -238,20 +240,21 @@ describe("review pickup and the distinct-reviewer exclusion (real SQL: `<>` neve
     expect(body.task.id).toBe(task);
   });
 
-  it("with all three in one pool, skips only the caller's own task", async () => {
+  it("with all three in one pool, offers them oldest first whoever created them", async () => {
     const project = await seedProject();
-    // Oldest first within equal priority: the caller's own task would win if it were not excluded.
     const own = await seedTask(project, { status: "review", ...authoredBy(worker), createdAt: new Date("2026-01-01T00:00:00Z") });
     const human = await seedTask(project, { status: "review", createdByAgentId: null, createdAt: new Date("2026-01-02T00:00:00Z") });
     const other = await seedTask(project, { status: "review", ...authoredBy(author), createdAt: new Date("2026-01-03T00:00:00Z") });
-    const first = await (await pickup(worker)).json();
-    expect(first.kind).toBe("review");
-    expect(first.task.id).toBe(human);
-    await db.task.update({ where: { id: human }, data: { reviewClaimedByAgentId: author.type === "agent" ? author.tokenId : null, reviewClaimedAt: new Date() } });
-    const second = await (await pickup(worker)).json();
-    expect(second.kind).toBe("review");
-    expect(second.task.id).toBe(other);
-    expect(second.task.id).not.toBe(own);
+    const claimByAuthor = (id: string) =>
+      db.task.update({ where: { id }, data: { reviewClaimedByAgentId: author.type === "agent" ? author.tokenId : null, reviewClaimedAt: new Date() } });
+    const offered: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const body = await (await pickup(worker)).json();
+      expect(body.kind).toBe("review");
+      offered.push(body.task.id);
+      await claimByAuthor(body.task.id);
+    }
+    expect(offered).toEqual([own, human, other]);
   });
 
   it("a human-created task whose review is already claimed stays out of the pool", async () => {

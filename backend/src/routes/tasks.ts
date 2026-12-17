@@ -2081,7 +2081,7 @@ async function deriveDebugFlavor<T extends {
 //
 // Single "what should I do next?" endpoint for the v2 MCP surface. Resolution:
 //   1. Pending signals for this agent → return the oldest, ack it atomically
-//   2. Tasks in status `review` with a free review-claim, author != this agent
+//   2. Tasks in a review state with a free review-claim, whoever created them
 //   3. Claimable tasks in status `open`, not blocked, in authorized projects,
 //      skipping one whose review lock the caller holds when the project's
 //      distinct-reviewer rule bars the holder from the work claim
@@ -2186,12 +2186,14 @@ taskRouter.post("/tasks/pickup", async (c) => {
   }
 
   // ── 2. Review pickup ──────────────────────────────────────────────────────
-  // Distinct-reviewer: the agent must not be the author of the task. Null-safe (`IS NULL OR <>`):
-  // a human-created task has no createdByAgentId, and `{ not: id }` (`<> id`) never matches NULL.
+  // No exclusion of its own, and none on who created the task: the distinct-
+  // reviewer rule bars the work claimant, and a caller that holds a work claim
+  // never gets here, the active-claim wall above answers 409 first. task_start
+  // applies `checkDistinctReviewerGate` again when the offered task is claimed.
   const reviewStatusFilter = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
   const reviewTask = await prisma.task.findFirst({
     where: {
-      AND: [reviewStatusFilter, { OR: [{ createdByAgentId: null }, { createdByAgentId: { not: actor.tokenId } }] }],
+      AND: [reviewStatusFilter],
       reviewClaimedByAgentId: null,
       reviewClaimedByUserId: null,
       ...teamFilter,
@@ -2328,8 +2330,8 @@ taskRouter.post("/tasks/pickup", async (c) => {
 //                     same context plus review-specific hints.
 //
 // Hard-limit enforced: agents with an existing active claim are rejected.
-// Distinct-reviewer rule applies to the review case: an agent cannot review
-// a task it authored.
+// Distinct-reviewer rule applies to the review case: when the project requires
+// a distinct reviewer, the work claimant cannot review the task it worked.
 //
 // See ADR 0008.
 
