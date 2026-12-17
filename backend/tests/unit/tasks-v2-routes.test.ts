@@ -406,7 +406,7 @@ describe("POST /tasks/pickup", () => {
     );
   });
 
-  it("review pickup filters out tasks authored by the same agent (distinct-reviewer)", async () => {
+  it("review pickup does not filter on who created the task", async () => {
     prismaMocks.taskFindFirst
       .mockResolvedValueOnce(null) // hard-limit
       .mockResolvedValueOnce({ ...baseTask, status: "review" }) // review pickup hit
@@ -418,15 +418,12 @@ describe("POST /tasks/pickup", () => {
     const body = (await res.json()) as { kind: string };
     expect(body.kind).toBe("review");
 
-    // The 2nd findFirst call (review pickup) must include distinct-reviewer filter
+    // The 2nd findFirst call is the review pickup. A task the caller created is offered
+    // like any other: no creator condition anywhere in the query.
     const reviewCall = prismaMocks.taskFindFirst.mock.calls[1]![0];
-    // Null-safe: a human-created task (createdByAgentId NULL) is not excluded.
     expect(reviewCall.where.createdByAgentId).toBeUndefined();
     // No workflow row: every task resolves to the built-in workflow, whose review-like state is `review`.
-    expect(reviewCall.where.AND).toEqual([
-      { OR: [{ workflowId: null, status: { in: ["review"] } }] },
-      { OR: [{ createdByAgentId: null }, { createdByAgentId: { not: "agent-1" } }] },
-    ]);
+    expect(reviewCall.where.AND).toEqual([{ OR: [{ workflowId: null, status: { in: ["review"] } }] }]);
     expect(reviewCall.where.reviewClaimedByAgentId).toBeNull();
     expect(reviewCall.where.reviewClaimedByUserId).toBeNull();
   });
