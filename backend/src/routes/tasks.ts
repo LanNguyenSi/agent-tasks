@@ -2081,9 +2081,7 @@ async function deriveDebugFlavor<T extends {
 //
 // Single "what should I do next?" endpoint for the v2 MCP surface. Resolution:
 //   1. Pending signals for this agent → return the oldest, ack it atomically
-//   2. Tasks in status `review` with a free review-claim, skipping one the
-//      caller holds the work claim on when the project's distinct-reviewer
-//      rule bars the claimant from reviewing it (task_start answers 403)
+//   2. Tasks in a review state with a free review-claim, whoever created them
 //   3. Claimable tasks in status `open`, not blocked, in authorized projects,
 //      skipping one whose review lock the caller holds when the project's
 //      distinct-reviewer rule bars the holder from the work claim
@@ -2188,41 +2186,18 @@ taskRouter.post("/tasks/pickup", async (c) => {
   }
 
   // ── 2. Review pickup ──────────────────────────────────────────────────────
-  // Offer exactly what task_start would let the caller review: the claim-time
-  // distinct-reviewer gate (`checkDistinctReviewerGate`) refuses the work
-  // claimant of a task in a project that requires a distinct reviewer, so such
-  // a task is skipped, and nothing else is: who created the task does not
-  // matter to the gate (a task the caller created and another agent worked is
-  // offered). Only a task the caller holds the work claim on can be refused, so
-  // the candidates are the few the caller holds; the shared gate decides per
-  // project, then the pool query below excludes the ids and a refused task can
-  // never hide a lower-ranked one the caller may review.
+  // No exclusion of its own, and none on who created the task: the distinct-
+  // reviewer rule bars the work claimant, and a caller that holds a work claim
+  // never gets here, the active-claim wall above answers 409 first. task_start
+  // applies `checkDistinctReviewerGate` again when the offered task is claimed.
   const reviewStatusFilter = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
-  const reviewPool: Prisma.TaskWhereInput = {
-    AND: [reviewStatusFilter],
-    reviewClaimedByAgentId: null,
-    reviewClaimedByUserId: null,
-    ...teamFilter,
-    ...noUnresolvedBlocker,
-  };
-  const ownWorkClaimedInReview = await prisma.task.findMany({
-    where: { ...reviewPool, claimedByAgentId: actor.tokenId },
-    select: {
-      id: true,
-      claimedByUserId: true,
-      claimedByAgentId: true,
-      reviewClaimedByUserId: true,
-      reviewClaimedByAgentId: true,
-      project: { select: { governanceMode: true, soloMode: true, requireDistinctReviewer: true } },
-    },
-  });
-  const reviewRefusedIds = ownWorkClaimedInReview
-    .filter((t) => !checkDistinctReviewerGate(t, actor, t.project).allowed)
-    .map((t) => t.id);
   const reviewTask = await prisma.task.findFirst({
     where: {
-      ...reviewPool,
-      ...(reviewRefusedIds.length > 0 ? { id: { notIn: reviewRefusedIds } } : {}),
+      AND: [reviewStatusFilter],
+      reviewClaimedByAgentId: null,
+      reviewClaimedByUserId: null,
+      ...teamFilter,
+      ...noUnresolvedBlocker,
     },
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
     include: {

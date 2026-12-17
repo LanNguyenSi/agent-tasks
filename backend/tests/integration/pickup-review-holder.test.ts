@@ -207,10 +207,13 @@ type ReviewRow = {
   start: number;
 };
 
-// The caller is `holder`, the other agent `other`. A caller that holds the
-// work claim of a task in review has an active claim, so task_pickup answers
-// 409 already_claimed before any pool is read, whatever the governance mode;
-// task_start excludes the task itself from that wall and decides by the gate.
+// The caller is `holder`, the other agent `other`. The review pool has no
+// exclusion of its own: a caller that holds the work claim of a task in review has
+// an active claim, so task_pickup answers 409 already_claimed before any pool is
+// read, in every governance mode. task_start excludes the task itself from that
+// wall and decides by the distinct-reviewer gate alone: 403 where the project
+// requires a distinct reviewer, 200 where it allows self-review. That is why the
+// last claimant row pairs a pickup 409 with a start 200.
 const REVIEW_ROWS: ReviewRow[] = [
   {
     name: "created by the caller, claimed by another agent",
@@ -227,7 +230,7 @@ const REVIEW_ROWS: ReviewRow[] = [
     start: 403,
   },
   {
-    name: "claimed by the caller, project allows self-review",
+    name: "claimed by the caller, project allows self-review (pickup is stopped by the claim wall, start allows it)",
     mode: "AUTONOMOUS",
     task: (caller) => ({ claimedByAgentId: agentId(caller) }),
     pickup: "already_claimed",

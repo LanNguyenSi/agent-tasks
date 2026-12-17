@@ -17,7 +17,7 @@ Two scenarios are still incomplete.
 
 A single agent cannot take a task from `open` to `done` alone when the workflow has a review state:
 
-- **Distinct-reviewer rule** (ADR-0008 §66–74): `task_pickup` prio 2 originally filtered out tasks authored by the calling agent; it now leaves out only what the claim-time gate would refuse the caller (its own work claim under `REQUIRES_DISTINCT_REVIEWER`), see `docs/okf/claim-model.md`. The solo agent holds the work claim of its own task, so its pickup answers `409 already_claimed` before the review pool is read.
+- **Distinct-reviewer rule** (ADR-0008 §66–74): `task_pickup` prio 2 originally filtered out tasks authored by the calling agent; it now offers a review task whoever created it, see `docs/okf/claim-model.md`. The solo agent holds the work claim of its own task, so its pickup answers `409 already_claimed` before the review pool is read.
 - **Hard 1-claim limit** (ADR-0008 §60): the work claim is kept on transitions to `review` so `request_changes` can auto-resume the author. The solo agent is stuck — can't take another task, can't pick up its own for review.
 
 The workaround today is to configure a review-less workflow (ADR-0008 §50–56 fallback `done`), which works end-to-end for solo agents once the gate fixes are in. But there's still no **atomic merge + finish** intent: after `task_finish {}` transitions the task to `done`, the agent must separately invoke the GitHub merge API. Two round trips for a conceptually single intent, and no shared audit record linking the merge to the task finish event.
