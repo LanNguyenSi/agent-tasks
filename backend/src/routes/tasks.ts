@@ -2081,7 +2081,9 @@ async function deriveDebugFlavor<T extends {
 //
 // Single "what should I do next?" endpoint for the v2 MCP surface. Resolution:
 //   1. Pending signals for this agent → return the oldest, ack it atomically
-//   2. Tasks in status `review` with a free review-claim, author != this agent
+//   2. Tasks in status `review` with a free review-claim, skipping one the
+//      caller holds the work claim on when the project's distinct-reviewer
+//      rule bars the claimant from reviewing it (task_start answers 403)
 //   3. Claimable tasks in status `open`, not blocked, in authorized projects,
 //      skipping one whose review lock the caller holds when the project's
 //      distinct-reviewer rule bars the holder from the work claim
@@ -2186,16 +2188,41 @@ taskRouter.post("/tasks/pickup", async (c) => {
   }
 
   // ── 2. Review pickup ──────────────────────────────────────────────────────
-  // Distinct-reviewer: the agent must not be the author of the task. Null-safe (`IS NULL OR <>`):
-  // a human-created task has no createdByAgentId, and `{ not: id }` (`<> id`) never matches NULL.
+  // Offer exactly what task_start would let the caller review: the claim-time
+  // distinct-reviewer gate (`checkDistinctReviewerGate`) refuses the work
+  // claimant of a task in a project that requires a distinct reviewer, so such
+  // a task is skipped, and nothing else is: who created the task does not
+  // matter to the gate (a task the caller created and another agent worked is
+  // offered). Only a task the caller holds the work claim on can be refused, so
+  // the candidates are the few the caller holds; the shared gate decides per
+  // project, then the pool query below excludes the ids and a refused task can
+  // never hide a lower-ranked one the caller may review.
   const reviewStatusFilter = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
+  const reviewPool: Prisma.TaskWhereInput = {
+    AND: [reviewStatusFilter],
+    reviewClaimedByAgentId: null,
+    reviewClaimedByUserId: null,
+    ...teamFilter,
+    ...noUnresolvedBlocker,
+  };
+  const ownWorkClaimedInReview = await prisma.task.findMany({
+    where: { ...reviewPool, claimedByAgentId: actor.tokenId },
+    select: {
+      id: true,
+      claimedByUserId: true,
+      claimedByAgentId: true,
+      reviewClaimedByUserId: true,
+      reviewClaimedByAgentId: true,
+      project: { select: { governanceMode: true, soloMode: true, requireDistinctReviewer: true } },
+    },
+  });
+  const reviewRefusedIds = ownWorkClaimedInReview
+    .filter((t) => !checkDistinctReviewerGate(t, actor, t.project).allowed)
+    .map((t) => t.id);
   const reviewTask = await prisma.task.findFirst({
     where: {
-      AND: [reviewStatusFilter, { OR: [{ createdByAgentId: null }, { createdByAgentId: { not: actor.tokenId } }] }],
-      reviewClaimedByAgentId: null,
-      reviewClaimedByUserId: null,
-      ...teamFilter,
-      ...noUnresolvedBlocker,
+      ...reviewPool,
+      ...(reviewRefusedIds.length > 0 ? { id: { notIn: reviewRefusedIds } } : {}),
     },
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
     include: {
@@ -2328,8 +2355,8 @@ taskRouter.post("/tasks/pickup", async (c) => {
 //                     same context plus review-specific hints.
 //
 // Hard-limit enforced: agents with an existing active claim are rejected.
-// Distinct-reviewer rule applies to the review case: an agent cannot review
-// a task it authored.
+// Distinct-reviewer rule applies to the review case: when the project requires
+// a distinct reviewer, the work claimant cannot review the task it worked.
 //
 // See ADR 0008.
 

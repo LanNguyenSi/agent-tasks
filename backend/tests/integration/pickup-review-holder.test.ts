@@ -1,12 +1,16 @@
 /**
- * DB-backed test for the work pool of POST /tasks/pickup (the MCP task_pickup
- * verb) when the caller holds the review lock of an open task.
+ * DB-backed tests for POST /tasks/pickup (the MCP task_pickup verb) against
+ * what POST /tasks/:id/start answers the same caller.
  *
- * A task can sit in the initial state with no work claim and a review lock
- * still set. Under a distinct-reviewer project task_start refuses the review
- * holder on it with a 409, so the pool must not offer it back to that holder;
- * otherwise the agent loops pickup -> start -> 409. Other callers, other
- * governance modes and the holder's other tasks are unaffected.
+ * Work pool: a task can sit in the initial state with no work claim and a
+ * review lock still set. Under a distinct-reviewer project task_start refuses
+ * the review holder on it with a 409, so the pool must not offer it back to
+ * that holder; otherwise the agent loops pickup -> start -> 409. Other
+ * callers, other governance modes and the holder's other tasks are unaffected.
+ *
+ * Review pool: the pool offers a task in review when task_start would let the
+ * caller claim the review. Who created the task is not part of that rule: the
+ * distinct-reviewer gate looks at the work claimant only.
  */
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
@@ -190,5 +194,91 @@ describe("POST /tasks/pickup work pool against Postgres", () => {
     const res = await pickup(holder);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ kind: "idle" });
+  });
+});
+
+const agentId = (actor: Actor) => (actor.type === "agent" ? actor.tokenId : null);
+
+type ReviewRow = {
+  name: string;
+  mode: "REQUIRES_DISTINCT_REVIEWER" | "AUTONOMOUS";
+  task: (caller: Actor, worker: Actor) => Record<string, unknown>;
+  pickup: "offered" | "already_claimed";
+  start: number;
+};
+
+// The caller is `holder`, the other agent `other`. A caller that holds the
+// work claim of a task in review has an active claim, so task_pickup answers
+// 409 already_claimed before any pool is read, whatever the governance mode;
+// task_start excludes the task itself from that wall and decides by the gate.
+const REVIEW_ROWS: ReviewRow[] = [
+  {
+    name: "created by the caller, claimed by another agent",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (caller, worker) => ({ createdByAgentId: agentId(caller), claimedByAgentId: agentId(worker) }),
+    pickup: "offered",
+    start: 200,
+  },
+  {
+    name: "claimed by the caller, distinct reviewer required",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (caller) => ({ claimedByAgentId: agentId(caller) }),
+    pickup: "already_claimed",
+    start: 403,
+  },
+  {
+    name: "claimed by the caller, project allows self-review",
+    mode: "AUTONOMOUS",
+    task: (caller) => ({ claimedByAgentId: agentId(caller) }),
+    pickup: "already_claimed",
+    start: 200,
+  },
+  {
+    name: "created by a human, claimed by another agent",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (_caller, worker) => ({ claimedByAgentId: agentId(worker) }),
+    pickup: "offered",
+    start: 200,
+  },
+  {
+    name: "claimed by a human",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: () => ({ claimedByUserId: adminId }),
+    pickup: "offered",
+    start: 200,
+  },
+  {
+    name: "nobody holds the claim",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: () => ({}),
+    pickup: "offered",
+    start: 200,
+  },
+];
+
+describe("POST /tasks/pickup review pool against Postgres", () => {
+  it.each(REVIEW_ROWS)("$name: pickup $pickup, task_start answers $start", async (row) => {
+    const project = await seedProject(row.mode, row.mode === "REQUIRES_DISTINCT_REVIEWER", row.mode === "AUTONOMOUS");
+    const taskId = await seedTask({ status: "review", ...row.task(holder, other) }, project);
+
+    const res = await pickup(holder);
+    if (row.pickup === "offered") {
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.kind).toBe("review");
+      expect(body.task.id).toBe(taskId);
+    } else {
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("already_claimed");
+    }
+    expect((await start(holder, taskId)).status).toBe(row.start);
+  });
+
+  it("offers the task the caller created ahead of an older, lower-ranked one (priority, then age)", async () => {
+    await seedTask({ status: "review", priority: "LOW", createdAt: new Date("2026-01-01T00:00:00Z") });
+    const ownHigh = await seedTask({ status: "review", priority: "HIGH", createdAt: new Date("2026-01-02T00:00:00Z"), createdByAgentId: agentId(holder) });
+    const body = await (await pickup(holder)).json();
+    expect(body.kind).toBe("review");
+    expect(body.task.id).toBe(ownHigh);
   });
 });

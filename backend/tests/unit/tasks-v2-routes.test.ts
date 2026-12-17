@@ -406,7 +406,7 @@ describe("POST /tasks/pickup", () => {
     );
   });
 
-  it("review pickup filters out tasks authored by the same agent (distinct-reviewer)", async () => {
+  it("review pickup does not filter on who created the task (the distinct-reviewer gate looks at the claimant, see pickup-review-holder.test.ts)", async () => {
     prismaMocks.taskFindFirst
       .mockResolvedValueOnce(null) // hard-limit
       .mockResolvedValueOnce({ ...baseTask, status: "review" }) // review pickup hit
@@ -418,17 +418,36 @@ describe("POST /tasks/pickup", () => {
     const body = (await res.json()) as { kind: string };
     expect(body.kind).toBe("review");
 
-    // The 2nd findFirst call (review pickup) must include distinct-reviewer filter
+    // The 2nd findFirst call is the review pickup. A task the caller created is offered
+    // like any other: no creator condition anywhere in the query.
     const reviewCall = prismaMocks.taskFindFirst.mock.calls[1]![0];
-    // Null-safe: a human-created task (createdByAgentId NULL) is not excluded.
     expect(reviewCall.where.createdByAgentId).toBeUndefined();
     // No workflow row: every task resolves to the built-in workflow, whose review-like state is `review`.
-    expect(reviewCall.where.AND).toEqual([
-      { OR: [{ workflowId: null, status: { in: ["review"] } }] },
-      { OR: [{ createdByAgentId: null }, { createdByAgentId: { not: "agent-1" } }] },
-    ]);
+    expect(reviewCall.where.AND).toEqual([{ OR: [{ workflowId: null, status: { in: ["review"] } }] }]);
     expect(reviewCall.where.reviewClaimedByAgentId).toBeNull();
     expect(reviewCall.where.reviewClaimedByUserId).toBeNull();
+  });
+
+  // The review pool asks the claim-time distinct-reviewer gate about the tasks the
+  // caller holds the work claim on, and leaves a refused one out of the pool query by
+  // id so it cannot hide a lower-ranked task. A real caller that holds a work claim
+  // never gets this far (the hard limit answers 409 first), so the branch is driven
+  // here at the database boundary; pickup-review-holder.test.ts has the DB rows.
+  it.each([
+    { project: { governanceMode: "REQUIRES_DISTINCT_REVIEWER", soloMode: false, requireDistinctReviewer: true }, excluded: true },
+    { project: { governanceMode: "AUTONOMOUS", soloMode: true, requireDistinctReviewer: false }, excluded: false },
+  ])("review pool leaves out a task the caller holds the work claim on only when the gate refuses it ($project.governanceMode)", async ({ project, excluded }) => {
+    prismaMocks.taskFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    prismaMocks.signalFindFirst.mockResolvedValueOnce(null);
+    prismaMocks.taskFindMany.mockResolvedValueOnce([
+      { id: "own-claimed", claimedByUserId: null, claimedByAgentId: "agent-1", reviewClaimedByUserId: null, reviewClaimedByAgentId: null, project },
+    ]);
+
+    const res = await makeApp().request("/tasks/pickup", { method: "POST" });
+    expect(res.status).toBe(200);
+
+    const reviewCall = prismaMocks.taskFindFirst.mock.calls[1]![0];
+    expect(reviewCall.where.id).toEqual(excluded ? { notIn: ["own-claimed"] } : undefined);
   });
 
   // Task 5200f326: a dependent whose SOLE blocker is creator-abandoned
