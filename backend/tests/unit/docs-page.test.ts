@@ -19,7 +19,9 @@ describe("GET /docs", () => {
   it("does not enable persistAuthorization and clears a token an earlier version stored", async () => {
     const html = await docsHtml();
 
-    expect(html).not.toMatch(/persistAuthorization\s*:\s*true/);
+    // Absent, not merely "not the literal true": `!0`, "true" or 1 would all
+    // persist the token too.
+    expect(html).not.toContain("persistAuthorization");
     expect(html).toContain('localStorage.removeItem("authorized")');
   });
 

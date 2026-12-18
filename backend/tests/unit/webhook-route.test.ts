@@ -16,6 +16,7 @@
  * branches by webhook-idempotency.test.ts. This file asserts the route maps
  * the claim result to dispatch/skip correctly.
  */
+import { createHmac } from "node:crypto";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const webhookMocks = vi.hoisted(() => ({
@@ -34,6 +35,10 @@ vi.mock("../../src/lib/logger.js", () => ({
 }));
 
 import { webhookRouter } from "../../src/routes/webhooks.js";
+const { verifyWebhookSignature: realVerifyWebhookSignature } =
+  await vi.importActual<typeof import("../../src/services/github-webhook.js")>(
+    "../../src/services/github-webhook.js",
+  );
 import { logger } from "../../src/lib/logger.js";
 
 // Flush the fire-and-forget dispatch IIFE (it awaits a mocked handler that
@@ -186,6 +191,28 @@ describe("POST /github signature gate (secret x opt-in x NODE_ENV)", () => {
     { name: "secret, invalid signature, opt-in true, production", secret: "s", optIn: "true", nodeEnv: "production", signatureValid: false, status: 401, log: "none" },
     { name: "secret, valid signature, opt-in true, production", secret: "s", optIn: "true", nodeEnv: "production", signatureValid: true, status: 200, log: "none" },
   ];
+
+  // Rows that run the real signature verifier: the route must pass the
+  // configured secret to it, so a delivery signed with that secret is
+  // accepted and one signed with an empty or different key is refused.
+  const SECRET = "configured-secret";
+  const sign = (key: string) => `sha256=${createHmac("sha256", key).update(PR_BODY).digest("hex")}`;
+  const realRows = [
+    { name: "real verifier, signed with the configured secret", signKey: SECRET, status: 200 },
+    { name: "real verifier, signed with an empty key", signKey: "", status: 401 },
+    { name: "real verifier, signed with another key", signKey: "other-secret", status: 401 },
+  ] as const;
+
+  it.each(realRows)("$name -> $status", async ({ signKey, status }) => {
+    vi.stubEnv("GITHUB_WEBHOOK_SECRET", SECRET);
+    webhookMocks.verifyWebhookSignature.mockImplementation(realVerifyWebhookSignature);
+
+    const res = await post({ ...headers, "X-Hub-Signature-256": sign(signKey) });
+
+    expect(res.status).toBe(status);
+    await flushDispatch();
+    expect(webhookMocks.handlePullRequestEvent).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
 
   it.each(rows)("$name -> $status", async ({ secret, optIn, nodeEnv, signatureValid, status, log, logReason }) => {
     vi.stubEnv("GITHUB_WEBHOOK_SECRET", secret);
