@@ -25,7 +25,7 @@
  * principle — this suite proves it's actually wired that way on the real
  * app and real route paths, not just possible in theory.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import type { Hono } from "hono";
 import type { AppVariables } from "../../src/types/hono.js";
 
@@ -55,6 +55,10 @@ afterAll(() => {
   else process.env.DATABASE_URL = PREVIOUS_DATABASE_URL;
   if (PREVIOUS_SESSION_SECRET === undefined) delete process.env.SESSION_SECRET;
   else process.env.SESSION_SECRET = PREVIOUS_SESSION_SECRET;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 function app() {
@@ -143,10 +147,14 @@ describe("jsonBodyLimit wired into the real createApp()", () => {
     expect(size).toBeGreaterThan(JSON_BODY_LIMIT_BYTES); // over the default ceiling
     expect(size).toBeLessThan(WEBHOOK_BODY_LIMIT_BYTES); // under the webhook ceiling
 
-    // No X-Hub-Signature-256 (GITHUB_WEBHOOK_SECRET is unset here, so the
-    // route's own dev-mode passthrough applies — see routes/webhooks.ts) and
-    // no X-GitHub-Delivery (skips the DB-backed dedup claim entirely), so
-    // this reaches a real 200 without touching Prisma.
+    // No X-Hub-Signature-256: the route refuses unsigned deliveries when
+    // GITHUB_WEBHOOK_SECRET is empty unless ALLOW_UNSIGNED_WEBHOOKS=true
+    // outside production (see routes/webhooks.ts), so this test sets the
+    // opt-in explicitly. No X-GitHub-Delivery (skips the DB-backed dedup
+    // claim entirely), so this reaches a real 200 without touching Prisma.
+    vi.stubEnv("GITHUB_WEBHOOK_SECRET", "");
+    vi.stubEnv("ALLOW_UNSIGNED_WEBHOOKS", "true");
+    vi.stubEnv("NODE_ENV", "test");
     const res = await app().request("/api/webhooks/github", {
       method: "POST",
       headers: { "content-type": "application/json" },

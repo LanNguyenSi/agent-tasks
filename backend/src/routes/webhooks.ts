@@ -12,9 +12,6 @@ import {
 } from "../services/github-webhook.js";
 import { logger } from "../lib/logger.js";
 
-const WEBHOOK_SECRET = process.env.GITHUB_WEBHOOK_SECRET ?? "";
-const REQUIRE_WEBHOOK_SECRET = process.env.NODE_ENV === "production";
-
 export const webhookRouter = new Hono();
 
 webhookRouter.post("/github", async (c) => {
@@ -22,15 +19,33 @@ webhookRouter.post("/github", async (c) => {
   const event = c.req.header("X-GitHub-Event") ?? "";
   const rawBody = await c.req.text();
 
-  if (!WEBHOOK_SECRET) {
-    if (REQUIRE_WEBHOOK_SECRET) {
-      // In production: reject all unsigned payloads
-      logger.error({ component: "webhook" }, "GITHUB_WEBHOOK_SECRET is not configured — rejecting request");
+  // Environment is read per request, not at import: the fail-closed decision
+  // must follow the process environment without a test-only seam.
+  const secret = process.env.GITHUB_WEBHOOK_SECRET ?? "";
+
+  if (!secret) {
+    // Fail closed: without a secret a delivery cannot be authenticated, so it
+    // is refused in every NODE_ENV. The only way past is an explicit local
+    // development opt-in, and never in production.
+    if (process.env.ALLOW_UNSIGNED_WEBHOOKS !== "true") {
+      logger.error(
+        { component: "webhook" },
+        "GITHUB_WEBHOOK_SECRET is not configured, rejecting unsigned payload (set the secret, or ALLOW_UNSIGNED_WEBHOOKS=true for local development only)",
+      );
       return c.json({ error: "unauthorized", message: "Webhook secret not configured" }, 401);
     }
-    // In development: warn and proceed (allows testing without secret)
-    logger.warn({ component: "webhook" }, "GITHUB_WEBHOOK_SECRET not set — accepting unsigned payload (dev mode)");
-  } else if (!verifyWebhookSignature(rawBody, signature, WEBHOOK_SECRET)) {
+    if (process.env.NODE_ENV === "production") {
+      logger.error(
+        { component: "webhook" },
+        "ALLOW_UNSIGNED_WEBHOOKS=true is ignored in production, rejecting unsigned payload",
+      );
+      return c.json({ error: "unauthorized", message: "Webhook secret not configured" }, 401);
+    }
+    logger.warn(
+      { component: "webhook" },
+      "GITHUB_WEBHOOK_SECRET not set, accepting unsigned payload (ALLOW_UNSIGNED_WEBHOOKS=true, local development only)",
+    );
+  } else if (!verifyWebhookSignature(rawBody, signature, secret)) {
     return c.json({ error: "unauthorized", message: "Invalid webhook signature" }, 401);
   }
 
