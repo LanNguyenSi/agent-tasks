@@ -423,7 +423,11 @@ describe("POST /tasks/pickup", () => {
     const reviewCall = prismaMocks.taskFindFirst.mock.calls[1]![0];
     expect(reviewCall.where.createdByAgentId).toBeUndefined();
     // No workflow row: every task resolves to the built-in workflow, whose review-like state is `review`.
-    expect(reviewCall.where.AND).toEqual([{ OR: [{ workflowId: null, status: { in: ["review"] } }] }]);
+    // The second condition leaves out a task whose merge is running.
+    expect(reviewCall.where.AND).toEqual([
+      { OR: [{ workflowId: null, status: { in: ["review"] } }] },
+      { OR: [{ mergeReservedAt: null }, { mergeReservedAt: { lte: expect.any(Date) } }] },
+    ]);
     expect(reviewCall.where.reviewClaimedByAgentId).toBeNull();
     expect(reviewCall.where.reviewClaimedByUserId).toBeNull();
   });

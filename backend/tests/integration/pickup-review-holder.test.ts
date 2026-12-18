@@ -10,7 +10,8 @@
  *
  * Review pool: the pool offers a task in review when task_start would let the
  * caller claim the review. Who created the task is not part of that rule: the
- * distinct-reviewer gate looks at the work claimant only.
+ * distinct-reviewer gate looks at the work claimant only. A live merge
+ * reservation keeps the task out of the pool, as it blocks the review claim.
  */
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
@@ -18,6 +19,7 @@ import { beforeAll, afterAll, beforeEach, describe, it, expect, vi } from "vites
 import { Hono } from "hono";
 import type { AppVariables } from "../../src/types/hono.js";
 import type { Actor } from "../../src/types/auth.js";
+import { MERGE_RESERVATION_TTL_MS } from "../../src/services/task-merge-reservation.js";
 import { groundingPostgres } from "../helpers/grounding-postgres.js";
 
 const shared = vi.hoisted(() => ({ db: undefined as PrismaClient | undefined }));
@@ -203,14 +205,15 @@ type ReviewRow = {
   name: string;
   mode: "REQUIRES_DISTINCT_REVIEWER" | "AUTONOMOUS";
   task: (caller: Actor, worker: Actor) => Record<string, unknown>;
-  pickup: "offered" | "already_claimed";
+  pickup: "offered" | "already_claimed" | "idle";
   start: number;
 };
 
-// The caller is `holder`, the other agent `other`. The review pool has no
-// exclusion of its own: a caller that holds the work claim of a task in review has
-// an active claim, so task_pickup answers 409 already_claimed before any pool is
-// read, in every governance mode. task_start excludes the task itself from that
+// The caller is `holder`, the other agent `other`. The review pool excludes a
+// task with a live merge reservation and nothing else of its own. A caller that
+// holds the work claim of a task in review has an active claim, so task_pickup
+// answers 409 already_claimed before any pool is read, in every governance mode.
+// task_start excludes the task itself from that
 // wall and decides by the distinct-reviewer gate alone: 403 where the project
 // requires a distinct reviewer, 200 where it allows self-review. That is why the
 // last claimant row pairs a pickup 409 with a start 200.
@@ -257,6 +260,24 @@ const REVIEW_ROWS: ReviewRow[] = [
     pickup: "offered",
     start: 200,
   },
+  {
+    name: "live merge reservation: not offered, task_start answers merge_in_progress",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (_caller, worker) => ({ claimedByAgentId: agentId(worker), mergeReservedByAgentId: agentId(worker), mergeReservedAt: new Date() }),
+    pickup: "idle",
+    start: 409,
+  },
+  {
+    name: "lapsed merge reservation: offered, task_start accepts the review claim",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (_caller, worker) => ({
+      claimedByAgentId: agentId(worker),
+      mergeReservedByAgentId: agentId(worker),
+      mergeReservedAt: new Date(Date.now() - MERGE_RESERVATION_TTL_MS - 60_000),
+    }),
+    pickup: "offered",
+    start: 200,
+  },
 ];
 
 describe("POST /tasks/pickup review pool against Postgres", () => {
@@ -270,6 +291,9 @@ describe("POST /tasks/pickup review pool against Postgres", () => {
       const body = await res.json();
       expect(body.kind).toBe("review");
       expect(body.task.id).toBe(taskId);
+    } else if (row.pickup === "idle") {
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ kind: "idle" });
     } else {
       expect(res.status).toBe(409);
       expect((await res.json()).error).toBe("already_claimed");
