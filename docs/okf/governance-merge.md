@@ -241,8 +241,10 @@ legacy `webhookRouter` otherwise, in both cases without `authMiddleware`.
 `POST /api/webhooks/github` checks `X-Hub-Signature-256` against an
 HMAC-SHA256 of the raw body keyed with `GITHUB_WEBHOOK_SECRET` (constant-time
 compare) and answers `401` on a mismatch. With no secret set it answers `401`
-when `NODE_ENV` is `production` and otherwise accepts the unsigned payload
-with a logged warning; a body that is not JSON answers `400`. After the
+in every `NODE_ENV`, unless `ALLOW_UNSIGNED_WEBHOOKS` is exactly `true` and
+`NODE_ENV` is not `production`: then it accepts the unsigned payload with a
+logged warning (the opt-in is read per request and ignored in production, where
+a log line says so); a body that is not JSON answers `400`. After the
 signature check the route claims the `X-GitHub-Delivery` id as a
 `webhook_deliveries` row (`claimWebhookDelivery`): a known id answers `200`
 with `duplicate: true` and is not dispatched again, and a request without the

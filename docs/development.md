@@ -81,13 +81,14 @@ The backend validates its environment at startup (`backend/src/config/index.ts`)
 |----------|--------------------|---------|
 | `DATABASE_URL` | required | PostgreSQL connection URL |
 | `SESSION_SECRET` | required, at least 32 characters | Signs session tokens |
-| `NODE_ENV` | `development` | `development`, `test` or `production`; with `production`, a backend without `GITHUB_WEBHOOK_SECRET` rejects GitHub webhook deliveries with `401` (with the secret set, signatures are verified in every mode, see [architecture.md](architecture.md#security-model)) |
+| `NODE_ENV` | `development` | `development`, `test` or `production`; with `production`, the `ALLOW_UNSIGNED_WEBHOOKS` opt-in is ignored (see [architecture.md](architecture.md#security-model)) |
 | `PORT` | `3001` | Backend port |
 | `BACKEND_URL` | `http://localhost:3001` | Public backend origin, used for the OIDC callback URL |
 | `FRONTEND_URL` | `http://localhost:3000` | Redirect target after login |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins: the CORS allowlist, and the list a cookie request must match: a state-changing request with the session cookie, no Bearer credential and a non-listed `Origin` header (`null` and empty included) is 403 |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | empty | GitHub OAuth login, connect and repo sync |
-| `GITHUB_WEBHOOK_SECRET` | empty | Webhook signature secret, see [webhook-setup.md](webhook-setup.md) |
+| `GITHUB_WEBHOOK_SECRET` | empty | Webhook signature secret, see [webhook-setup.md](webhook-setup.md). Empty means the webhook route answers `401` to every delivery unless the opt-in below is set |
+| `ALLOW_UNSIGNED_WEBHOOKS` | unset | Local development only: the exact value `true` lets the webhook route accept unsigned deliveries while `GITHUB_WEBHOOK_SECRET` is empty and `NODE_ENV` is not `production`; ignored in production and when a secret is set |
 | `SSO_ENCRYPTION_KEY` | empty | Required before an SSO connection can be created, see [enterprise-sso.md](enterprise-sso.md) |
 | `GITHUB_TOKEN_ENCRYPTION_KEY` | empty (key derived from `SESSION_SECRET`) | Key material for the AES-256-GCM encryption of stored GitHub OAuth tokens. Whitespace-only counts as empty; a set value is trimmed and must be at least 32 characters or the backend refuses to start. Changing the value in effect makes stored tokens unreadable, see [self-hosting.md](self-hosting.md#github-token-encryption) |
 | `ALLOWED_GITHUB_LOGINS` | empty (any verified GitHub user) | Comma-separated logins the identity-broker endpoint `POST /api/auth/register-from-project-pilot` may provision |
