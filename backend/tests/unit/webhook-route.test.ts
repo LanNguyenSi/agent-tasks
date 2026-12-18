@@ -60,11 +60,13 @@ import { logger } from "../../src/lib/logger.js";
 // resolves immediately, so one macrotask turn is enough).
 const flushDispatch = () => new Promise((resolve) => setImmediate(resolve));
 
-const PR_BODY = JSON.stringify({
+// The surrounding whitespace is part of the signed bytes: a receiver that trims
+// or re-serialises the body before the check refuses a valid signature.
+const PR_BODY = ` ${JSON.stringify({
   action: "closed",
   pull_request: { number: 1, title: "x", html_url: "https://github.com/o/r/pull/1", merged: true },
   repository: { full_name: "o/r" },
-});
+})}\n`;
 
 function post(headers: Record<string, string>, body = PR_BODY) {
   return webhookRouter.request("/github", { method: "POST", headers, body });
@@ -266,7 +268,12 @@ describe.each(["legacy", "grounding"] as const)("POST /github signature gate, %s
     const res = await send();
 
     expect(res.status).toBe(status);
-    if (status === 401) expect(await res.json()).toMatchObject({ error: "unauthorized" });
+    if (status === 401) {
+      expect(await res.json()).toEqual({
+        error: "unauthorized",
+        message: secret ? "Invalid webhook signature" : "Webhook secret not configured",
+      });
+    }
     expect(await dispatched()).toBe(status === 200 ? 1 : 0);
     expect(vi.mocked(logger.error).mock.calls.length > 0).toBe(log === "error");
     expect(vi.mocked(logger.warn).mock.calls.length > 0).toBe(log === "warn");

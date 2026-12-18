@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { checkGithubWebhookAuth } from "../lib/webhook-signature-gate.js";
+import { checkGithubWebhookAuth } from "../services/webhook-signature-gate.js";
 import { GroundingGithubWebhookError, type GroundingGithubWebhookService } from "../services/grounding-github-webhook.js";
 import { GroundingAccessError } from "../services/grounding-context.js";
 

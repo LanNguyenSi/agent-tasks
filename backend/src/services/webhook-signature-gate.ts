@@ -1,5 +1,5 @@
-import { verifyWebhookSignature } from "../services/github-webhook.js";
-import { logger } from "./logger.js";
+import { verifyWebhookSignature } from "./github-webhook.js";
+import { logger } from "../lib/logger.js";
 
 export type WebhookGateResult = { accepted: true } | { accepted: false; message: string };
 

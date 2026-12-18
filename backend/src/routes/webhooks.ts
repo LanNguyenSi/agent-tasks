@@ -10,7 +10,7 @@ import {
   type GitHubPullRequestReviewPayload,
 } from "../services/github-webhook.js";
 import { logger } from "../lib/logger.js";
-import { checkGithubWebhookAuth } from "../lib/webhook-signature-gate.js";
+import { checkGithubWebhookAuth } from "../services/webhook-signature-gate.js";
 
 export const webhookRouter = new Hono();
 
@@ -20,7 +20,7 @@ webhookRouter.post("/github", async (c) => {
   const rawBody = await c.req.text();
 
   // One shared accept-or-refuse decision (secret, opt-in, NODE_ENV, signature);
-  // it reads the environment per request. See lib/webhook-signature-gate.ts.
+  // it reads the environment per request. See services/webhook-signature-gate.ts.
   const auth = checkGithubWebhookAuth(rawBody, signature);
   if (!auth.accepted) return c.json({ error: "unauthorized", message: auth.message }, 401);
 

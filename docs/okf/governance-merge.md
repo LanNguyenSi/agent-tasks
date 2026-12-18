@@ -29,7 +29,7 @@ sources:
   - backend/src/services/grounding-route-effects.ts
   - backend/prisma/grounding-github-fence.sql
   - backend/src/routes/webhooks.ts
-  - backend/src/lib/webhook-signature-gate.ts
+  - backend/src/services/webhook-signature-gate.ts
   - backend/src/services/idempotency-sweep.ts
   - backend/src/server.ts
   - backend/src/config/index.ts
@@ -240,7 +240,7 @@ that change.
 with the grounding webhook router when grounding is configured and with the
 legacy `webhookRouter` otherwise, in both cases without `authMiddleware`.
 Both routers take the accept-or-refuse decision of the signature check from one
-function (`backend/src/lib/webhook-signature-gate.ts`), so the signature rule in
+function (`backend/src/services/webhook-signature-gate.ts`), so the signature rule in
 the next sentences holds for either; the JSON check and the delivery claim after
 it are the legacy router's. `POST /api/webhooks/github` checks `X-Hub-Signature-256` against an
 HMAC-SHA256 of the raw body keyed with `GITHUB_WEBHOOK_SECRET` (constant-time

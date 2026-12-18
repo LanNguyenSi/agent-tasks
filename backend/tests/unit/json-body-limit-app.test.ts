@@ -149,7 +149,7 @@ describe("jsonBodyLimit wired into the real createApp()", () => {
 
     // No X-Hub-Signature-256: the route refuses unsigned deliveries when
     // GITHUB_WEBHOOK_SECRET is empty unless ALLOW_UNSIGNED_WEBHOOKS=true
-    // outside production (see routes/webhooks.ts), so this test sets the
+    // outside production (see services/webhook-signature-gate.ts), so this test sets the
     // opt-in explicitly. No X-GitHub-Delivery (skips the DB-backed dedup
     // claim entirely), so this reaches a real 200 without touching Prisma.
     vi.stubEnv("GITHUB_WEBHOOK_SECRET", "");
