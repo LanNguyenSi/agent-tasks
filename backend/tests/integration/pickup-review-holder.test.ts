@@ -210,9 +210,10 @@ type ReviewRow = {
 };
 
 // The caller is `holder`, the other agent `other`. The review pool excludes a
-// task with a live merge reservation and nothing else of its own: a caller that holds the work claim of a task in review has
-// an active claim, so task_pickup answers 409 already_claimed before any pool is
-// read, in every governance mode. task_start excludes the task itself from that
+// task with a live merge reservation and nothing else of its own. A caller that
+// holds the work claim of a task in review has an active claim, so task_pickup
+// answers 409 already_claimed before any pool is read, in every governance mode.
+// task_start excludes the task itself from that
 // wall and decides by the distinct-reviewer gate alone: 403 where the project
 // requires a distinct reviewer, 200 where it allows self-review. That is why the
 // last claimant row pairs a pickup 409 with a start 200.
