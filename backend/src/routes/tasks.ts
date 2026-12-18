@@ -2186,19 +2186,19 @@ taskRouter.post("/tasks/pickup", async (c) => {
   }
 
   // ── 2. Review pickup ──────────────────────────────────────────────────────
-  // No exclusion of its own, and none on who created the task: the distinct-
-  // reviewer rule bars the work claimant, and a caller that holds a work claim
-  // never gets here, the active-claim wall above answers 409 first. task_start
-  // applies `checkDistinctReviewerGate` again when the offered task is claimed.
+  // Excludes a task with a live merge reservation (the review claim of task_start
+  // answers 409 on it), none on who created the task: the distinct-reviewer rule
+  // bars the work claimant, and a caller holding a work claim never gets here.
+  // task_start applies `checkDistinctReviewerGate` when the offered task is claimed.
   const reviewStatusFilter = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
   const reviewTask = await prisma.task.findFirst({
-    where: {
+    where: withNoLiveMergeReservation({
       AND: [reviewStatusFilter],
       reviewClaimedByAgentId: null,
       reviewClaimedByUserId: null,
       ...teamFilter,
       ...noUnresolvedBlocker,
-    },
+    }),
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
     include: {
       ...taskInclude,
