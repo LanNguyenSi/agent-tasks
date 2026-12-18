@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import {
-  verifyWebhookSignature,
   handleIssuesEvent,
   handlePullRequestEvent,
   handlePullRequestReviewEvent,
@@ -11,6 +10,7 @@ import {
   type GitHubPullRequestReviewPayload,
 } from "../services/github-webhook.js";
 import { logger } from "../lib/logger.js";
+import { checkGithubWebhookAuth } from "../services/webhook-signature-gate.js";
 
 export const webhookRouter = new Hono();
 
@@ -19,35 +19,10 @@ webhookRouter.post("/github", async (c) => {
   const event = c.req.header("X-GitHub-Event") ?? "";
   const rawBody = await c.req.text();
 
-  // Environment is read per request, not at import: the fail-closed decision
-  // must follow the process environment without a test-only seam.
-  const secret = process.env.GITHUB_WEBHOOK_SECRET ?? "";
-
-  if (!secret) {
-    // Fail closed: without a secret a delivery cannot be authenticated, so it
-    // is refused in every NODE_ENV. The only way past is an explicit local
-    // development opt-in, and never in production.
-    if (process.env.ALLOW_UNSIGNED_WEBHOOKS !== "true") {
-      logger.error(
-        { component: "webhook" },
-        "GITHUB_WEBHOOK_SECRET is not configured, rejecting unsigned payload (set the secret, or ALLOW_UNSIGNED_WEBHOOKS=true for local development only)",
-      );
-      return c.json({ error: "unauthorized", message: "Webhook secret not configured" }, 401);
-    }
-    if (process.env.NODE_ENV === "production") {
-      logger.error(
-        { component: "webhook" },
-        "ALLOW_UNSIGNED_WEBHOOKS=true is ignored in production, rejecting unsigned payload",
-      );
-      return c.json({ error: "unauthorized", message: "Webhook secret not configured" }, 401);
-    }
-    logger.warn(
-      { component: "webhook" },
-      "GITHUB_WEBHOOK_SECRET not set, accepting unsigned payload (ALLOW_UNSIGNED_WEBHOOKS=true, local development only)",
-    );
-  } else if (!verifyWebhookSignature(rawBody, signature, secret)) {
-    return c.json({ error: "unauthorized", message: "Invalid webhook signature" }, 401);
-  }
+  // One shared accept-or-refuse decision (secret, opt-in, NODE_ENV, signature);
+  // it reads the environment per request. See services/webhook-signature-gate.ts.
+  const auth = checkGithubWebhookAuth(rawBody, signature);
+  if (!auth.accepted) return c.json({ error: "unauthorized", message: auth.message }, 401);
 
   let payload: unknown;
   try {
