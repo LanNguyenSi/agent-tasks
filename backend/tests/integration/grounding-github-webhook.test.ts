@@ -21,11 +21,11 @@ beforeEach(async () => {
   f = await completionFixture(store); repo = `acme/webhook_${randomUUID().replaceAll("-", "")}`; prefix = randomUUID();
   await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: repo } });
   await store.db.task.update({ where: { id: f.taskId }, data: { title: "[GH #17] [PR #42] Protected task", prUrl: `https://github.com/${repo}/pull/42` } });
-  vi.stubEnv("REDIS_URL", "");
+  vi.stubEnv("REDIS_URL", ""); vi.stubEnv("GITHUB_WEBHOOK_SECRET", secret); vi.stubEnv("ALLOW_UNSIGNED_WEBHOOKS", undefined);
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-function app(db: PrismaClient = store.db, settings: { secret?: string; requireSecret?: boolean } = {}) {
-  return new Hono().route("/webhooks", createGroundingGithubWebhookRouter({ service: new GroundingGithubWebhookService(db), secret, requireSecret: true, ...settings }));
+function app(db: PrismaClient = store.db) {
+  return new Hono().route("/webhooks", createGroundingGithubWebhookRouter({ service: new GroundingGithubWebhookService(db) }));
 }
 function payload(kind: "merged" | "opened" | "reopened" | "changes_requested" | "approved" | "issue_closed" | "issue_reopened" | "issue_opened" = "merged", head = f.head) {
   const repository = { full_name: repo };
@@ -50,8 +50,8 @@ async function unprovisioned(status = "in_progress") {
 
 it.each(["missing", "wrong", "no_secret"])("HOOK %s signature rejects before delivery insertion or task effects", async condition => {
   const before = await snapshot();
-  const target = condition === "no_secret" ? app(store.db, { secret: "", requireSecret: true }) : app();
-  const response = await request(payload(), "auth", target, condition === "missing" ? { "X-Hub-Signature-256": "" } : condition === "wrong" ? { "X-Hub-Signature-256": "sha256=wrong" } : {});
+  if (condition === "no_secret") vi.stubEnv("GITHUB_WEBHOOK_SECRET", "");
+  const response = await request(payload(), "auth", app(), condition === "missing" ? { "X-Hub-Signature-256": "" } : condition === "wrong" ? { "X-Hub-Signature-256": "sha256=wrong" } : {});
   expect(response.status).toBe(401); expect(await snapshot()).toEqual(before);
 });
 

@@ -29,6 +29,7 @@ sources:
   - backend/src/services/grounding-route-effects.ts
   - backend/prisma/grounding-github-fence.sql
   - backend/src/routes/webhooks.ts
+  - backend/src/lib/webhook-signature-gate.ts
   - backend/src/services/idempotency-sweep.ts
   - backend/src/server.ts
   - backend/src/config/index.ts
@@ -238,7 +239,10 @@ that change.
 `backend/src/services/github-webhook.ts`): `app.ts` mounts `/api/webhooks`
 with the grounding webhook router when grounding is configured and with the
 legacy `webhookRouter` otherwise, in both cases without `authMiddleware`.
-`POST /api/webhooks/github` checks `X-Hub-Signature-256` against an
+Both routers take the accept-or-refuse decision of the signature check from one
+function (`backend/src/lib/webhook-signature-gate.ts`), so the signature rule in
+the next sentences holds for either; the JSON check and the delivery claim after
+it are the legacy router's. `POST /api/webhooks/github` checks `X-Hub-Signature-256` against an
 HMAC-SHA256 of the raw body keyed with `GITHUB_WEBHOOK_SECRET` (constant-time
 compare) and answers `401` on a mismatch. With no secret set it answers `401`
 in every `NODE_ENV`, unless `ALLOW_UNSIGNED_WEBHOOKS` is exactly `true` and

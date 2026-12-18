@@ -579,8 +579,12 @@ inconsistent evidence, not authority to overwrite a task or cancel a dispatch.
 ## Configured GitHub webhook observations
 
 `GroundingGithubWebhookService` is mounted through the configured webhook
-router. A configured webhook secret is verified before event processing;
-production requires a secret. Delivery identity is mandatory.
+router. A configured webhook secret is verified before event processing.
+Without a secret the receiver answers `401` before the service is invoked in
+every `NODE_ENV`, exactly like the legacy receiver; only the opt-in
+`ALLOW_UNSIGNED_WEBHOOKS=true` accepts unsigned deliveries, and never in
+production. Both receivers take that decision from one shared function.
+Delivery identity is mandatory.
 The delivery ID is bound to the event and exact raw-payload fingerprint. An
 exact duplicate returns its committed result; reuse with changed bytes or event
 returns `409 grounding_operation_conflict`. The delivery claim, observations,

@@ -8,9 +8,10 @@
  * - a request with no X-GitHub-Delivery header skips the claim entirely and
  *   still dispatches (defensive fallthrough).
  *
- * - the signature gate: with no GITHUB_WEBHOOK_SECRET the route refuses
+ * - the signature gate, run against both receivers (the legacy webhookRouter
+ *   and the grounding router): with no GITHUB_WEBHOOK_SECRET the route refuses
  *   unsigned deliveries unless ALLOW_UNSIGNED_WEBHOOKS=true is set outside
- *   production (one table over secret x opt-in x NODE_ENV).
+ *   production (one table over receiver x secret x opt-in x NODE_ENV).
  *
  * The handler logic itself is covered by webhook-handlers.test.ts; the helper
  * branches by webhook-idempotency.test.ts. This file asserts the route maps
@@ -34,7 +35,21 @@ vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+// The grounding router imports services that load the runtime config, which
+// exits the process without SESSION_SECRET and DATABASE_URL.
+vi.mock("../../src/config/index.js", () => ({
+  config: {
+    NODE_ENV: "test",
+    SESSION_SECRET: "test-session-secret-must-be-32chars!!",
+    FRONTEND_URL: "http://localhost:3000",
+    CORS_ORIGINS: "http://localhost:3000",
+    PORT: 3001,
+    DATABASE_URL: "postgresql://test:test@localhost/test",
+  },
+}));
+
 import { webhookRouter } from "../../src/routes/webhooks.js";
+import { createGroundingGithubWebhookRouter } from "../../src/routes/grounding-github-webhooks.js";
 const { verifyWebhookSignature: realVerifyWebhookSignature } =
   await vi.importActual<typeof import("../../src/services/github-webhook.js")>(
     "../../src/services/github-webhook.js",
@@ -158,14 +173,35 @@ describe("POST /github dispatch errors", () => {
   });
 });
 
-describe("POST /github signature gate (secret x opt-in x NODE_ENV)", () => {
-  const headers = { "X-GitHub-Event": "pull_request", "Content-Type": "application/json" };
+describe.each(["legacy", "grounding"] as const)("POST /github signature gate, %s receiver (secret x opt-in x NODE_ENV)", receiver => {
+  const headers = { "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "gate-delivery", "Content-Type": "application/json" };
+
+  // The grounding receiver hands an accepted delivery to its service; a stub
+  // service stands in for the database-backed one and shows whether the
+  // delivery got past the gate.
+  const handle = vi.fn();
+  const grounding = createGroundingGithubWebhookRouter({ service: { handle } });
+
+  async function send(extra: Record<string, string> = {}) {
+    const init = { method: "POST", headers: { ...headers, ...extra }, body: PR_BODY };
+    return receiver === "legacy" ? webhookRouter.request("/github", init) : grounding.request("/github", init);
+  }
+  async function dispatched() {
+    await flushDispatch();
+    return receiver === "legacy" ? webhookMocks.handlePullRequestEvent.mock.calls.length : handle.mock.calls.length;
+  }
+
+  beforeEach(() => {
+    handle.mockReset();
+    handle.mockResolvedValue({ received: true });
+    webhookMocks.claimWebhookDelivery.mockResolvedValue(true);
+  });
 
   type Row = {
     name: string;
     secret: string;
     optIn: string | undefined;
-    nodeEnv: "development" | "production";
+    nodeEnv: "development" | "production" | "test" | undefined;
     signatureValid: boolean;
     status: 200 | 401;
     log: "none" | "warn" | "error";
@@ -174,25 +210,33 @@ describe("POST /github signature gate (secret x opt-in x NODE_ENV)", () => {
 
   const rows: Row[] = [
     // No secret, no valid opt-in: always refused, in every NODE_ENV.
+    { name: "no secret, opt-in unset, NODE_ENV unset", secret: "", optIn: undefined, nodeEnv: undefined, signatureValid: false, status: 401, log: "error" },
     { name: "no secret, opt-in unset, development", secret: "", optIn: undefined, nodeEnv: "development", signatureValid: false, status: 401, log: "error" },
+    { name: "no secret, opt-in unset, test", secret: "", optIn: undefined, nodeEnv: "test", signatureValid: false, status: 401, log: "error" },
     { name: "no secret, opt-in unset, production", secret: "", optIn: undefined, nodeEnv: "production", signatureValid: false, status: 401, log: "error" },
     { name: "no secret, opt-in '1' (not exactly true), development", secret: "", optIn: "1", nodeEnv: "development", signatureValid: false, status: 401, log: "error" },
     { name: "no secret, opt-in 'TRUE' (not exactly true), development", secret: "", optIn: "TRUE", nodeEnv: "development", signatureValid: false, status: 401, log: "error" },
+    { name: "no secret, opt-in empty, development", secret: "", optIn: "", nodeEnv: "development", signatureValid: false, status: 401, log: "error" },
     { name: "no secret, opt-in 'false', production", secret: "", optIn: "false", nodeEnv: "production", signatureValid: false, status: 401, log: "error" },
     // No secret, opt-in true: accepted only outside production.
+    { name: "no secret, opt-in true, NODE_ENV unset", secret: "", optIn: "true", nodeEnv: undefined, signatureValid: false, status: 200, log: "warn" },
     { name: "no secret, opt-in true, development", secret: "", optIn: "true", nodeEnv: "development", signatureValid: false, status: 200, log: "warn" },
+    { name: "no secret, opt-in true, test", secret: "", optIn: "true", nodeEnv: "test", signatureValid: false, status: 200, log: "warn" },
     { name: "no secret, opt-in true, production", secret: "", optIn: "true", nodeEnv: "production", signatureValid: false, status: 401, log: "error", logReason: /ignored in production/ },
     // Secret set: the signature decides, the opt-in has no effect.
+    { name: "secret, valid signature, opt-in unset, NODE_ENV unset", secret: "s", optIn: undefined, nodeEnv: undefined, signatureValid: true, status: 200, log: "none" },
     { name: "secret, valid signature, opt-in unset, development", secret: "s", optIn: undefined, nodeEnv: "development", signatureValid: true, status: 200, log: "none" },
     { name: "secret, valid signature, opt-in unset, production", secret: "s", optIn: undefined, nodeEnv: "production", signatureValid: true, status: 200, log: "none" },
+    { name: "secret, invalid signature, opt-in unset, NODE_ENV unset", secret: "s", optIn: undefined, nodeEnv: undefined, signatureValid: false, status: 401, log: "none" },
     { name: "secret, invalid signature, opt-in unset, development", secret: "s", optIn: undefined, nodeEnv: "development", signatureValid: false, status: 401, log: "none" },
+    { name: "secret, invalid signature, opt-in unset, test", secret: "s", optIn: undefined, nodeEnv: "test", signatureValid: false, status: 401, log: "none" },
     { name: "secret, invalid signature, opt-in unset, production", secret: "s", optIn: undefined, nodeEnv: "production", signatureValid: false, status: 401, log: "none" },
     { name: "secret, invalid signature, opt-in true, development", secret: "s", optIn: "true", nodeEnv: "development", signatureValid: false, status: 401, log: "none" },
     { name: "secret, invalid signature, opt-in true, production", secret: "s", optIn: "true", nodeEnv: "production", signatureValid: false, status: 401, log: "none" },
     { name: "secret, valid signature, opt-in true, production", secret: "s", optIn: "true", nodeEnv: "production", signatureValid: true, status: 200, log: "none" },
   ];
 
-  // Rows that run the real signature verifier: the route must pass the
+  // Rows that run the real signature verifier: the receiver must pass the
   // configured secret to it, so a delivery signed with that secret is
   // accepted and one signed with an empty or different key is refused.
   const SECRET = "configured-secret";
@@ -207,11 +251,10 @@ describe("POST /github signature gate (secret x opt-in x NODE_ENV)", () => {
     vi.stubEnv("GITHUB_WEBHOOK_SECRET", SECRET);
     webhookMocks.verifyWebhookSignature.mockImplementation(realVerifyWebhookSignature);
 
-    const res = await post({ ...headers, "X-Hub-Signature-256": sign(signKey) });
+    const res = await send({ "X-Hub-Signature-256": sign(signKey) });
 
     expect(res.status).toBe(status);
-    await flushDispatch();
-    expect(webhookMocks.handlePullRequestEvent).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    expect(await dispatched()).toBe(status === 200 ? 1 : 0);
   });
 
   it.each(rows)("$name -> $status", async ({ secret, optIn, nodeEnv, signatureValid, status, log, logReason }) => {
@@ -220,11 +263,11 @@ describe("POST /github signature gate (secret x opt-in x NODE_ENV)", () => {
     vi.stubEnv("NODE_ENV", nodeEnv);
     webhookMocks.verifyWebhookSignature.mockReturnValue(signatureValid);
 
-    const res = await post(headers);
+    const res = await send();
 
     expect(res.status).toBe(status);
-    await flushDispatch();
-    expect(webhookMocks.handlePullRequestEvent).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    if (status === 401) expect(await res.json()).toMatchObject({ error: "unauthorized" });
+    expect(await dispatched()).toBe(status === 200 ? 1 : 0);
     expect(vi.mocked(logger.error).mock.calls.length > 0).toBe(log === "error");
     expect(vi.mocked(logger.warn).mock.calls.length > 0).toBe(log === "warn");
     if (logReason) expect(vi.mocked(logger.error).mock.calls[0]![1]).toMatch(logReason);
