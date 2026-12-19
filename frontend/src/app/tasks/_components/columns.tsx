@@ -138,9 +138,9 @@ export interface BacklogRowActionHandlers {
 // TASK_PAGE_COLUMNS), so no percentage-width scaling can clip the trigger.
 // Whether a rendered row gets a row-actions trigger: backlog or open. The
 // one definition of "actionable", shared by the column below and by the
-// page's row-action focus recovery (page.tsx), which locates the trigger
-// the removed row's slot now holds among `document`'s `.tasks-row-actions-btn`
-// (same row order as the actionable rows here).
+// page's row focus ownership (page.tsx), which finds the owner's trigger and
+// the rows above it among `document`'s `.tasks-row-actions-btn` through their
+// `data-task-id` (same row order as the actionable rows here).
 export function isActionableRow(t: EnrichedTask): boolean {
   const status = normalizeStatus(t.status);
   return status === "backlog" || status === "open";
@@ -193,8 +193,8 @@ function TaskRowActionsMenu({
   // keeps it in the current filter, and the Discard confirm dialog returns
   // focus to the trigger when it closes. When the action instead drops the
   // row from the refreshed list (e.g. Promote under the Backlog chip), the
-  // trigger unmounts and the page's row-action focus recovery moves focus to
-  // the next row's trigger, the previous one, or the table region (page.tsx).
+  // trigger unmounts and the page's row focus ownership moves focus to the
+  // trigger now holding its place, or the table region (page.tsx).
   const run = (fn: (task: EnrichedTask) => void) => () => {
     setMenuOpen(false);
     menuBtnRef.current?.focus();
@@ -209,6 +209,7 @@ function TaskRowActionsMenu({
         ref={menuBtnRef}
         type="button"
         className="tasks-row-actions-btn"
+        data-task-id={task.id}
         disabled={triggerDisabled}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
