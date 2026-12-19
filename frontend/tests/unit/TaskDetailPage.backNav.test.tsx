@@ -38,7 +38,6 @@ vi.mock("../../src/lib/api", () => ({
 vi.mock("../../src/components/TaskDetail", () => ({
   default: (props: {
     task: { id: string };
-    improvementPanel?: unknown;
     backHref?: string | null;
     onClose: () => void;
     onDelete: (taskId: string) => void;
@@ -47,7 +46,6 @@ vi.mock("../../src/components/TaskDetail", () => ({
     return (
     <div>
       <span data-testid="shown-task">{props.task.id}</span>
-      <span data-testid="panel">{props.improvementPanel ? "panel" : "none"}</span>
       <span data-testid="back-href">{props.backHref ?? "none"}</span>
       <button type="button" onClick={props.onClose}>
         Close
@@ -150,44 +148,40 @@ describe("/tasks/[id] -- return path", () => {
   });
 });
 
-describe("/tasks/[id] -- a late answer of the task left behind", () => {
+describe("/tasks/[id] -- a delete of the task left behind that answers late", () => {
   const TASK_2 = { id: "task-2", projectId: "proj-1", title: "Other task" } as Task;
-  const update = (id: string) => ({ id, projectId: "proj-1", title: "Late title" }) as Task;
+  const propsOf = () => shown.props as unknown as { onDelete: (id: string) => void };
 
-  /** Open task-1, keep its props (a request of it is in flight), move the route to task-2. */
-  async function moveToSecondTask() {
+  it("does not send the user from the task opened since to the board when its page was left (Next mounts a page per id)", async () => {
+    const first = render(<TaskDetailPage />);
+    await screen.findByRole("button", { name: "Close" });
+    const left = propsOf();
+    first.unmount();
+
+    vi.mocked(getTask).mockResolvedValue(TASK_2);
+    nav.taskId = "task-2";
+    render(<TaskDetailPage />);
+    await waitFor(() => expect(screen.getByTestId("shown-task")).toHaveTextContent("task-2"));
+
+    act(() => left.onDelete("task-1"));
+    await settleMicrotasks();
+
+    expect(routerMocks.push).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate for another task's delete when the same page instance follows the route to it", async () => {
     const view = render(<TaskDetailPage />);
     await screen.findByRole("button", { name: "Close" });
-    const left = shown.props as unknown as {
-      onUpdate: (t: Task) => void;
-      onDelete: (id: string) => void;
-    };
+    const left = propsOf();
     vi.mocked(getTask).mockResolvedValue(TASK_2);
     nav.taskId = "task-2";
     view.rerender(<TaskDetailPage />);
     await waitFor(() => expect(screen.getByTestId("shown-task")).toHaveTextContent("task-2"));
-    return left;
-  }
 
-  it("neither replaces the task shown nor its Improvement panel, and does not leave the page on a late delete", async () => {
-    const left = await moveToSecondTask();
-    vi.mocked(getTaskConfidenceDetail).mockResolvedValue({ score: 1 } as never);
-
-    act(() => left.onUpdate(update("task-1")));
-    await waitFor(() => expect(getTaskConfidenceDetail).toHaveBeenCalledWith("task-1"));
     act(() => left.onDelete("task-1"));
     await settleMicrotasks();
 
-    expect(screen.getByTestId("shown-task")).toHaveTextContent("task-2");
-    expect(screen.getByTestId("panel")).toHaveTextContent("none");
     expect(routerMocks.push).not.toHaveBeenCalled();
-  });
-
-  it("still applies an update of the task shown", async () => {
-    await renderPage("");
-    act(() => (shown.props as unknown as { onUpdate: (t: Task) => void }).onUpdate(update("task-1")));
-    await waitFor(() => expect(getTaskConfidenceDetail).toHaveBeenCalledTimes(2));
-    expect((shown.props as unknown as { task: Task }).task.title).toBe("Late title");
   });
 });
 

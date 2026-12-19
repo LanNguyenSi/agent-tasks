@@ -114,15 +114,20 @@ export default function TaskDetailPage() {
 
   useDocumentTitle(task?.title ?? "Task");
 
-  // The route can change to another task while a request of the previous one
-  // is in flight; its late result is placed by id, never over the task shown.
-  const shownTaskIdRef = useRef(taskId);
+  // The task this page instance is showing; null once the instance is gone.
+  // Next mounts a new page instance per task id, so a delete that answers late
+  // reaches the instance of the task the user left. It must not send the user
+  // from the task opened since to the board.
+  const shownTaskIdRef = useRef<string | null>(taskId);
   useEffect(() => {
     shownTaskIdRef.current = taskId;
+    return () => {
+      shownTaskIdRef.current = null;
+    };
   }, [taskId]);
 
   function handleUpdate(updated: Task) {
-    setTask((shown) => (shown && shown.id === updated.id ? updated : shown));
+    setTask(updated);
     setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     // Re-fetch the Improvement panel's confidence
     // detail after every task edit, same tolerant-failure posture as the
@@ -132,9 +137,7 @@ export default function TaskDetailPage() {
     // ever updates `improvementPanel`.
     void getTaskConfidenceDetail(updated.id)
       .catch(() => null)
-      .then((detail) => {
-        if (shownTaskIdRef.current === updated.id) setImprovementPanel(detail);
-      });
+      .then((detail) => setImprovementPanel(detail));
   }
 
   function handleDelete(deletedId: string) {
