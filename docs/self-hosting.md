@@ -7,6 +7,8 @@ file assumes, rotating the database passwords once the stack is live, and
 what to watch after a deploy. The deploy runbook and the prod runtime
 reference: [docs/okf/deploy.md](okf/deploy.md). Backups, restore and
 the destructive-schema procedure: [docs/ops-backups.md](ops-backups.md).
+Restoring onto a newly provisioned host after the old one is lost:
+[Restoring on a new host](ops-backups.md#restoring-on-a-new-host).
 
 All commands run from the deployment directory on the server, where
 `docker-compose.prod.yml` and its `.env` live. Always pass

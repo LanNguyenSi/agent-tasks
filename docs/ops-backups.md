@@ -38,22 +38,46 @@ No backup script ships in this repo, so the example below calls a wrapper
 the operator writes themselves (explicitly an example, not a repo file):
 its body is just the commands of the three steps under
 [Backing up](#backing-up), run from the deployment directory, with the
-artifacts named `db-$(date +%F).sql` and `uploads-$(date +%F).tgz`. Host
-crontab of root on the deploy host, daily at 03:15:
+artifacts named `db-$(date +%F).sql` and `uploads-$(date +%F).tgz`. The
+wrapper must stop on the first failing command (`set -e` at the top, or
+the three steps chained with `&&`), so a failed dump is neither archived
+as a pair with an uploads archive nor copied off the host as if it were
+good. The dump block of step 1 exits non-zero when the dump failed, with a
+message on stderr; the cron line below appends stderr to the backup log, so
+the failure shows up there on the day it happens. Host crontab of root on
+the deploy host, daily at 03:15:
 
 ```cron
 15 3 * * * /usr/local/bin/agent-tasks-backup >> /var/log/agent-tasks-backup.log 2>&1
 ```
 
+A failed dump leaves `db-<date>.sql.partial` behind in `$BACKUP_DIR`. It is
+never a backup: it is not named `db-*.sql`, so the freshness check below,
+the restore commands and the copy in step 3 do not pick it up. After
+reading the log message, delete it by its literal path and rerun the
+backup; a rerun on the same day overwrites it anyway. Do not rename it to
+make a check pass.
+
 Retention: keep a rolling window of daily pairs on the host (delete the
 `db-*.sql` and `uploads-*.tgz` files older than that window, for example
-14 days), and keep the off-host copies of step 3 at least as long; the
-off-host copy is the one that survives the loss of the host.
+14 days, plus any `db-*.sql.partial` left over), and keep the off-host
+copies of step 3 at least as long; the off-host copy is the one that
+survives the loss of the host.
 
-One-line check of the newest dump's age, from a shell where `BACKUP_DIR`
-is set; empty output means there is no non-empty dump from the last day,
-and an error from `find` (for example an unset or wrong `BACKUP_DIR`) means
-the check itself did not run:
+Two checks cover two different questions:
+
+- **Freshness** (the `find` below): a verified dump exists from the last
+  day. A dump only gets its `db-<date>.sql` name after `pg_dump` exited 0
+  and the completion marker was found (step 1), so a failed or killed run
+  leaves nothing this `find` matches.
+- **Completeness** (the marker check of step 1, repeated before every
+  restore and in the [restore probe](#periodic-restore-probe)): the dump
+  reached its end. It says nothing about age.
+
+One-line freshness check, from a shell where `BACKUP_DIR` is set; empty
+output means there is no non-empty verified dump from the last day, and an
+error from `find` (for example an unset or wrong `BACKUP_DIR`) means the
+check itself did not run:
 
 ```bash
 find "$BACKUP_DIR" -name 'db-*.sql' -size +0 -mtime -1 -print
@@ -79,14 +103,34 @@ install -d -m 700 "$BACKUP_DIR"
 
 `pg_dump` runs inside the `db` container and connects over the local
 socket, so it needs no password. The role and database names are fixed in
-the compose file (`agent_tasks` for both):
+the compose file (`agent_tasks` for both).
+
+The shell redirect creates the output file before `pg_dump` has written
+anything, so a failed or killed dump leaves a non-empty, truncated file
+that looks like a backup. Therefore the dump is written under a name that
+`db-*.sql` does not match and gets its final name only after two checks
+passed: `pg_dump` exited 0, and the file ends with its completion marker
+`-- PostgreSQL database dump complete`. The marker is not the very last
+line (`pg_dump` 16 writes a `\unrestrict` line and blank lines after it),
+so the check reads the last 10 lines. The block is a subshell: pasted into
+an interactive shell, a failure ends the block with a non-zero status and
+does not close your shell; inside a wrapper with `set -e` that status
+stops the wrapper:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec -T db \
-  pg_dump -U agent_tasks -d agent_tasks > "$BACKUP_DIR"/db-YYYY-MM-DD.sql
+(
+  DUMP="$BACKUP_DIR/db-$(date +%F).sql"
+  docker compose -f docker-compose.prod.yml exec -T db \
+    pg_dump -U agent_tasks -d agent_tasks > "$DUMP.partial" \
+    || { echo "$(date '+%F %T') backup FAILED: pg_dump exited non-zero, partial dump at $DUMP.partial" >&2; exit 1; }
+  tail -n 10 "$DUMP.partial" | grep -qx -- '-- PostgreSQL database dump complete' \
+    || { echo "$(date '+%F %T') backup FAILED: no completion marker, dump cut off, partial dump at $DUMP.partial" >&2; exit 1; }
+  mv "$DUMP.partial" "$DUMP"
+)
 ```
 
-`-T` keeps the output stream clean for the redirect.
+`-T` keeps the output stream clean for the redirect. What to do with the
+`.partial` file after a failure is under [Schedule](#schedule).
 
 ### 2. Uploads volume
 
@@ -95,7 +139,9 @@ Compose prefixes it with the project name: on the host it is
 `<project>_agent_tasks_uploads`. A host can hold more than one volume with
 that suffix (for example after the project name changed), so take the one
 the backend container actually mounts at `/app/uploads` (`-a` also finds a
-stopped container) and stop if there is none:
+stopped container) and stop if there is none (the bare `exit 1` is meant for
+the wrapper script; when pasting into an interactive shell, leave that line
+out and check that `echo "$UPLOADS_VOL"` printed a name):
 
 ```bash
 BACKEND=$(docker compose -f docker-compose.prod.yml ps -aq backend)
@@ -123,7 +169,8 @@ backup, carries root owners until it is chowned (step 3 of "Restoring").
 ### 3. Copy both off the host
 
 A backup that only exists on the production host is not a backup. Copy
-both artifacts and verify the copies arrived:
+both artifacts and verify the copies arrived. Copy only a pair whose steps
+1 and 2 both finished; never copy a `.partial` file:
 
 ```bash
 scp "$BACKUP_DIR"/db-YYYY-MM-DD.sql "$BACKUP_DIR"/uploads-YYYY-MM-DD.tgz \
@@ -140,6 +187,86 @@ service must be running; if it is not, start it alone with
 `docker compose -f docker-compose.prod.yml up -d db` and wait until
 `docker compose -f docker-compose.prod.yml ps` reports it healthy.
 
+On a newly provisioned host (the old one is lost), do
+[Restoring on a new host](#restoring-on-a-new-host) first, then continue
+with steps 2 and 3 here.
+
+### Restoring on a new host
+
+A new host has no containers and no volumes, and the uploads volume is
+named after the compose project (`<project>_agent_tasks_uploads`, where
+`<project>` is the `name:` at the top of `docker-compose.prod.yml` unless
+`-p` or `COMPOSE_PROJECT_NAME` overrides it), so it has to come into
+existence the way compose creates it before the archive can go into it.
+Prerequisites, in this order:
+
+1. **The checkout** of the repository on the deploy host, at the commit
+   that matches the dump (the app version that was deployed when the dump
+   was taken). `migrate` re-runs `prisma db push` on every start, so a
+   different commit applies, or refuses, a different schema on top of the
+   restored data.
+2. **The deployment `.env`** next to `docker-compose.prod.yml`, with the
+   same secrets as the lost host: `SESSION_SECRET`, and
+   `GITHUB_TOKEN_ENCRYPTION_KEY` and `SSO_ENCRYPTION_KEY` where they were
+   set (the dump holds data encrypted with them). The `.env` is in
+   neither artifact; keep a copy of it off the host with the backups.
+3. **The external `traefik` network** and a Traefik attached to it
+   (`docs/self-hosting.md`, "Prerequisite: an external Traefik"). Without
+   the network the `create` command below fails with `network traefik
+   declared as external, but could not be found`, after it built the
+   images and before it created any container or volume.
+4. **The two artifacts** copied back from the off-host copy into a private
+   `BACKUP_DIR` on this host (the reverse of
+   [step 3 of Backing up](#3-copy-both-off-the-host)), the dump and the
+   uploads archive from the same point in time.
+
+Build the images, then create the containers and the volumes without
+starting `migrate` or `backend`. `create` builds only the image of the
+service it names, so the `migrate` image is built first (without it,
+`create` stops with `No such image` for the `migrate` container); `create`
+then makes the `db`, `migrate` and `backend` containers and both volumes,
+with their compose project prefix, and starts none of them:
+
+```bash
+docker compose -f docker-compose.prod.yml build migrate backend
+docker compose -f docker-compose.prod.yml create backend
+docker compose -f docker-compose.prod.yml up -d db
+until [ "$(docker compose -f docker-compose.prod.yml ps db --format '{{.Health}}')" = healthy ]; do sleep 2; done
+```
+
+Run `create` on a new host only. On a host with a running stack it can
+recreate containers. Do not use `up -d backend` here: it runs `migrate`
+against the empty database and starts the app on it, and do not create
+the uploads volume with `docker volume create`: a hand-made volume works
+only if its name is exactly the prefixed one, and compose then warns that
+it was not created by compose.
+
+The archive has to go into the volume compose created, `<project>_agent_tasks_uploads`.
+Step 3 below resolves that volume from the `backend` container, which
+`create` made, so its lookup works unchanged. A volume with any other name
+(for example the unprefixed `agent_tasks_uploads`) is not mounted by the
+stack and stays unused: the backend would run with an empty uploads
+volume. A volume made by `create` already belongs to uid 1000.
+
+If the deployment uses the optional runtime role (`POSTGRES_APP_USER`
+set in `.env`), create the role now, before the dump is loaded: roles are
+not part of a dump, and without it the restore stops at the first
+`GRANT` with `role "..." does not exist`. Use the `CREATE ROLE` statement
+of `docs/grounding-migration.md`, "Runtime database role", with the role
+name and password from `.env`; the grants come with the dump, and you
+re-apply them after step 2 as described there:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T db \
+  psql -U agent_tasks -d agent_tasks -v ON_ERROR_STOP=1 \
+  -c "CREATE ROLE <POSTGRES_APP_USER> LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION PASSWORD '<POSTGRES_APP_PASSWORD>'"
+```
+
+Now continue with step 2 (skip step 1, there is no running backend) and
+step 3. Finish with `docker compose -f docker-compose.prod.yml up -d`
+instead of the `up -d backend` of step 4, so that the `frontend` starts as
+well: on a new host nothing else starts it.
+
 ### 1. Stop the backend
 
 ```bash
@@ -148,9 +275,23 @@ docker compose -f docker-compose.prod.yml stop backend
 
 ### 2. Restore the database
 
-The dump holds plain SQL with `CREATE TABLE` statements, so restore it
-into an empty database. Recreating the database drops every object in it
-first (the dump then rebuilds the schema):
+Check the dump before the database is dropped. `psql -v ON_ERROR_STOP=1`
+does not detect a dump that was cut off inside a `COPY` block: the data
+rows that arrived load, the rest is silently missing and `psql` exits 0
+(a dump killed inside a `COPY` restores with exit status 0 and only part of
+the rows). Only the completion marker tells a complete
+dump from such a file:
+
+```bash
+DUMP="$BACKUP_DIR"/db-YYYY-MM-DD.sql
+tail -n 10 "$DUMP" | grep -qx -- '-- PostgreSQL database dump complete' \
+  && echo "dump complete" || echo "DUMP INCOMPLETE: do not restore it, take an older one" >&2
+```
+
+Go on only after `dump complete`. The dump holds plain SQL with
+`CREATE TABLE` statements, so restore it into an empty database. Recreating
+the database drops every object in it first (the dump then rebuilds the
+schema):
 
 ```bash
 docker compose -f docker-compose.prod.yml exec -T db \
@@ -159,7 +300,7 @@ docker compose -f docker-compose.prod.yml exec -T db \
   createdb -U agent_tasks -O agent_tasks agent_tasks
 docker compose -f docker-compose.prod.yml exec -T db \
   psql -U agent_tasks -d agent_tasks -v ON_ERROR_STOP=1 -q \
-  < "$BACKUP_DIR"/db-YYYY-MM-DD.sql
+  < "$DUMP"
 ```
 
 If the deployment uses the optional separate runtime role
@@ -209,7 +350,56 @@ deployed keeps that schema sync a no-op.
 
 Then smoke-check: load the board, open a task that has an attachment, and
 confirm the image renders (that exercises the restored database and the
-restored volume together).
+restored volume together). On a new host, `docker compose -f
+docker-compose.prod.yml up -d` (no service named) is the step-4 command:
+it also starts `frontend`, and `docker compose -f docker-compose.prod.yml
+ps` should then show `backend` and `frontend` healthy.
+
+### Periodic restore probe
+
+A dump that was never restored is a hope, not a backup. About once a
+quarter, and after any change to the backup commands, restore the newest
+dump into a throwaway database next to the live one and judge the result.
+The probe never touches the `agent_tasks` database: it works on
+`restore_probe`, and the `trap` drops that database again on every way out
+of the block, a failed check included. The exit status of `psql` is not
+enough (see step 2), so the block fails unless the dump has its completion
+marker, the restored database has as many tables as the dump has `CREATE
+TABLE` statements, and the tables hold rows. The block is a subshell and
+safe to paste (a failure ends it with a non-zero status, your shell stays
+open):
+
+```bash
+(
+  dc() { docker compose -f docker-compose.prod.yml "$@"; }
+  PROBE=restore_probe
+  DUMP=$(ls -1 "$BACKUP_DIR"/db-*.sql | tail -n 1)
+  echo "probing $DUMP"
+  trap 'dc exec -T db dropdb -U agent_tasks --if-exists "$PROBE"' EXIT
+  tail -n 10 "$DUMP" | grep -qx -- '-- PostgreSQL database dump complete' \
+    || { echo "probe FAILED: no completion marker in $DUMP" >&2; exit 1; }
+  dc exec -T db dropdb -U agent_tasks --if-exists "$PROBE" || exit 1
+  dc exec -T db createdb -U agent_tasks -O agent_tasks "$PROBE" || exit 1
+  dc exec -T db psql -U agent_tasks -d "$PROBE" -v ON_ERROR_STOP=1 -q < "$DUMP" \
+    || { echo "probe FAILED: psql reported an error" >&2; exit 1; }
+  WANT=$(grep -c '^CREATE TABLE ' "$DUMP")
+  GOT=$(dc exec -T db psql -U agent_tasks -d "$PROBE" -Atc \
+    "select count(*) from pg_tables where schemaname = 'public'")
+  ROWS=$(dc exec -T db psql -U agent_tasks -d "$PROBE" -Atc \
+    "select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
+  echo "tables in dump: $WANT, restored: $GOT, rows restored: $ROWS"
+  [ "$WANT" = "$GOT" ] && [ "$ROWS" -gt 0 ] \
+    || { echo "probe FAILED: table count differs or no rows" >&2; exit 1; }
+  echo "probe OK"
+)
+```
+
+The probe ends with `probe OK`; anything else is a failed probe, to be
+treated like a failed backup. It needs free disk for a second copy of the
+data in the `db` volume until the trap has dropped it. Compare the printed
+row count with what you expect (a count far below the live row counts
+means a smaller or older dump). The probe judges the dump, not the uploads
+archive; check that one with `tar tzf` on the archive.
 
 ## Applying a destructive schema change
 
@@ -363,8 +553,10 @@ To apply a destructive change on purpose, on the host:
 4. Back up the database as in [Backing up, step 1](#1-database-dump). The
    dump lands in `$BACKUP_DIR` (set it as in that section), outside the deploy checkout (an untracked
    file there makes relay's `git_clean` preflight block the next deploy)
-   and readable only by you; check it is non-empty (`test -s <dump>`)
-   before continuing.
+   and readable only by you. Step 1 gives the file its `db-*.sql` name only
+   after `pg_dump` exited 0 and the completion marker was found, so continue
+   only when that block finished without a failure message (a file named
+   `.partial` is not a dump).
 5. Run the push once, with the flag, from a one-off container of the new
    `migrate` image (the command override replaces the image's `CMD`):
 
