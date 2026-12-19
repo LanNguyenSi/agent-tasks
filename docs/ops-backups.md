@@ -47,9 +47,10 @@ artifacts named `db-$(date +%F).sql` and `uploads-$(date +%F).tgz`. The
 wrapper must stop on the first failing command (`set -e` at the top, or
 the three steps chained with `&&`), so a failed dump is neither archived
 as a pair with an uploads archive nor copied off the host as if it were
-good. The dump block of step 1 exits non-zero when the dump failed, with a
-message on stderr; the cron line below appends stderr to the backup log, so
-the failure shows up there on the day it happens. Host crontab of root on
+good. The dump block of step 1 and the archive block of step 2 each exit
+non-zero when their command failed, with a dated message on stderr; the
+cron line below appends stderr to the backup log, so the failure shows up
+there on the day it happens. Host crontab of root on
 the deploy host, daily at 03:15:
 
 ```cron
@@ -63,9 +64,18 @@ reading the log message, delete it by its literal path and rerun the
 backup; a rerun on the same day overwrites it anyway. Do not rename it to
 make a check pass.
 
+The same holds for the uploads archive: a failed or killed `tar` leaves
+`uploads-<date>.tgz.partial` behind in `$BACKUP_DIR`. It is never a backup:
+it is not named `uploads-*.tgz`, so the retention below, the copy in step 3
+and the restore commands do not pick it up. After reading the log message,
+delete it by its literal path and rerun the backup; a rerun on the same day
+overwrites it. Do not rename it by hand, and note that a good archive of the
+same day is replaced only when the rerun's `tar` succeeded.
+
 Retention: keep a rolling window of daily pairs on the host (delete the
 `db-*.sql` and `uploads-*.tgz` files older than that window, for example
-14 days, plus any `db-*.sql.partial` left over), and keep the off-host
+14 days, plus any `db-*.sql.partial` and `uploads-*.tgz.partial` left
+over), and keep the off-host
 copies of step 3 at least as long; the off-host copy is the one that
 survives the loss of the host.
 
@@ -158,12 +168,30 @@ echo "$UPLOADS_VOL"
 ```
 
 Then tar the volume out with a throwaway container: the volume mounted
-read-only at `/data`, `$BACKUP_DIR` mounted at `/backup`:
+read-only at `/data`, `$BACKUP_DIR` mounted at `/backup`. As in step 1, the
+archive is written under a name that `uploads-*.tgz` does not match and gets
+its final name only after `tar` exited 0, because a failed or killed `tar`
+leaves a truncated file under whatever name it was given. The block is a
+subshell: pasted into an interactive shell, a failure ends the block with a
+non-zero status and does not close your shell; inside a wrapper with
+`set -e` that status stops the wrapper. A rerun on the same day overwrites
+the `.partial` file, and the rename replaces an older archive of that day
+only after success:
 
 ```bash
-docker run --rm -v "$UPLOADS_VOL":/data:ro -v "$BACKUP_DIR":/backup alpine \
-  tar czf /backup/uploads-YYYY-MM-DD.tgz -C /data .
+(
+  ARCHIVE="$BACKUP_DIR/uploads-$(date +%F).tgz"
+  docker run --rm -v "$UPLOADS_VOL":/data:ro -v "$BACKUP_DIR":/backup alpine \
+    tar czf "/backup/$(basename "$ARCHIVE").partial" -C /data . \
+    || { echo "$(date '+%F %T') backup FAILED: tar exited non-zero, partial archive at $ARCHIVE.partial" >&2; exit 1; }
+  mv "$ARCHIVE.partial" "$ARCHIVE" \
+    || { echo "$(date '+%F %T') backup FAILED: could not rename $ARCHIVE.partial" >&2; exit 1; }
+)
 ```
+
+What to do with the `.partial` file after a failure is under
+[Schedule](#schedule). `tar tzf "$BACKUP_DIR/uploads-$(date +%F).tgz"`
+lists the archive when you want to check it.
 
 The archive records the numeric owner of every file. The backend container
 runs as the unprivileged `node` user (uid 1000), so a backup taken from an
@@ -175,7 +203,8 @@ backup, carries root owners until it is chowned (step 3 of "Restoring").
 
 A backup that only exists on the production host is not a backup. Copy
 both artifacts and verify the copies arrived. Copy only a pair whose steps
-1 and 2 both finished; never copy a `.partial` file:
+1 and 2 both finished; never copy a `.partial` file (`db-*.sql.partial` or
+`uploads-*.tgz.partial`):
 
 ```bash
 scp "$BACKUP_DIR"/db-YYYY-MM-DD.sql "$BACKUP_DIR"/uploads-YYYY-MM-DD.tgz \
