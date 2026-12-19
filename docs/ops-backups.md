@@ -66,8 +66,9 @@ make a check pass.
 
 The same holds for the uploads archive: a failed or killed `tar` leaves
 `uploads-<date>.tgz.partial` behind in `$BACKUP_DIR`. It is never a backup:
-it is not named `uploads-*.tgz`, so the retention below, the copy in step 3
-and the restore commands do not pick it up. After reading the log message,
+it is not named `uploads-*.tgz`, so the copy in step 3 and the restore
+commands do not pick it up, and the retention below only ever deletes it.
+After reading the log message,
 delete it by its literal path and rerun the backup; a rerun on the same day
 overwrites it. Do not rename it by hand, and note that a good archive of the
 same day is replaced only when the rerun's `tar` succeeded.
