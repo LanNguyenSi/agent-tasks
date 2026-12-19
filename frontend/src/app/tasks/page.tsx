@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   getCurrentUser,
@@ -36,6 +36,7 @@ import { useProjectWorkflows } from "./_components/useProjectWorkflows";
 import {
   TASK_PAGE_COLUMNS,
   buildTaskPageColumns,
+  isActionableRow,
   type EnrichedTask,
 } from "./_components/columns";
 
@@ -213,115 +214,6 @@ function sameValues(a: readonly string[], b: readonly string[]): boolean {
   return b.every((v) => set.has(v));
 }
 
-// ── Row focus ownership ─────────────────────────────────────────────────────
-//
-// A row action (Promote, Discard, Move to backlog) can drop its row from the
-// list, and so can the 30 s poll or a filter change. The row's actions
-// trigger unmounts, and keyboard focus would fall to the document body. The
-// page answers one question about focus only, kept in this hook:
-//
-//   The owner is the row whose actions trigger last held focus. One function
-//   derives it from document.activeElement: a row trigger makes its row the
-//   owner; any other element outside a menu or dialog ends the ownership; the
-//   body, a menu or a dialog leave it unchanged. It runs whenever focus
-//   arrives somewhere (focusin), after every commit, and after the hook's own
-//   focus call. A team change ends the ownership.
-//   After a commit in which the owner's row is not rendered, focus rests on
-//   the body and no dialog is open, focus goes to the owner's place.
-//
-// - The place: the ids of the rows above the owner, in table order, as of the
-//   last commit that rendered it. At the hand-over the ones still rendered
-//   are counted, so rows that left above it later are counted too. The
-//   count picks the trigger, clamped to the last one, or the results region
-//   when no trigger is left. The hand-over focuses with preventScroll, so a
-//   poll never scrolls the page.
-// - Focus falling to the body (a disabled trigger loses focus, a removed node)
-//   keeps the owner. Focus on any other element ends it, also while an action
-//   is in flight. Reading the active element at every commit and after the
-//   hook's own focus call covers a window without focus, where focusin does
-//   not fire.
-// - While a dialog is open nothing is handed over: the discard dialog may
-//   give focus back to a trigger that is gone, and its busy confirm button
-//   leaves focus on the body.
-// - A row that is rendered again before the hand-over simply stays the owner.
-// - No pointer event is read and no timer is used (in a real browser a
-//   setTimeout(0) fires before React commits the removal, when the trigger is
-//   still mounted and focused). Accepted gap, as on base: a press on the empty
-//   page does not end the ownership, so a later drop of the last owner moves
-//   focus from the body to its place.
-// The decision reads the owner, the triggers in the DOM, the active element
-// and whether a dialog is open, and no state of any row action.
-interface FocusOwner {
-  id: string;
-  /** Ids of the rows above the owner, in table order, at the last commit that rendered it. */
-  above: string[];
-}
-
-const ROW_TRIGGER = ".tasks-row-actions-btn";
-
-function rowTriggers(): HTMLButtonElement[] {
-  return Array.from(document.querySelectorAll<HTMLButtonElement>(ROW_TRIGGER));
-}
-
-function useRowFocusOwnership(
-  tableRegionRef: RefObject<HTMLDivElement | null>,
-  teamId: string | null,
-) {
-  const ownerRef = useRef<FocusOwner | null>(null);
-
-  // The one function: the owner as a function of where focus is.
-  function readFocus(): void {
-    const el = document.activeElement;
-    if (!el || el === document.body) return;
-    const trigger = el.closest<HTMLElement>(ROW_TRIGGER);
-    if (trigger) {
-      const id = trigger.dataset.taskId ?? "";
-      const ids = rowTriggers().map((t) => t.dataset.taskId ?? "");
-      ownerRef.current = { id, above: ids.slice(0, ids.indexOf(id)) };
-      return;
-    }
-    // The row's menu (portaled) and the dialogs belong to the owner.
-    if (el.closest('[role="menu"], [role="dialog"]')) return;
-    ownerRef.current = null;
-  }
-
-  // Focus arriving somewhere: capturing, so no handler can hide it.
-  useEffect(() => {
-    document.addEventListener("focusin", readFocus, true);
-    return () => document.removeEventListener("focusin", readFocus, true);
-  }, []);
-
-  // A team change ends the ownership: the rows belong to the team left.
-  useEffect(() => {
-    ownerRef.current = null;
-  }, [teamId]);
-
-  // After every commit.
-  useEffect(() => {
-    readFocus();
-    const owner = ownerRef.current;
-    if (!owner) return;
-    const triggers = rowTriggers();
-    const ids = triggers.map((t) => t.dataset.taskId ?? "");
-    const at = ids.indexOf(owner.id);
-    if (at >= 0) {
-      ownerRef.current = { id: owner.id, above: ids.slice(0, at) };
-      return;
-    }
-    // After readFocus the owner is set only while focus rests on the body or
-    // inside a menu or dialog; a dropped row's menu unmounts with it, so a
-    // dialog is the one thing left to wait for.
-    if (document.querySelector('[role="dialog"]')) return;
-    const still = new Set(ids);
-    const place = owner.above.filter((id) => still.has(id)).length;
-    const target = triggers[Math.min(place, triggers.length - 1)];
-    if (target) target.focus({ preventScroll: true });
-    else tableRegionRef.current?.focus({ preventScroll: true });
-    // The target's row is the new owner (the region ends the ownership).
-    readFocus();
-  });
-}
-
 // Skeleton shown during initial bootstrap and as the Suspense fallback.
 // Used by both paths so the transition from Suspense -> inner -> loaded is smooth.
 function TasksPageSkeleton() {
@@ -421,7 +313,7 @@ function TasksPageInner() {
   const [isFetching, setIsFetching] = useState(false);
   // Incrementing retryToken forces the fetch effect to re-run without
   // changing any real filter params — used by the "Retry" button and to
-  // refresh the list after an in-place task create or a row action.
+  // refresh the list after an in-place task create.
   const [retryToken, setRetryToken] = useState(0);
   // In-place create flow (project picker + NewTaskModal), see NewTaskFlow.
   const [newTaskOpen, setNewTaskOpen] = useState(false);
@@ -457,12 +349,32 @@ function TasksPageInner() {
   // (tabIndex -1, so focus can land on it as a whole) and the inline
   // "Couldn't load tasks" Retry button.
   const tableRegionRef = useRef<HTMLDivElement | null>(null);
-  useRowFocusOwnership(tableRegionRef, selectedTeamId);
   const inlineRetryRef = useRef<HTMLDivElement | null>(null);
   // Set by the fetch banner's dismiss: the dismiss button unmounts with the
   // banner, so the inline Retry (which mounts in its place on the next
   // render) receives focus from the effect below, once it exists.
   const focusInlineRetryRef = useRef(false);
+  // A row action that may drop its row (Promote/Discard/demote): where the
+  // row sat among the actionable rows, and the retryToken value the action's
+  // refresh bumps to, so its focus can be handed to the neighbouring row
+  // when that refreshed list no longer contains it (the trigger itself
+  // unmounts, and focus would fall to the document body). `token` ties the
+  // entry to the action's own refresh: fetches completing under a different
+  // token (the 30 s poll, a filter change, a Retry after a failed action)
+  // must not consume it, and a failed action clears the entry outright.
+  const rowFocusRecoveryRef = useRef<{
+    taskId: string;
+    teamId: string | null;
+    triggerIndex: number;
+    token: number;
+  } | null>(null);
+  // Set when the action's refreshed list completed without the row: the
+  // effect below moves focus once that list has committed, i.e. once the
+  // trigger is really gone from the DOM. It must not be a timer started next
+  // to setLoaded: in a real browser a setTimeout(0) fires before React
+  // commits the removal, when the actioned trigger is still mounted and
+  // focused.
+  const rowFocusHandoffRef = useRef<number | null>(null);
 
   // ── Parse URL params ──────────────────────────────────────────
 
@@ -620,6 +532,22 @@ function TasksPageInner() {
           filteredTotal: r.filteredTotal ?? r.tasks.length,
           counts: r.counts ?? null,
         });
+        // Row-action focus recovery: this fetch ran under the retryToken the
+        // pending action bumped, so it is the action's own refresh (no other
+        // fetch matches that token). Row still in the list -> focus already
+        // stayed on its own trigger; row gone -> record the handoff for the
+        // post-commit effect below, where the trigger is really unmounted.
+        const pendingRecovery = rowFocusRecoveryRef.current;
+        if (
+          pendingRecovery &&
+          pendingRecovery.teamId === teamId &&
+          pendingRecovery.token === retryToken
+        ) {
+          rowFocusRecoveryRef.current = null;
+          if (!tasks.some((t) => t.id === pendingRecovery.taskId)) {
+            rowFocusHandoffRef.current = pendingRecovery.triggerIndex;
+          }
+        }
       } catch (err) {
         if (!cancelled) {
           setFetchErrorState({
@@ -662,6 +590,43 @@ function TasksPageInner() {
     const retry = inlineRetryRef.current?.querySelector<HTMLButtonElement>("button");
     (retry ?? tableRegionRef.current)?.focus();
   });
+
+  // Remember where the actioned row sits among the actionable rows, and the
+  // retryToken the action's refresh will bump to (every handler below bumps
+  // it once on success), so the fetch running under that token hands focus
+  // to the row that takes the slot when the action drops the row.
+  // noteRowAction runs before every action that PATCHes a status and
+  // refreshes the list: Promote, Discard, Move to backlog.
+  function noteRowAction(task: EnrichedTask): void {
+    const actionable = serverTasks.filter(isActionableRow);
+    rowFocusRecoveryRef.current = {
+      taskId: task.id,
+      teamId: selectedTeamId,
+      triggerIndex: Math.max(0, actionable.findIndex((t) => t.id === task.id)),
+      token: retryToken + 1,
+    };
+  }
+
+  // Row-action focus recovery, run after the commit of the action's
+  // refreshed list (rowFocusHandoffRef is set by that fetch's completion
+  // above): the actioned row's trigger is now really unmounted, so focus has
+  // fallen to the body. Move it to the trigger occupying the removed row's
+  // slot (the next row, or the last row when it was the last one), or to the
+  // results region when the table is now empty. Guarded on focus having
+  // fallen to the body, so it never pulls focus the user has moved elsewhere
+  // in the meantime.
+  useEffect(() => {
+    const triggerIndex = rowFocusHandoffRef.current;
+    if (triggerIndex === null) return;
+    rowFocusHandoffRef.current = null;
+    if (document.activeElement !== document.body) return;
+    const triggers = document.querySelectorAll<HTMLButtonElement>(".tasks-row-actions-btn");
+    if (triggers.length === 0) {
+      tableRegionRef.current?.focus();
+      return;
+    }
+    triggers[Math.min(triggerIndex, triggers.length - 1)]?.focus();
+  }, [loaded]);
 
   // "/" focuses the search input, "C" opens the create flow (the New-task
   // button advertises the shortcut via its KeyHint chip).
@@ -738,12 +703,16 @@ function TasksPageInner() {
   // fetch-error banner above.
   async function handlePromote(task: EnrichedTask): Promise<void> {
     const teamId = selectedTeamId;
+    noteRowAction(task);
     setRowBusy(task.id, true);
     setRowActionErrorState(null);
     try {
       await updateTask(task.id, { status: "open" });
       setRetryToken((t) => t + 1);
     } catch (err) {
+      // The action failed: it will not drop the row, so a pending focus
+      // recovery must not survive to a later refresh.
+      rowFocusRecoveryRef.current = null;
       setRowActionErrorState({
         teamId,
         message: err instanceof Error ? err.message : "Failed to promote task.",
@@ -760,12 +729,14 @@ function TasksPageInner() {
   // reversible with Promote.
   async function handleDemote(task: EnrichedTask): Promise<void> {
     const teamId = selectedTeamId;
+    noteRowAction(task);
     setRowBusy(task.id, true);
     setRowActionErrorState(null);
     try {
       await updateTask(task.id, { status: "backlog" });
       setRetryToken((t) => t + 1);
     } catch (err) {
+      rowFocusRecoveryRef.current = null;
       setRowActionErrorState({
         teamId,
         message: err instanceof Error ? err.message : "Failed to move task to backlog.",
@@ -783,6 +754,7 @@ function TasksPageInner() {
     if (!discardTarget) return;
     const task = discardTarget;
     const teamId = selectedTeamId;
+    noteRowAction(task);
     setRowBusy(task.id, true);
     setRowActionErrorState(null);
     try {
@@ -791,6 +763,7 @@ function TasksPageInner() {
       setDiscardTarget((open) => (open?.id === task.id ? null : open));
       setRetryToken((t) => t + 1);
     } catch (err) {
+      rowFocusRecoveryRef.current = null;
       setRowActionErrorState({
         teamId,
         message: err instanceof Error ? err.message : "Failed to discard task.",
@@ -1126,7 +1099,7 @@ function TasksPageInner() {
           aria-busy={isFetching || awaitingTeamPage || undefined}
           // tabIndex -1: a programmatic focus target for the keyboard focus
           // that would otherwise fall to the body when the row-action
-          // trigger or a Retry button unmounts (row focus ownership,
+          // trigger or a Retry button unmounts (row-action focus recovery,
           // retryFetch, banner dismissal).
           ref={tableRegionRef}
           tabIndex={-1}
