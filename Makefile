@@ -54,6 +54,7 @@ lint: ## Run lint checks
 
 ci: ## Run core CI checks locally
 	npm run typecheck
+	npm run lint
 	npm test
 	npm run build
 
