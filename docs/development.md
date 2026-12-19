@@ -56,7 +56,7 @@ make dev-frontend
 | `make test` | Run the frontend, cli and backend test suites (backend tests need PostgreSQL, see [Running tests](#running-tests)) |
 | `make typecheck` | Run TypeScript checks |
 | `make lint` | Run lint checks |
-| `make ci` | Run the core CI checks locally |
+| `make ci` | Run the core CI checks locally: typecheck, lint, the `make test` suites and the build. Only CI runs the test typechecks, the mcp-server and mcp-bridge suites, the coverage runs, the vendored-fonts guard, the evidence-ledger load check and the Node 26 frontend leg |
 | `make clean` | Remove local build artifacts |
 
 ## Running tests
