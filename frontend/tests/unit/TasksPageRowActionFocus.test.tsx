@@ -405,6 +405,132 @@ describe("/tasks row action dropping its row: focus recovery", () => {
   });
 });
 
+// Actions on different rows can overlap: each row keeps its own busy state, and
+// the discard dialog follows the row it was opened for.
+describe("/tasks overlapping row actions: busy state and discard dialog", () => {
+  const idOf = (letter: string) => `t-${letter.toLowerCase()}`;
+
+  /** A server whose list drops a row once its PATCH is answered. */
+  function fakeServer(rows: Task[]) {
+    const gone = new Set<string>();
+    const inFlight = new Map<string, { done: (drop?: boolean) => void; fail: (message: string) => void }>();
+    const server = { inFlight, lists: 0 };
+    mockGetTeamTasks.mockImplementation(async () => {
+      server.lists += 1;
+      return listResponse(rows.filter((r) => !gone.has(r.id)));
+    });
+    mockUpdateTask.mockImplementation(
+      (id: string) =>
+        new Promise<Task>((resolve, reject) => {
+          inFlight.set(id, {
+            done: (drop = true) => {
+              if (drop) gone.add(id);
+              resolve({ ...rows.find((r) => r.id === id)!, status: "open" });
+            },
+            fail: (message) => reject(new Error(message)),
+          });
+        }),
+    );
+    return server;
+  }
+  type Server = ReturnType<typeof fakeServer>;
+
+  /** Let the given actions finish; wait for the refresh they start. */
+  async function finish(server: Server, letters: string[], drop = true) {
+    const before = server.lists;
+    await act(async () => {
+      for (const l of letters) server.inFlight.get(idOf(l))!.done(drop);
+    });
+    await waitFor(() => expect(server.lists).toBeGreaterThan(before));
+    await settle();
+  }
+
+  type Kind = { name: string; url: string; status: Task["status"]; item: string; discard: boolean };
+  const KINDS: Kind[] = [
+    { name: "Promote", url: "/tasks?status=backlog", status: "backlog", item: "Promote", discard: false },
+    { name: "Move to backlog", url: "/tasks?status=open", status: "open", item: DEMOTE_LABEL, discard: false },
+    { name: "Discard", url: "/tasks?status=backlog", status: "backlog", item: "Discard", discard: true },
+  ];
+  async function startKind(kind: Kind, row: string) {
+    await runRowAction(row, kind.item);
+    if (kind.discard) await userEvent.click(await screen.findByRole("button", { name: "Discard task" }));
+  }
+  const rows = (n: number, status: Task["status"] = "backlog") =>
+    ["A", "B", "C", "D", "E"].slice(0, n).map((l) => makeTask({ id: idOf(l), title: `Row ${l}`, status }));
+
+  it.each(KINDS.map((k) => [k.name, k] as const))(
+    "%s: a row stays disabled until its own action settles, also when the other row's finishes first",
+    async (_name, kind) => {
+      nav.reset(kind.url);
+      const server = fakeServer(rows(3, kind.status));
+      render(<TasksPage />);
+      async function menuItem(row: string): Promise<HTMLElement> {
+        await userEvent.click(trigger(row));
+        return screen.findByRole("menuitem", { name: kind.item });
+      }
+      await startKind(kind, "Row C");
+      await startKind(kind, "Row B");
+      expect(await menuItem("Row B")).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+      expect(await menuItem("Row C")).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+
+      // B finishes first and leaves the list; C is still in flight.
+      await finish(server, ["B"]);
+      expect(await menuItem("Row C")).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+
+      // C finishes without leaving the list: its own action freed it.
+      const before = server.lists;
+      await act(async () => server.inFlight.get("t-c")!.done(false));
+      await waitFor(() => expect(server.lists).toBeGreaterThan(before));
+      expect(await menuItem("Row C")).toBeEnabled();
+    },
+  );
+
+  async function openDiscard(row: string) {
+    await runRowAction(row, "Discard");
+    await screen.findByRole("button", { name: "Discard task" });
+  }
+  const confirmDiscard = () => userEvent.click(screen.getByRole("button", { name: "Discard task" }));
+
+  it("the discard dialog stays busy until its own row's action settles, also when another row's finishes first, and Escape does not close it", async () => {
+    const server = fakeServer(rows(3));
+    render(<TasksPage />);
+    await runRowAction("Row C", "Promote");
+    await openDiscard("Row B");
+    await confirmDiscard();
+    expect(await screen.findByRole("button", { name: /Please wait/ })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: /Please wait/ })).toBeDisabled();
+
+    await finish(server, ["C"]);
+    expect(screen.getByRole("button", { name: /Please wait/ })).toBeDisabled();
+
+    await finish(server, ["B"]);
+    expect(screen.queryByRole("button", { name: /Please wait/ })).toBeNull();
+  });
+
+  it.each([
+    ["succeeds", false],
+    ["fails", true],
+  ])("a discard that %s late does not close the dialog opened for another row since", async (_label, fails) => {
+    const server = fakeServer(rows(4));
+    render(<TasksPage />);
+    await openDiscard("Row B");
+    await confirmDiscard();
+    // The dialog behind is reachable by keyboard: another row's Discard replaces its target.
+    await userEvent.click(trigger("Row D"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Discard" }));
+    expect(await screen.findByText(/Task "Row D" will be marked abandoned/)).toBeInTheDocument();
+
+    if (fails) await act(async () => server.inFlight.get("t-b")!.fail("Backend says no"));
+    else await finish(server, ["B"]);
+
+    expect(screen.getByText(/Task "Row D" will be marked abandoned/)).toBeInTheDocument();
+  });
+});
+
 function defaultRows(status: Task["status"] = "backlog"): Task[] {
   return [
     makeTask({ id: "t-a", title: "Row A", status }),

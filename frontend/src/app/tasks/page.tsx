@@ -318,10 +318,22 @@ function TasksPageInner() {
   // In-place create flow (project picker + NewTaskModal), see NewTaskFlow.
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   // Backlog Promote/Discard/Move-to-backlog row actions (see
-  // _components/columns.tsx). busyTaskId disables the buttons on the
-  // in-flight row; discardTarget drives the confirm dialog, mirroring
-  // TaskDetail's delete-task confirm.
-  const [rowActionBusyId, setRowActionBusyId] = useState<string | null>(null);
+  // _components/columns.tsx). busyTaskIds disables the buttons on every
+  // in-flight row (actions on different rows can overlap, each row is freed
+  // by its own action only); discardTarget drives the confirm dialog,
+  // mirroring TaskDetail's delete-task confirm.
+  const [rowActionBusyIds, setRowActionBusyIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  function setRowBusy(taskId: string, busy: boolean): void {
+    setRowActionBusyIds((prev) => {
+      if (prev.has(taskId) === busy) return prev;
+      const next = new Set(prev);
+      if (busy) next.add(taskId);
+      else next.delete(taskId);
+      return next;
+    });
+  }
   const [discardTarget, setDiscardTarget] = useState<EnrichedTask | null>(null);
   // Tagged with the team the action ran under: an action that fails after a
   // team change does not report under the new team.
@@ -692,7 +704,7 @@ function TasksPageInner() {
   async function handlePromote(task: EnrichedTask): Promise<void> {
     const teamId = selectedTeamId;
     noteRowAction(task);
-    setRowActionBusyId(task.id);
+    setRowBusy(task.id, true);
     setRowActionErrorState(null);
     try {
       await updateTask(task.id, { status: "open" });
@@ -706,7 +718,7 @@ function TasksPageInner() {
         message: err instanceof Error ? err.message : "Failed to promote task.",
       });
     } finally {
-      setRowActionBusyId(null);
+      setRowBusy(task.id, false);
     }
   }
 
@@ -718,7 +730,7 @@ function TasksPageInner() {
   async function handleDemote(task: EnrichedTask): Promise<void> {
     const teamId = selectedTeamId;
     noteRowAction(task);
-    setRowActionBusyId(task.id);
+    setRowBusy(task.id, true);
     setRowActionErrorState(null);
     try {
       await updateTask(task.id, { status: "backlog" });
@@ -730,7 +742,7 @@ function TasksPageInner() {
         message: err instanceof Error ? err.message : "Failed to move task to backlog.",
       });
     } finally {
-      setRowActionBusyId(null);
+      setRowBusy(task.id, false);
     }
   }
 
@@ -743,11 +755,12 @@ function TasksPageInner() {
     const task = discardTarget;
     const teamId = selectedTeamId;
     noteRowAction(task);
-    setRowActionBusyId(task.id);
+    setRowBusy(task.id, true);
     setRowActionErrorState(null);
     try {
       await updateTask(task.id, { status: "abandoned" });
-      setDiscardTarget(null);
+      // Only the dialog of this task: another row's may have been opened since.
+      setDiscardTarget((open) => (open?.id === task.id ? null : open));
       setRetryToken((t) => t + 1);
     } catch (err) {
       rowFocusRecoveryRef.current = null;
@@ -755,9 +768,9 @@ function TasksPageInner() {
         teamId,
         message: err instanceof Error ? err.message : "Failed to discard task.",
       });
-      setDiscardTarget(null);
+      setDiscardTarget((open) => (open?.id === task.id ? null : open));
     } finally {
-      setRowActionBusyId(null);
+      setRowBusy(task.id, false);
     }
   }
 
@@ -1134,7 +1147,7 @@ function TasksPageInner() {
                     onPromote: (t) => void handlePromote(t),
                     onDiscard: requestDiscard,
                     onDemote: (t) => void handleDemote(t),
-                    busyTaskId: rowActionBusyId,
+                    busyTaskIds: rowActionBusyIds,
                   },
                   pagedTasks,
                 )}
@@ -1203,10 +1216,10 @@ function TasksPageInner() {
         confirmLabel="Discard task"
         cancelLabel="Keep task"
         tone="danger"
-        busy={discardTarget !== null && rowActionBusyId === discardTarget.id}
+        busy={discardTarget !== null && rowActionBusyIds.has(discardTarget.id)}
         onConfirm={() => void confirmDiscard()}
         onCancel={() => {
-          if (discardTarget && rowActionBusyId === discardTarget.id) return;
+          if (discardTarget && rowActionBusyIds.has(discardTarget.id)) return;
           setDiscardTarget(null);
         }}
       />

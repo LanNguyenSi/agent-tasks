@@ -11,7 +11,7 @@
  *     row holds a work or review claim the menu shows the reason as disabled
  *     text instead of an actionable item.
  *   - Activating an item calls the matching handler with the row's task.
- *   - All items are disabled while busyTaskId matches the row.
+ *   - All items are disabled while busyTaskIds contains the row.
  *   - The menu is keyboard operable: Enter opens it from the trigger, the
  *     first item receives focus, ArrowDown moves, Escape closes; after an
  *     item runs, focus is back on the trigger.
@@ -90,7 +90,7 @@ function columnsFor(spies: RenderedRow, rows: EnrichedTask[], busyTaskId: string
       onPromote: spies.onPromote,
       onDiscard: spies.onDiscard,
       onDemote: spies.onDemote,
-      busyTaskId,
+      busyTaskIds: new Set(busyTaskId ? [busyTaskId] : []),
     },
     rows,
   );
@@ -488,7 +488,7 @@ describe("/tasks row actions menu", () => {
         task({ id: "d-1", title: "Done task", status: "done" }),
       ];
       const cols = buildTaskPageColumns(
-        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskId: null },
+        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskIds: new Set<string>() },
         rows,
       );
       expect(cols.find((c) => c.key === "rowActions")).toBeUndefined();
@@ -501,7 +501,7 @@ describe("/tasks row actions menu", () => {
         task({ id: "p-1", title: "Working task", status: "in_progress" }),
       ];
       const cols = buildTaskPageColumns(
-        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskId: null },
+        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskIds: new Set<string>() },
         rows,
       );
       expect(cols.find((c) => c.key === "rowActions")).toBeDefined();
@@ -513,7 +513,7 @@ describe("/tasks row actions menu", () => {
         task({ id: "b-1", title: "Draft task", status: "backlog" }),
       ];
       const cols = buildTaskPageColumns(
-        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskId: null },
+        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskIds: new Set<string>() },
         rows,
       );
       const col = cols.find((c) => c.key === "rowActions");
@@ -536,7 +536,7 @@ describe("/tasks row actions menu", () => {
       }
       const rows = [task({ id: "b-1", title: "Draft task", status: "backlog" })];
       const cols = buildTaskPageColumns(
-        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskId: null },
+        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskIds: new Set<string>() },
         rows,
       );
       for (const col of cols) {
@@ -578,7 +578,7 @@ describe("/tasks row actions menu", () => {
     it("returns the exact TASK_PAGE_COLUMNS reference when no backlog or open row is present", () => {
       const rows = [task({ id: "p-1", title: "Working task", status: "in_progress" })];
       const cols = buildTaskPageColumns(
-        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskId: null },
+        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskIds: new Set<string>() },
         rows,
       );
       expect(cols).toBe(TASK_PAGE_COLUMNS);
@@ -602,7 +602,7 @@ describe("/tasks row actions menu", () => {
         task({ id: "b-1", title: "Draft task", status: "backlog" }),
       ];
       const cols = buildTaskPageColumns(
-        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskId: null },
+        { onPromote: vi.fn(), onDiscard: vi.fn(), onDemote: vi.fn(), busyTaskIds: new Set<string>() },
         rows,
       );
       const { container } = render(

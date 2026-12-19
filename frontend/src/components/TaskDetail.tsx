@@ -217,7 +217,19 @@ export interface TaskDetailProps {
   backHref?: string | null;
 }
 
-export default function TaskDetail({
+// The detail is bound to one task: every piece of local and child state (drafts,
+// prompts, busy flags, edit mode) lives in TaskDetailBody, which React replaces
+// with a fresh instance when the task id changes. A request started for the
+// previous task settles into an unmounted instance, so it cannot touch the new
+// task's inputs or busy state; what it reports upward (onUpdate, onDelete,
+// onError) carries its own task and is for the parent to place by id. A
+// re-render with the same id (a poll refresh) keeps the instance, and with it
+// what the user typed.
+export default function TaskDetail(props: TaskDetailProps) {
+  return <TaskDetailBody key={props.task.id} {...props} />;
+}
+
+function TaskDetailBody({
   task,
   tasks,
   user,
@@ -300,26 +312,28 @@ export default function TaskDetail({
     });
   }, [task]);
 
-  // Reset state when switching to a different task (not on every poll refresh).
-  // Adjusted in the render that sees the new task id, so the first paint of a
-  // new task never shows the previous task's edit state. The key starts as
-  // null, so the mount itself runs the reset too (initialEditing seeds the
-  // edit fields and edit mode on the first render).
-  const [seenTaskId, setSeenTaskId] = useState<string | null>(null);
-  if (seenTaskId !== task.id) {
-    setSeenTaskId(task.id);
+  // Seed the edit state on the first render (initialEditing opens the detail in
+  // edit mode with the fields already filled), adjusted during that render so
+  // the first paint never shows empty fields. Later renders do not run it: a
+  // task switch is a new instance (see TaskDetail above), not a reset.
+  const [seeded, setSeeded] = useState(false);
+  if (!seeded) {
+    setSeeded(true);
     if (initialEditing) {
       initEditState();
       setIsEditing(true);
-    } else {
-      setIsEditing(false);
     }
-    setCommentText("");
-    setDepPickerValue("");
-    setShowDeleteTaskConfirm(false);
-    setShowDiscardTaskConfirm(false);
-    setResultExpanded(false);
   }
+
+  // False once this instance is gone (the detail was closed or another task
+  // was opened). A late delete must not close what the user opened since.
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   // Only show the result Show-more toggle when the collapsed box actually overflows.
   useEffect(() => {
@@ -530,7 +544,7 @@ export default function TaskDetail({
     try {
       await deleteTask(task.id);
       onDelete(task.id);
-      onClose();
+      if (aliveRef.current) onClose();
       setShowDeleteTaskConfirm(false);
     } catch (err) {
       onError((err as Error).message);
