@@ -46,6 +46,8 @@ vi.mock("../../src/lib/api", async () => {
     getTask: vi.fn(),
     getEffectiveWorkflow: vi.fn(),
     getWorkflows: vi.fn(),
+    startTask: vi.fn(),
+    deleteTask: vi.fn(),
   };
 });
 
@@ -59,6 +61,8 @@ import {
   getTasks,
   getTask,
   getEffectiveWorkflow,
+  startTask,
+  deleteTask,
 } from "../../src/lib/api";
 
 const mockGetCurrentUser = vi.mocked(getCurrentUser);
@@ -67,6 +71,8 @@ const mockGetProject = vi.mocked(getProject);
 const mockGetTasks = vi.mocked(getTasks);
 const mockGetTask = vi.mocked(getTask);
 const mockGetEffectiveWorkflow = vi.mocked(getEffectiveWorkflow);
+const mockStartTask = vi.mocked(startTask);
+const mockDeleteTask = vi.mocked(deleteTask);
 
 const USER: User = {
   id: "u-1",
@@ -407,6 +413,89 @@ describe("task modal and the URL", () => {
     await renderDashboardReady();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mockGetTask).not.toHaveBeenCalled();
+  });
+
+  // A request started in one task's modal can settle after the user closed it
+  // or opened another task: the answer belongs to its own task only. "Start"
+  // is the request here; its success moves the card to In Progress.
+  describe("a request of task A that settles after the modal moved on", () => {
+    const TASK_B: Task = { ...TASK, id: "k-2", title: "Second task" };
+
+    async function startAThenLeave(openB: boolean) {
+      mockGetTasks.mockResolvedValue([TASK, TASK_B]);
+      mockGetTask.mockImplementation(async (id: string) => (id === "k-2" ? TASK_B : TASK));
+      let settle!: { resolve: (t: Task) => void; reject: (e: Error) => void };
+      mockStartTask.mockImplementation(
+        () => new Promise<Task>((resolve, reject) => (settle = { resolve, reject })),
+      );
+      await renderDashboardReady();
+      await openCard();
+      await userEvent.click(await screen.findByRole("button", { name: "Start" }));
+      await waitFor(() => expect(mockStartTask).toHaveBeenCalledWith("k-1"));
+      await closeModal();
+      if (openB) {
+        await userEvent.click(await screen.findByRole("button", { name: /Second task/ }));
+        await screen.findByRole("dialog", { name: "Second task" });
+      }
+      return settle;
+    }
+
+    it.each([
+      ["task B is open", true],
+      ["nothing is open", false],
+    ])("succeeds while %s: A's card is updated, the modal is not replaced or brought back", async (_label, openB) => {
+      const settle = await startAThenLeave(openB);
+      await act(async () => {
+        settle.resolve({ ...TASK, status: "in_progress", claimedByUserId: "u-1" });
+      });
+
+      const inProgress = await screen.findByLabelText(/^In Progress, 1 task/);
+      expect(within(inProgress).getByRole("button", { name: /Deep-linked task/ })).toBeInTheDocument();
+      if (openB) {
+        expect(screen.getByRole("dialog", { name: "Second task" })).toBeInTheDocument();
+        expect(window.location.search).toBe("?taskId=k-2");
+      } else {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(window.location.search).toBe("");
+      }
+    });
+
+    it("a delete of A removes A from the board and leaves B's modal open", async () => {
+      mockGetTasks.mockResolvedValue([TASK, TASK_B]);
+      mockGetTask.mockImplementation(async (id: string) => (id === "k-2" ? TASK_B : TASK));
+      let finish!: () => void;
+      mockDeleteTask.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+      await renderDashboardReady();
+      await openCard();
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Delete task" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Delete task" }));
+      await waitFor(() => expect(mockDeleteTask).toHaveBeenCalledWith("k-1"));
+      // The confirmation covers the modal for a real user; a test can still
+      // reach its close control, which stands for any way to move on.
+      await userEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+      await userEvent.click(await screen.findByRole("button", { name: /Second task/ }));
+      await screen.findByRole("dialog", { name: "Second task" });
+
+      await act(async () => finish());
+
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Deep-linked task/ })).not.toBeInTheDocument(),
+      );
+      expect(screen.getByRole("dialog", { name: "Second task" })).toBeInTheDocument();
+      expect(window.location.search).toBe("?taskId=k-2");
+    });
+
+    it("fails while task B is open: the error is reported and B's modal stays", async () => {
+      const settle = await startAThenLeave(true);
+      await act(async () => {
+        settle.reject(new Error("Start refused"));
+      });
+
+      expect(await screen.findByText("Start refused")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Second task" })).toBeInTheDocument();
+      expect(window.location.search).toBe("?taskId=k-2");
+    });
   });
 
   describe("a boot that does not succeed leaves its own navigation alone", () => {

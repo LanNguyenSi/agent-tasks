@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   getCurrentUser,
@@ -114,10 +114,17 @@ export default function TaskDetailPage() {
 
   useDocumentTitle(task?.title ?? "Task");
 
+  // The route can change to another task while a request of the previous one
+  // is in flight; its late result is placed by id, never over the task shown.
+  const shownTaskIdRef = useRef(taskId);
+  useEffect(() => {
+    shownTaskIdRef.current = taskId;
+  }, [taskId]);
+
   function handleUpdate(updated: Task) {
-    setTask(updated);
+    setTask((shown) => (shown && shown.id === updated.id ? updated : shown));
     setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    // M4 fix-round-1 (MED-4): re-fetch the Improvement panel's confidence
+    // Re-fetch the Improvement panel's confidence
     // detail after every task edit, same tolerant-failure posture as the
     // initial load above (a failed refetch resolves to null rather than
     // surfacing an error) -- otherwise the panel keeps showing the
@@ -125,7 +132,13 @@ export default function TaskDetailPage() {
     // ever updates `improvementPanel`.
     void getTaskConfidenceDetail(updated.id)
       .catch(() => null)
-      .then((detail) => setImprovementPanel(detail));
+      .then((detail) => {
+        if (shownTaskIdRef.current === updated.id) setImprovementPanel(detail);
+      });
+  }
+
+  function handleDelete(deletedId: string) {
+    if (deletedId === shownTaskIdRef.current) goToBoard();
   }
 
   const boardUrl =
@@ -183,7 +196,7 @@ export default function TaskDetailPage() {
           improvementPanel={improvementPanel}
           aiHelpersEnabled={project.aiHelpersEnabled ?? false}
           onUpdate={handleUpdate}
-          onDelete={goToBoard}
+          onDelete={handleDelete}
           onClose={goToBoard}
           onError={(msg) => setError(msg)}
           teamId={project.teamId}

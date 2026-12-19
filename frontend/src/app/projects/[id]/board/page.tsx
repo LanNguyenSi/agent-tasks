@@ -425,14 +425,18 @@ export default function ProjectBoardPage() {
     return () => window.removeEventListener("keydown", handleKey);
   }, [selectedProjectId, showNewTask]);
 
+  // A request started in one task's modal can settle after the user closed it
+  // or opened another task. The list always takes the update; the open detail
+  // only when it is that same task, so a late answer neither replaces the
+  // modal now open nor brings back one that was closed.
   function handleTaskUpdate(updated: Task) {
     setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    setActiveTaskDetail(updated);
+    setActiveTaskDetail((open) => (open && open.id === updated.id ? updated : open));
   }
 
   function handleTaskDelete(taskId: string) {
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
-    setActiveTaskId(null);
+    setActiveTaskId((open) => (open === taskId ? null : open));
   }
 
   function clearFilters() {

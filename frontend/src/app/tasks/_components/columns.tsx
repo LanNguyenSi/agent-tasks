@@ -105,14 +105,14 @@ export const TASK_PAGE_COLUMNS: ColumnDef<EnrichedTask>[] = [
 
 // Handlers threaded from the page for the row actions: Promote and
 // Discard on backlog rows, Move to backlog (demote) on open rows.
-// `busyTaskId` disables the actions on the row whose action is in flight,
-// mirroring the disabled-while-busy pattern used throughout TaskDetail
+// `busyTaskIds` disables the actions on every row whose action is in flight
+// (actions on different rows can overlap), mirroring the disabled-while-busy pattern used throughout TaskDetail
 // (e.g. handleAdvance/advanceBusy).
 export interface BacklogRowActionHandlers {
   onPromote: (task: EnrichedTask) => void;
   onDiscard: (task: EnrichedTask) => void;
   onDemote: (task: EnrichedTask) => void;
-  busyTaskId: string | null;
+  busyTaskIds: ReadonlySet<string>;
 }
 
 // Row actions for the /tasks table, behind one "..." menu per row: Promote
@@ -185,7 +185,7 @@ function TaskRowActionsMenu({
   const status = normalizeStatus(task.status);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const busy = handlers.busyTaskId === task.id;
+  const busy = handlers.busyTaskIds.has(task.id);
   const triggerDisabled = busy && menuOpen;
 
   // Closing the menu removes the focused item, so focus goes back to the
