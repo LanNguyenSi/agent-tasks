@@ -12,6 +12,11 @@ up:
   reference per file (`docs/attachments.md`), so a backup is only
   consistent when the dump and the volume are taken close together.
 
+A third thing is not production state but a restore on a new host needs it:
+**the deployment `.env`**. The dump holds data encrypted with keys from it,
+so keep a copy of it off the host as well
+([step 3 of Backing up](#3-copy-both-off-the-host)).
+
 **This repo ships no backup automation.** There is no backup script and no
 scheduled job in the tree; running the commands below (or wiring them into
 a host cron or systemd timer, or pointing an external VPS snapshot service
@@ -178,6 +183,15 @@ scp "$BACKUP_DIR"/db-YYYY-MM-DD.sql "$BACKUP_DIR"/uploads-YYYY-MM-DD.tgz \
 ssh ops@<backup-host> 'ls -l /backups'
 ```
 
+Keep two more things off the host, because a restore on a new host needs
+them and neither artifact holds them:
+
+- **The deployment `.env`**, copied again whenever it changes. It holds the
+  production secrets in plain text, so store it like a secret (a password
+  manager or an encrypted store), not in a folder others can read.
+- **The deployed commit** of each pair: note the output of
+  `git rev-parse HEAD` from the deployment directory next to the two files.
+
 ## Restoring
 
 Restore order: **database first, then uploads**. Keep the backend stopped
@@ -202,14 +216,15 @@ Prerequisites, in this order:
 
 1. **The checkout** of the repository on the deploy host, at the commit
    that matches the dump (the app version that was deployed when the dump
-   was taken). `migrate` re-runs `prisma db push` on every start, so a
-   different commit applies, or refuses, a different schema on top of the
-   restored data.
+   was taken, noted in step 3 of Backing up). `migrate` re-runs
+   `prisma db push` on every start, so a different commit applies, or
+   refuses, a different schema on top of the restored data.
 2. **The deployment `.env`** next to `docker-compose.prod.yml`, with the
    same secrets as the lost host: `SESSION_SECRET`, and
    `GITHUB_TOKEN_ENCRYPTION_KEY` and `SSO_ENCRYPTION_KEY` where they were
    set (the dump holds data encrypted with them). The `.env` is in
-   neither artifact; keep a copy of it off the host with the backups.
+   neither artifact; it comes from the off-host copy that
+   [step 3 of Backing up](#3-copy-both-off-the-host) asks for.
 3. **The external `traefik` network** and a Traefik attached to it
    (`docs/self-hosting.md`, "Prerequisite: an external Traefik"). Without
    the network the `create` command below fails with `network traefik
@@ -361,8 +376,10 @@ A dump that was never restored is a hope, not a backup. About once a
 quarter, and after any change to the backup commands, restore the newest
 dump into a throwaway database next to the live one and judge the result.
 The probe never touches the `agent_tasks` database: it works on
-`restore_probe`, and the `trap` drops that database again on every way out
-of the block, a failed check included. The exit status of `psql` is not
+`restore_probe`, and the `trap` drops that database again when the block
+ends, a failed check included. An interrupted run (Ctrl-C, a closed
+terminal) can leave it behind, a partial copy of production data: then drop
+it with the command below the block. The exit status of `psql` is not
 enough (see step 2), so the block fails unless the dump has its completion
 marker, the restored database has as many tables as the dump has `CREATE
 TABLE` statements, and the tables hold rows. The block is a subshell and
@@ -371,27 +388,34 @@ open):
 
 ```bash
 (
-  dc() { docker compose -f docker-compose.prod.yml "$@"; }
+  probe_compose() { docker compose -f docker-compose.prod.yml "$@"; }
   PROBE=restore_probe
   DUMP=$(ls -1 "$BACKUP_DIR"/db-*.sql | tail -n 1)
   echo "probing $DUMP"
-  trap 'dc exec -T db dropdb -U agent_tasks --if-exists "$PROBE"' EXIT
+  trap 'probe_compose exec -T db dropdb -U agent_tasks --if-exists "$PROBE"' EXIT
   tail -n 10 "$DUMP" | grep -qx -- '-- PostgreSQL database dump complete' \
     || { echo "probe FAILED: no completion marker in $DUMP" >&2; exit 1; }
-  dc exec -T db dropdb -U agent_tasks --if-exists "$PROBE" || exit 1
-  dc exec -T db createdb -U agent_tasks -O agent_tasks "$PROBE" || exit 1
-  dc exec -T db psql -U agent_tasks -d "$PROBE" -v ON_ERROR_STOP=1 -q < "$DUMP" \
+  probe_compose exec -T db dropdb -U agent_tasks --if-exists "$PROBE" || exit 1
+  probe_compose exec -T db createdb -U agent_tasks -O agent_tasks "$PROBE" || exit 1
+  probe_compose exec -T db psql -U agent_tasks -d "$PROBE" -v ON_ERROR_STOP=1 -q < "$DUMP" \
     || { echo "probe FAILED: psql reported an error" >&2; exit 1; }
   WANT=$(grep -c '^CREATE TABLE ' "$DUMP")
-  GOT=$(dc exec -T db psql -U agent_tasks -d "$PROBE" -Atc \
+  GOT=$(probe_compose exec -T db psql -U agent_tasks -d "$PROBE" -Atc \
     "select count(*) from pg_tables where schemaname = 'public'")
-  ROWS=$(dc exec -T db psql -U agent_tasks -d "$PROBE" -Atc \
+  ROWS=$(probe_compose exec -T db psql -U agent_tasks -d "$PROBE" -Atc \
     "select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
   echo "tables in dump: $WANT, restored: $GOT, rows restored: $ROWS"
   [ "$WANT" = "$GOT" ] && [ "$ROWS" -gt 0 ] \
     || { echo "probe FAILED: table count differs or no rows" >&2; exit 1; }
   echo "probe OK"
 )
+```
+
+After an interrupted run:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T db \
+  dropdb -U agent_tasks --if-exists restore_probe
 ```
 
 The probe ends with `probe OK`; anything else is a failed probe, to be
