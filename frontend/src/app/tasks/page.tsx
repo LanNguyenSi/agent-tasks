@@ -220,34 +220,37 @@ function sameValues(a: readonly string[], b: readonly string[]): boolean {
 // trigger unmounts, and keyboard focus would fall to the document body. The
 // page answers one question about focus only, kept in this hook:
 //
-//   A row owns the focus from the moment its actions trigger receives focus
-//   (its menu and its discard dialog belong to the row) until focus lands on
-//   another element outside them, the user presses a pointer elsewhere, or
-//   the team changes. After any commit in which the owner row is no longer
-//   rendered, focus rests on the body and no dialog is open, focus goes to the
-//   place the owner had.
+//   The owner is the row whose actions trigger last held focus. One function
+//   derives it from document.activeElement: a row trigger makes its row the
+//   owner; any other element outside a menu or dialog ends the ownership; the
+//   body, a menu or a dialog leave it unchanged. It runs whenever focus
+//   arrives somewhere (focusin), after every commit, and after the hook's own
+//   focus call. A team change ends the ownership.
+//   After a commit in which the owner's row is not rendered, focus rests on
+//   the body and no dialog is open, focus goes to the owner's place.
 //
 // - The place: the ids of the rows above the owner, in table order, as of the
 //   last commit that rendered it. At the hand-over the ones still rendered
 //   are counted, so rows that left above it later are counted too. The
 //   count picks the trigger, clamped to the last one, or the results region
-//   when no trigger is left.
-// - Focus falling to the body without a move of the user (a disabled trigger
-//   loses focus, a removed node) keeps the owner. A press on the empty page,
-//   or focus on any other element, also while an action is in flight, ends it.
+//   when no trigger is left. The hand-over focuses with preventScroll, so a
+//   poll never scrolls the page.
+// - Focus falling to the body (a disabled trigger loses focus, a removed node)
+//   keeps the owner. Focus on any other element ends it, also while an action
+//   is in flight. Reading the active element at every commit and after the
+//   hook's own focus call covers a window without focus, where focusin does
+//   not fire.
 // - While a dialog is open nothing is handed over: the discard dialog may
 //   give focus back to a trigger that is gone, and its busy confirm button
 //   leaves focus on the body.
-// - The hand-over ends the ownership of the dropped row; the trigger that
-//   receives focus makes its own row the new owner. A row that is rendered
-//   again before the hand-over simply stays the owner.
-// - A list that drops the owner without any action (a poll) recovers the same
-//   way. The hand-over focuses with preventScroll so a poll never scrolls.
-// The decision runs in one effect after the commit: it reads the owner, the
-// triggers in the DOM, the active element and whether a dialog is open, and no
-// state of any row action. It never runs from a timer: in a real browser a
-// setTimeout(0) fires before React commits the removal, when the trigger is
-// still mounted and focused.
+// - A row that is rendered again before the hand-over simply stays the owner.
+// - No pointer event is read and no timer is used (in a real browser a
+//   setTimeout(0) fires before React commits the removal, when the trigger is
+//   still mounted and focused). Accepted gap, as on base: a press on the empty
+//   page does not end the ownership, so a later drop of the last owner moves
+//   focus from the body to its place.
+// The decision reads the owner, the triggers in the DOM, the active element
+// and whether a dialog is open, and no state of any row action.
 interface FocusOwner {
   id: string;
   /** Ids of the rows above the owner, in table order, at the last commit that rendered it. */
@@ -255,12 +258,6 @@ interface FocusOwner {
 }
 
 const ROW_TRIGGER = ".tasks-row-actions-btn";
-
-// The row's menu (portaled) and the dialogs belong to the owner: focus inside
-// them keeps the ownership, so the owner's discard dialog never ends it.
-function belongsToOwner(el: Element): boolean {
-  return el.closest('[role="menu"], [role="dialog"]') !== null;
-}
 
 function rowTriggers(): HTMLButtonElement[] {
   return Array.from(document.querySelectorAll<HTMLButtonElement>(ROW_TRIGGER));
@@ -272,31 +269,26 @@ function useRowFocusOwnership(
 ) {
   const ownerRef = useRef<FocusOwner | null>(null);
 
+  // The one function: the owner as a function of where focus is.
+  function readFocus(): void {
+    const el = document.activeElement;
+    if (!el || el === document.body) return;
+    const trigger = el.closest<HTMLElement>(ROW_TRIGGER);
+    if (trigger) {
+      const id = trigger.dataset.taskId ?? "";
+      const ids = rowTriggers().map((t) => t.dataset.taskId ?? "");
+      ownerRef.current = { id, above: ids.slice(0, ids.indexOf(id)) };
+      return;
+    }
+    // The row's menu (portaled) and the dialogs belong to the owner.
+    if (el.closest('[role="menu"], [role="dialog"]')) return;
+    ownerRef.current = null;
+  }
+
+  // Focus arriving somewhere: capturing, so no handler can hide it.
   useEffect(() => {
-    function onFocusIn(e: FocusEvent) {
-      const el = e.target instanceof Element ? e.target : null;
-      if (!el) return;
-      const trigger = el.closest<HTMLElement>(ROW_TRIGGER);
-      if (trigger) {
-        const id = trigger.dataset.taskId ?? "";
-        const ids = rowTriggers().map((t) => t.dataset.taskId ?? "");
-        ownerRef.current = { id, above: ids.slice(0, ids.indexOf(id)) };
-        return;
-      }
-      if (belongsToOwner(el)) return;
-      ownerRef.current = null;
-    }
-    function onPress(e: Event) {
-      const el = e.target instanceof Element ? e.target : null;
-      if (el && (el.closest(ROW_TRIGGER) || belongsToOwner(el))) return;
-      ownerRef.current = null;
-    }
-    document.addEventListener("focusin", onFocusIn, true);
-    document.addEventListener("pointerdown", onPress, true);
-    return () => {
-      document.removeEventListener("focusin", onFocusIn, true);
-      document.removeEventListener("pointerdown", onPress, true);
-    };
+    document.addEventListener("focusin", readFocus, true);
+    return () => document.removeEventListener("focusin", readFocus, true);
   }, []);
 
   // A team change ends the ownership: the rows belong to the team left.
@@ -306,6 +298,7 @@ function useRowFocusOwnership(
 
   // After every commit.
   useEffect(() => {
+    readFocus();
     const owner = ownerRef.current;
     if (!owner) return;
     const triggers = rowTriggers();
@@ -315,18 +308,17 @@ function useRowFocusOwnership(
       ownerRef.current = { id: owner.id, above: ids.slice(0, at) };
       return;
     }
-    // Focus elsewhere has ended the ownership already (the focus listener sees
-    // every focus event, capturing); this keeps the hand-over to a body that
-    // lost its focus, as the invariant says.
-    if (document.activeElement !== document.body) return;
+    // After readFocus the owner is set only while focus rests on the body or
+    // inside a menu or dialog; a dropped row's menu unmounts with it, so a
+    // dialog is the one thing left to wait for.
     if (document.querySelector('[role="dialog"]')) return;
-    // Focusing the target makes its own row the owner (the focus listener
-    // above), or ends the ownership when it is the results region.
     const still = new Set(ids);
     const place = owner.above.filter((id) => still.has(id)).length;
     const target = triggers[Math.min(place, triggers.length - 1)];
     if (target) target.focus({ preventScroll: true });
     else tableRegionRef.current?.focus({ preventScroll: true });
+    // The target's row is the new owner (the region ends the ownership).
+    readFocus();
   });
 }
 
@@ -471,7 +463,7 @@ function TasksPageInner() {
   // banner, so the inline Retry (which mounts in its place on the next
   // render) receives focus from the effect below, once it exists.
   const focusInlineRetryRef = useRef(false);
-  
+
   // ── Parse URL params ──────────────────────────────────────────
 
   const scope: Scope = (() => {

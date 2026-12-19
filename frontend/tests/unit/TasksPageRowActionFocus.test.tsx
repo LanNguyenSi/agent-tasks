@@ -4,10 +4,13 @@
  * (row focus ownership, src/app/tasks/page.tsx + the row menu in
  * _components/columns.tsx).
  *
- * A row owns the focus from the moment its actions trigger receives focus
- * (its menu and its discard dialog belong to the row) until focus lands on
- * another element outside them, the user presses a pointer elsewhere, or the
- * team changes. After a commit in which the owner row is no longer rendered,
+ * The owner is the row whose actions trigger last held focus, read from
+ * document.activeElement: a row trigger makes its row the owner, any other
+ * element outside a menu or dialog ends the ownership, the body, a menu or a
+ * dialog leave it unchanged (so a pointer press that moves no focus changes
+ * nothing, and a press on the empty page does not end it, as on base). It is
+ * read on focusin, after every commit and after the hook's own focus call; a
+ * team change ends it. After a commit in which the owner row is no longer rendered,
  * focus rests on the body and no dialog is open, focus goes to the place the
  * owner had: the trigger now holding its place (rows that left above it in the
  * meantime counted), or the results region when no trigger is left. Row
@@ -278,7 +281,8 @@ describe("/tasks row focus ownership: where focus goes when the owner row drops"
     await userEvent.tab();
     while (document.activeElement !== trigger("Row A")) await userEvent.tab();
     await userEvent.keyboard("{Enter}");
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Promote" }));
+    await screen.findByRole("menuitem", { name: "Promote" });
+    await userEvent.keyboard("{Enter}");
 
     await finish(server, ["A"]);
 
@@ -347,18 +351,88 @@ describe("/tasks row focus ownership: where focus goes when the owner row drops"
     await waitFor(() => expect(trigger("Row D")).toHaveFocus());
   });
 
-  it("a press on the trigger that already holds the focus keeps the ownership", async () => {
+  it("a press that moves no focus (a finger scroll) keeps the ownership: the drop still goes to the place", async () => {
     const server = fakeServer(ROWS);
     render(<TasksPage />);
-    await screen.findByRole("button", { name: "Actions for Row B" });
-    focusTrigger("Row B");
-    // Pressing the trigger again (it opens the menu) fires no focus event.
-    await userEvent.click(trigger("Row B"));
-    await screen.findByRole("menuitem", { name: "Promote" });
+    await screen.findByRole("button", { name: "Actions for Row C" });
+    focusTrigger("Row C");
+    fireEvent.pointerDown(document.body);
+    fireEvent.touchStart(document.body);
+    expect(trigger("Row C")).toHaveFocus();
 
-    await pollDropping(server, ["B"]);
+    await pollDropping(server, ["C"]);
 
-    await waitFor(() => expect(trigger("Row C")).toHaveFocus());
+    await waitFor(() => expect(trigger("Row D")).toHaveFocus());
+  });
+
+  it("a press on the empty page with the owner in the first row and a list that still has it: nothing moves", async () => {
+    const server = fakeServer(ROWS);
+    render(<TasksPage />);
+    await screen.findByRole("button", { name: "Actions for Row A" });
+    focusTrigger("Row A");
+    await userEvent.click(document.body);
+    expect(document.activeElement).toBe(document.body);
+
+    await poll(server);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("focus placed without a focusin event on an element that is no trigger ends the ownership: the drop moves nothing", async () => {
+    const server = fakeServer(ROWS);
+    render(<TasksPage />);
+    await screen.findByRole("button", { name: "Actions for Row C" });
+    focusTrigger("Row C");
+    // An unfocused window fires no focusin; the commit reads the active element.
+    const hide = (e: Event) => e.stopPropagation();
+    window.addEventListener("focusin", hide, true);
+    try {
+      act(() => search().focus());
+      await pollDropping(server, ["C"]);
+    } finally {
+      window.removeEventListener("focusin", hide, true);
+    }
+
+    expect(screen.queryByRole("button", { name: "Actions for Row C" })).toBeNull();
+    expect(search()).toHaveFocus();
+  });
+
+  it("without focusin events the hand-over's own focus call makes the receiving row the owner", async () => {
+    const server = fakeServer(ROWS);
+    render(<TasksPage />);
+    await screen.findByRole("button", { name: "Actions for Row C" });
+    const hide = (e: Event) => e.stopPropagation();
+    window.addEventListener("focusin", hide, true);
+    try {
+      focusTrigger("Row C");
+      await pollDropping(server, ["C"]);
+      await waitFor(() => expect(trigger("Row D")).toHaveFocus());
+      // A row appears above the new owner, then the new owner drops.
+      server.rows = [X, makeTask({ id: "t-n", title: "Row N" }), ...FIVE];
+      await poll(server);
+      await pollDropping(server, ["D"]);
+
+      // Rows N, A and B stay above it: the fourth trigger takes its place.
+      await waitFor(() => expect(trigger("Row E")).toHaveFocus());
+    } finally {
+      window.removeEventListener("focusin", hide, true);
+    }
+  });
+
+  it("a row that appears above the owner while focus rests on the body is counted in its place", async () => {
+    const server = fakeServer(ROWS);
+    render(<TasksPage />);
+    await screen.findByRole("button", { name: "Actions for Row D" });
+    focusTrigger("Row D");
+    act(() => (document.activeElement as HTMLElement).blur());
+    server.rows = [X, makeTask({ id: "t-n", title: "Row N" }), ...FIVE];
+    await poll(server);
+    expect(screen.getByRole("button", { name: "Actions for Row N" })).toBeInTheDocument();
+
+    await pollDropping(server, ["D"]);
+
+    // N, A, B and C stay above it: the fifth trigger takes its place.
+    await waitFor(() => expect(trigger("Row E")).toHaveFocus());
   });
 
   it("the open menu belongs to the row: a list that drops the row while the menu holds focus recovers", async () => {
@@ -422,7 +496,6 @@ describe("/tasks row focus ownership: what ends it", () => {
   // The owner's action is in flight; something ends the ownership; then a list
   // drops the row. Nothing may be pulled back to a row.
   it.each<[string, (server: Server) => Promise<void>, () => boolean]>([
-    ["a pointer press on the empty page", async () => void (await userEvent.click(document.body)), () => document.activeElement === document.body],
     ["focus on the search field", async () => void act(() => search().focus()), () => document.activeElement === search()],
     [
       "focus on the search field, then left for the empty page",
@@ -447,6 +520,18 @@ describe("/tasks row focus ownership: what ends it", () => {
 
     expect(screen.queryByRole("button", { name: "Actions for Row B" })).toBeNull();
     expect(stillThere()).toBe(true);
+  });
+
+  it("a press on the empty page does not end the ownership (accepted gap, as on base): the drop goes to the place", async () => {
+    const server = fakeServer(ROWS);
+    render(<TasksPage />);
+    await runRowAction("Row B", "Promote");
+    await userEvent.click(document.body);
+    expect(document.activeElement).toBe(document.body);
+
+    await pollDropping(server, ["B"]);
+
+    await waitFor(() => expect(trigger("Row C")).toHaveFocus());
   });
 
   it("focus falling to the body without a move of the user (a disabled trigger, a removed node) keeps the owner", async () => {
@@ -677,6 +762,18 @@ describe("/tasks discard dialog and row focus", () => {
     else await finish(server, [owner]);
 
     await waitFor(() => expect(trigger(expected)).toHaveFocus());
+  });
+
+  it("the dialog's backdrop cancels after a list dropped its row: focus goes to the place", async () => {
+    const server = fakeServer(ROWS);
+    render(<TasksPage />);
+    await openDiscard("Row B");
+    await pollDropping(server, ["B"]);
+    expect(onSomeTrigger()).toBe(false);
+
+    await userEvent.click(document.querySelector(".modal-overlay") as HTMLElement);
+
+    await waitFor(() => expect(trigger("Row C")).toHaveFocus());
   });
 
   it("another row's refresh moves no focus behind the open dialog while it is busy and focus is on the body", async () => {
