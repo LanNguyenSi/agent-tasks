@@ -104,9 +104,11 @@ const TEMPLATE_FIELD_DEFS: TemplateFieldDef[] = [
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-// A due date is stored as the viewer's local midnight: `toLocalDayInput`
-// (lib/time.ts) reads that day back out of the stored instant, so opening the
-// form and saving another field keeps the due date on the day it showed.
+// A due date is entered as the viewer's local midnight. `toLocalDayInput`
+// (lib/time.ts) reads the local day back out of the stored instant for the
+// date field; the save sends `dueAt` only when that day was changed, so a
+// stored instant the field cannot express (another zone, a time of day) is
+// never rewritten by saving another field.
 function toIsoDateOrNull(value: string): string | null {
   if (!value) return null;
   return new Date(`${value}T00:00:00`).toISOString();
@@ -516,11 +518,15 @@ function TaskDetailBody({
       // the URL was cleared, and leave it untouched when the URL is unchanged
       // (an agent may have set a number the URL alone does not encode).
       const prUrlChanged = prUrl !== (task.prUrl ?? null);
+      // dueAt follows the date field the same way: absent when the day is the
+      // one the stored instant shows, null when cleared, local midnight of the
+      // new day otherwise.
+      const dueAtChanged = editDueAt !== toLocalDayInput(task.dueAt);
       const updated = await updateTask(task.id, {
         title: editTitle.trim(),
         description: editDescription.trim() || null,
         priority: editPriority,
-        dueAt: toIsoDateOrNull(editDueAt),
+        ...(dueAtChanged ? { dueAt: toIsoDateOrNull(editDueAt) } : {}),
         branchName,
         prUrl,
         ...(prUrlChanged

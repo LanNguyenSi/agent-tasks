@@ -3,16 +3,17 @@
  * The due date round trip of the edit form (the part of the one-date-format
  * change that touches stored data): opening a task whose due date was entered
  * as Oct 25 shows that day in the date field and in the sidebar, and saving a
- * different field sends the stored due date back unchanged.
+ * different field leaves the stored due date out of the payload (it is sent
+ * only when the day in the field changed or was cleared).
  *
- * Before, the field cut the UTC string of the stored instant, so east of UTC
- * it showed the day before and every save moved the stored due date one day
- * earlier. CI runs in UTC, where neither shows up, so each case here sets its
+ * Before, the field cut the UTC string of the stored instant and every save
+ * sent it back, so east of UTC it showed the day before and every save moved
+ * the stored due date one day earlier. CI runs in UTC, where neither shows up, so each case here sets its
  * own time zone on both sides of UTC. Tests/unit/BoardA11y.test.tsx pins the
  * board card, tests/unit/time.test.ts pins the formats themselves.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../src/lib/api", () => ({
@@ -90,30 +91,75 @@ const baseProps = {
 // carries the year and no case needs a pinned clock.
 const DAY = "2035-10-25";
 
+async function saveAfterTitleEdit(task: Task, beforeSave?: () => void) {
+  updateTaskMock.mockResolvedValue(task);
+  render(<TaskDetail task={task} {...baseProps} initialEditing />);
+  beforeSave?.();
+  await userEvent.type(screen.getByDisplayValue("Fix the thing"), " too");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  const calls = await waitForCall(updateTaskMock);
+  expect(updateTaskMock).toHaveBeenCalledTimes(1);
+  return calls[0]![1] as Record<string, unknown>;
+}
+
 describe("TaskDetail due date round trip", () => {
   it.each([
     ["Europe/Berlin (east of UTC)", "Europe/Berlin"],
     ["America/New_York (west of UTC)", "America/New_York"],
     ["UTC (the CI zone)", "UTC"],
-  ])("keeps the day and the stored instant in %s", async (_label, tz) => {
+  ])("shows the day and leaves the stored instant alone in %s", async (_label, tz) => {
     process.env.TZ = tz;
-    // The instant the form stores for a date typed as Oct 25 here: local
-    // midnight, which is a different instant in every zone.
     const stored = new Date(`${DAY}T00:00:00`).toISOString();
-    updateTaskMock.mockResolvedValue(makeTask(stored));
 
+    const payload = await saveAfterTitleEdit(makeTask(stored), () => {
+      expect(screen.getByLabelText("Due Date")).toHaveValue(DAY);
+      expect(document.querySelector(".td-due-val")).toHaveTextContent("Oct 25, 2035");
+      // The sidebar's created date goes through the same short form.
+      expect(screen.getByText("May 1, 2019")).toBeInTheDocument();
+    });
+    expect("dueAt" in payload).toBe(false);
+  });
+
+  it.each([
+    // Entered in Berlin as Oct 25: a New York viewer reads Oct 24 and must
+    // not rewrite it to New York midnight.
+    ["entered in Berlin, saved in New York", "America/New_York", "2035-10-24T22:00:00.000Z"],
+    ["entered in New York, saved in Berlin", "Europe/Berlin", "2035-10-25T04:00:00.000Z"],
+    ["set through the API at UTC midnight", "Europe/Berlin", "2035-10-25T00:00:00.000Z"],
+    ["with a time of day", "America/New_York", "2035-10-25T15:30:00.000Z"],
+  ])("does not send dueAt for an unchanged field: %s", async (_label, tz, stored) => {
+    process.env.TZ = tz;
+
+    const payload = await saveAfterTitleEdit(makeTask(stored));
+
+    expect("dueAt" in payload).toBe(false);
+  });
+
+  it.each([
+    ["Europe/Berlin", "2035-10-24T22:00:00.000Z", "2035-10-25T22:00:00.000Z"],
+    ["America/New_York", "2035-10-25T04:00:00.000Z", "2035-10-26T04:00:00.000Z"],
+  ])("sends local midnight of a changed day in %s", async (tz, stored, expected) => {
+    process.env.TZ = tz;
+    updateTaskMock.mockResolvedValue(makeTask(stored));
     render(<TaskDetail task={makeTask(stored)} {...baseProps} initialEditing />);
 
-    expect(screen.getByLabelText("Due Date")).toHaveValue(DAY);
-    expect(document.querySelector(".td-due-val")).toHaveTextContent("Oct 25, 2035");
-    // The sidebar's created date goes through the same short form.
-    expect(screen.getByText("May 1, 2019")).toBeInTheDocument();
-
-    await userEvent.type(screen.getByDisplayValue("Fix the thing"), " too");
+    fireEvent.change(screen.getByLabelText("Due Date"), { target: { value: "2035-10-26" } });
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(updateTaskMock).toHaveBeenCalledTimes(1);
     const calls = await waitForCall(updateTaskMock);
-    expect(calls[0]![1]?.dueAt).toBe(stored);
+    expect(calls[0]![1]?.dueAt).toBe(expected);
+  });
+
+  it("sends null when the field is cleared", async () => {
+    process.env.TZ = "Europe/Berlin";
+    const stored = new Date(`${DAY}T00:00:00`).toISOString();
+    updateTaskMock.mockResolvedValue(makeTask(stored));
+    render(<TaskDetail task={makeTask(stored)} {...baseProps} initialEditing />);
+
+    fireEvent.change(screen.getByLabelText("Due Date"), { target: { value: "" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const calls = await waitForCall(updateTaskMock);
+    expect(calls[0]![1]).toHaveProperty("dueAt", null);
   });
 });
