@@ -3,7 +3,7 @@ type: module
 title: "frontend: Next.js UI"
 description: "App-router structure, the two independently-authored task list views, the backlog board column, and the hand-maintained confidence-scorer mirror."
 tags: [frontend, nextjs, ui, confidence, backlog]
-timestamp: 2026-12-20T07:54:04Z
+timestamp: 2026-12-20T11:08:54Z
 sources:
   - frontend/src/app
   - frontend/src/app/tasks/page.tsx
