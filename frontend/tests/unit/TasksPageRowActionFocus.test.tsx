@@ -700,6 +700,25 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
       },
     ],
     [
+      "focus leaves the row between the answer and the commit of the list that drops it: stays where the user put it",
+      async () => {
+        await focusTrigger("Row B");
+        let resolveList!: (value: never) => void;
+        mockGetTeamTasks.mockImplementationOnce(() => new Promise<never>((r) => (resolveList = r)));
+        await act(async () => createFlow.onTaskCreated?.());
+        const search = document.querySelector(".db-search-input") as HTMLElement;
+        await act(async () => {
+          resolveList(listResponse(without("B")) as never);
+          // The fetch continuation has run here; the commit is delivered when the act ends.
+          for (let i = 0; i < 4; i++) await Promise.resolve();
+          expect(trigger("Row B")).toBeInTheDocument();
+          search.focus();
+        });
+        await settle();
+        expect(where()).toBe("search");
+      },
+    ],
+    [
       "focus on another row's trigger, a list drops a different row: stays on that trigger",
       async (s) => {
         await focusTrigger("Row D");
@@ -815,7 +834,9 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
     server.gone.add("t-b");
     await poll();
     expect(screen.queryByRole("button", { name: at("Row B") })).toBeNull();
+    // It comes back in another place, so only its own trigger can be the target.
     server.gone.delete("t-b");
+    server.rows = [FIVE[1]!, ...without("B")];
     await poll();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Keep task" }));
