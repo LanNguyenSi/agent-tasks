@@ -138,9 +138,8 @@ export interface BacklogRowActionHandlers {
 // TASK_PAGE_COLUMNS), so no percentage-width scaling can clip the trigger.
 // Whether a rendered row gets a row-actions trigger: backlog or open. The
 // one definition of "actionable", shared by the column below and by the
-// page's row-action focus recovery (page.tsx), which locates the trigger
-// the removed row's slot now holds among `document`'s `.tasks-row-actions-btn`
-// (same row order as the actionable rows here).
+// page's focus hand-over (page.tsx), which treats a row whose status no
+// longer takes the actions like a row that left the list.
 export function isActionableRow(t: EnrichedTask): boolean {
   const status = normalizeStatus(t.status);
   return status === "backlog" || status === "open";
@@ -169,8 +168,12 @@ export function buildTaskPageColumns(
 
 // One "..." trigger + DropdownMenu panel (portaled to body) per actionable
 // row. Disabled while the row's action is in flight: every item of a busy
-// row is disabled, and once the menu is open the trigger follows suit so a
-// second click only ever closes it.
+// row is disabled. The trigger itself stays enabled, because a disabled
+// button loses keyboard focus (Chrome moves it to the body), so a busy row's
+// menu opened by keyboard keeps focus on the trigger and a second press
+// closes it. The trigger and the menu panel both carry `data-task-id`: the
+// page tells the row that holds focus (and a menu of another row or of the
+// account) apart by it, since the panel is not inside its row in the DOM.
 // The page's window-level shortcuts ("/" focuses search, "C" opens the create
 // flow, page.tsx) must not fire on a key typed inside the open menu; the
 // DropdownMenu panel isolates keydown while it is open (see its handleKeyDown),
@@ -186,15 +189,13 @@ function TaskRowActionsMenu({
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const busy = handlers.busyTaskIds.has(task.id);
-  const triggerDisabled = busy && menuOpen;
 
   // Closing the menu removes the focused item, so focus goes back to the
   // trigger instead of falling to the page: the row stays when the action
   // keeps it in the current filter, and the Discard confirm dialog returns
-  // focus to the trigger when it closes. When the action instead drops the
-  // row from the refreshed list (e.g. Promote under the Backlog chip), the
-  // trigger unmounts and the page's row-action focus recovery moves focus to
-  // the next row's trigger, the previous one, or the table region (page.tsx).
+  // focus to the trigger when it closes. When a refreshed list instead drops
+  // the row (e.g. Promote under the Backlog chip), the trigger unmounts and
+  // the page hands focus to the row's place (page.tsx).
   const run = (fn: (task: EnrichedTask) => void) => () => {
     setMenuOpen(false);
     menuBtnRef.current?.focus();
@@ -209,7 +210,7 @@ function TaskRowActionsMenu({
         ref={menuBtnRef}
         type="button"
         className="tasks-row-actions-btn"
-        disabled={triggerDisabled}
+        data-task-id={task.id}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-label={`Actions for ${task.title}`}
@@ -236,7 +237,7 @@ function TaskRowActionsMenu({
         onClose={() => setMenuOpen(false)}
         minWidth={180}
       >
-        <div role="menu" aria-label={`Actions for ${task.title}`}>
+        <div role="menu" aria-label={`Actions for ${task.title}`} data-task-id={task.id}>
           {status === "backlog" ? (
             <>
               <button

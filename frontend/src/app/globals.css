@@ -4604,11 +4604,6 @@ html[data-theme="light"] {
   color: var(--text);
 }
 
-.tasks-row-actions-btn:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
 /* Row-actions wrapper holding the "..." menu trigger, right-aligned in its
    cell. flex-wrap: wrap stays as a safety net for edge cases where the cell
    becomes too narrow (very narrow viewports, future wider triggers); with

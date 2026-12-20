@@ -1,28 +1,27 @@
 /** @vitest-environment jsdom */
 /**
- * /tasks page -- keyboard focus when a row action drops its row
- * (row-action focus recovery, src/app/tasks/page.tsx + the row menu in
+ * /tasks page -- keyboard focus when a list drops the row that holds it
+ * (focus hand-over, src/app/tasks/page.tsx + the row menu in
  * _components/columns.tsx).
  *
- * The row menu returns focus to its trigger when an item runs. When the
- * refreshed list drops the actioned row (Promote while the Backlog chip
- * filters, Move to backlog under the Open chip, Discard through the confirm
- * dialog), that trigger unmounts, so the page hands focus over instead of
- * letting it fall to the document body:
- *   - row gone, rows left      -> the next row's trigger (the one occupying
- *                                 the removed row's slot), or the previous
- *                                 row's trigger when it was the last row;
- *   - row gone, table now empty -> the results region (.tasks-table-region);
- *   - row still in the refreshed list -> focus stays on its own trigger;
- *   - focus moved elsewhere before the refresh lands -> stays where it is.
- * The hand-off runs from an effect after the commit that removed the row,
+ * One rule, no knowledge of actions: when an accepted list arrives, the page
+ * looks at which row holds the focus at that moment (its "..." trigger, an
+ * item of its own open menu, or an open discard dialog for it). If the new
+ * list has no actionable row for it any more (gone, or a status without the
+ * actions), the trigger unmounts and focus falls to the body, so the page
+ * hands it to the row's place once the list has committed:
+ *   - the trigger that follows the rows that stood above the row and are
+ *     still rendered, the last trigger when none follows, the results region
+ *     (.tasks-table-region) when no trigger is left;
+ *   - a row that stays in the list keeps focus on its own trigger;
+ *   - focus anywhere else (the body, another row, the search field, a menu of
+ *     the account, a dialog of another row) is never moved;
+ *   - nothing moves while a discard dialog is open (it is carried out when
+ *     the dialog closes), and not into another team's list.
+ * The hand-over runs from an effect after the commit that removed the row,
  * never from a timer scheduled next to setLoaded: a real browser fires such
- * a timer before React commits, while the actioned trigger is still mounted
- * and focused, and the "focus on the body" guard would then give up forever
- * (the "browser ordering" test pins exactly that window). A pending recovery
- * is consumed only by the action's own refresh (the fetch running under the
- * retryToken it bumped; a filter change must not consume it) and is dropped
- * when the action fails.
+ * a timer before React commits, while the trigger is still mounted and
+ * focused (the "browser ordering" test pins exactly that window).
  * The fake API drops the row from every list response after its PATCH, which
  * is what a filtered refresh does in the app.
  */
@@ -132,6 +131,43 @@ async function runRowAction(title: string, item: string): Promise<void> {
 /** Let any queued fetch commit and its effect run. */
 async function settle(): Promise<void> {
   await new Promise((r) => setTimeout(r, 50));
+}
+
+const idOf = (letter: string) => `t-${letter.toLowerCase()}`;
+
+/** A server whose list drops a row once its PATCH is answered. */
+function fakeServer(initial: Task[]) {
+  const inFlight = new Map<string, { done: (drop?: boolean) => void; fail: (message: string) => void }>();
+  // `rows` is what the next list answers with; `gone` ids are left out of it.
+  const server = { inFlight, lists: 0, rows: initial, gone: new Set<string>() };
+  mockGetTeamTasks.mockImplementation(async () => {
+    server.lists += 1;
+    return listResponse(server.rows.filter((r) => !server.gone.has(r.id)));
+  });
+  mockUpdateTask.mockImplementation(
+    (id: string) =>
+      new Promise<Task>((resolve, reject) => {
+        inFlight.set(id, {
+          done: (drop = true) => {
+            if (drop) server.gone.add(id);
+            resolve({ ...server.rows.find((r) => r.id === id)!, status: "open" });
+          },
+          fail: (message) => reject(new Error(message)),
+        });
+      }),
+  );
+  return server;
+}
+type Server = ReturnType<typeof fakeServer>;
+
+/** Let the given actions finish; wait for the refresh they start. */
+async function finish(server: Server, letters: string[], drop = true) {
+  const before = server.lists;
+  await act(async () => {
+    for (const l of letters) server.inFlight.get(idOf(l))!.done(drop);
+  });
+  await waitFor(() => expect(server.lists).toBeGreaterThan(before));
+  await settle();
 }
 
 beforeEach(() => {
@@ -336,10 +372,9 @@ describe("/tasks row action dropping its row: focus recovery", () => {
     await runRowAction("Row A", "Promote");
     await waitFor(() => expect(mockUpdateTask).toHaveBeenCalled());
 
-    // A priority chip is toggled while the PATCH is in flight; its fetch
-    // completes first but ran under the retryToken the action has not
-    // bumped, so it is not the action's refresh and must leave the pending
-    // recovery alone.
+    // A priority chip is toggled while the PATCH is in flight; its list
+    // still has Row A, so focus stays on its trigger, and the later list that
+    // drops it hands focus on.
     await act(async () => {
       nav.replace("/tasks?status=backlog&priority=HIGH");
     });
@@ -353,10 +388,10 @@ describe("/tasks row action dropping its row: focus recovery", () => {
     await waitFor(() => expect(trigger("Row B")).toHaveFocus());
   });
 
-  // A failed action never drops its row, so it must leave no pending
-  // recovery behind: a later refresh running under the token the failed
-  // action bumped (here the create flow's onTaskCreated bump) must not hand
-  // focus to the row that took the failed action's slot.
+  // A failed action never drops its row. With focus off the page afterwards,
+  // a later refresh that drops the row (here started by the create flow's
+  // onTaskCreated) must not hand focus to the row that took its slot: focus
+  // on the body is nobody's to move.
   async function failedActionLeavesNoRecovery(
     url: string,
     rows: () => Task[],
@@ -373,7 +408,7 @@ describe("/tasks row action dropping its row: focus recovery", () => {
     await action();
 
     expect(await screen.findByText("Action failed")).toBeInTheDocument();
-    // Focus moves off the page, then a token-matching refresh drops Row A.
+    // Focus moves off the page, then a refresh drops Row A.
     (document.activeElement as HTMLElement | null)?.blur();
     expect(document.activeElement).toBe(document.body);
     act(() => createFlow.onTaskCreated?.());
@@ -408,43 +443,6 @@ describe("/tasks row action dropping its row: focus recovery", () => {
 // Actions on different rows can overlap: each row keeps its own busy state, and
 // the discard dialog follows the row it was opened for.
 describe("/tasks overlapping row actions: busy state and discard dialog", () => {
-  const idOf = (letter: string) => `t-${letter.toLowerCase()}`;
-
-  /** A server whose list drops a row once its PATCH is answered. */
-  function fakeServer(rows: Task[]) {
-    const gone = new Set<string>();
-    const inFlight = new Map<string, { done: (drop?: boolean) => void; fail: (message: string) => void }>();
-    const server = { inFlight, lists: 0 };
-    mockGetTeamTasks.mockImplementation(async () => {
-      server.lists += 1;
-      return listResponse(rows.filter((r) => !gone.has(r.id)));
-    });
-    mockUpdateTask.mockImplementation(
-      (id: string) =>
-        new Promise<Task>((resolve, reject) => {
-          inFlight.set(id, {
-            done: (drop = true) => {
-              if (drop) gone.add(id);
-              resolve({ ...rows.find((r) => r.id === id)!, status: "open" });
-            },
-            fail: (message) => reject(new Error(message)),
-          });
-        }),
-    );
-    return server;
-  }
-  type Server = ReturnType<typeof fakeServer>;
-
-  /** Let the given actions finish; wait for the refresh they start. */
-  async function finish(server: Server, letters: string[], drop = true) {
-    const before = server.lists;
-    await act(async () => {
-      for (const l of letters) server.inFlight.get(idOf(l))!.done(drop);
-    });
-    await waitFor(() => expect(server.lists).toBeGreaterThan(before));
-    await settle();
-  }
-
   type Kind = { name: string; url: string; status: Task["status"]; item: string; discard: boolean };
   const KINDS: Kind[] = [
     { name: "Promote", url: "/tasks?status=backlog", status: "backlog", item: "Promote", discard: false },
@@ -528,6 +526,357 @@ describe("/tasks overlapping row actions: busy state and discard dialog", () => 
     else await finish(server, ["B"]);
 
     expect(screen.getByText(/Task "Row D" will be marked abandoned/)).toBeInTheDocument();
+  });
+});
+
+// One rule: when an accepted list drops the row that holds the focus, focus
+// goes to the row's place; in every other case a list moves no focus.
+describe("/tasks focus hand-over: a list drops the row that holds focus", () => {
+  const FIVE = ["A", "B", "C", "D", "E"].map((l) => makeTask({ id: idOf(l), title: `Row ${l}` }));
+  const poll = async () => {
+    await act(async () => createFlow.onTaskCreated?.());
+    await settle();
+  };
+  const focusTrigger = async (row: string) => {
+    await screen.findByRole("button", { name: `Actions for ${row}` });
+    act(() => trigger(row).focus());
+  };
+  /** Where focus is: a trigger or menu item by its label, else a name. */
+  function where(): string {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body) return "body";
+    if (el.classList.contains("tasks-table-region")) return "region";
+    if (el.classList.contains("db-search-input")) return "search";
+    return el.getAttribute("aria-label") ?? el.textContent ?? el.tagName;
+  }
+  const at = (row: string) => `Actions for ${row}`;
+  const without = (...letters: string[]) => FIVE.filter((r) => !letters.some((l) => idOf(l) === r.id));
+
+  afterEach(() => {
+    document.querySelectorAll("[data-test-foreign-menu]").forEach((n) => n.remove());
+  });
+
+  type Case = [name: string, run: (s: Server) => Promise<void>];
+  const CASES: Case[] = [
+    [
+      "A and D in flight, answered one after the other, focus on D: stays on D after A's refresh, on E after D's",
+      async (s) => {
+        await runRowAction("Row A", "Promote");
+        await runRowAction("Row D", "Promote");
+        await finish(s, ["A"]);
+        expect(where()).toBe(at("Row D"));
+        await finish(s, ["D"]);
+        expect(where()).toBe(at("Row E"));
+      },
+    ],
+    [
+      "A and D in flight, A's refresh already lacks D, focus on D: E, also after D's own answer",
+      async (s) => {
+        await runRowAction("Row A", "Promote");
+        await runRowAction("Row D", "Promote");
+        s.gone.add("t-d");
+        await finish(s, ["A"]);
+        expect(where()).toBe(at("Row E"));
+        await finish(s, ["D"]);
+        expect(where()).toBe(at("Row E"));
+      },
+    ],
+    [
+      "a poll drops the row before its action's answer: the row's place at that poll, unchanged after the answer",
+      async (s) => {
+        await runRowAction("Row B", "Promote");
+        s.gone.add("t-b");
+        await poll();
+        expect(where()).toBe(at("Row C"));
+        await finish(s, ["B"]);
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "a second action on the same row before the first one's refresh lands: the row's place",
+      async (s) => {
+        await runRowAction("Row B", "Promote");
+        let resolveList!: (value: never) => void;
+        mockGetTeamTasks.mockImplementationOnce(() => new Promise<never>((r) => (resolveList = r)));
+        await act(async () => s.inFlight.get("t-b")!.done());
+        await runRowAction("Row B", "Promote");
+        await act(async () => resolveList(listResponse(without("B")) as never));
+        await settle();
+        expect(where()).toBe(at("Row C"));
+        await act(async () => s.inFlight.get("t-b")!.done());
+        await settle();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "a poll drops a row no action ran on, focus on its trigger: the row's place",
+      async (s) => {
+        await focusTrigger("Row B");
+        s.gone.add("t-b");
+        await poll();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "the row's own menu is open with focus on an item, a list drops the row: the row's place",
+      async (s) => {
+        await userEvent.click(await screen.findByRole("button", { name: at("Row B") }));
+        await waitFor(() => expect(screen.getByRole("menuitem", { name: "Promote" })).toHaveFocus());
+        s.gone.add("t-b");
+        await poll();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "the row stays but its status no longer takes the actions (no trigger): the row's place",
+      async (s) => {
+        await focusTrigger("Row B");
+        s.rows = FIVE.map((r) => (r.id === "t-b" ? { ...r, status: "in_progress" as const } : r));
+        await poll();
+        expect(screen.queryByRole("button", { name: at("Row B") })).toBeNull();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "rows inserted above and the row dropped: the trigger after the rows that stood above it, not its old index",
+      async (s) => {
+        await focusTrigger("Row D");
+        const extra = ["N", "M"].map((l) => makeTask({ id: idOf(l), title: `Row ${l}` }));
+        s.rows = [...extra, ...without("D")];
+        await poll();
+        expect(where()).toBe(at("Row E"));
+      },
+    ],
+    [
+      "rows above it leave with it: the next row of those still rendered",
+      async (s) => {
+        await focusTrigger("Row C");
+        s.gone.add("t-a").add("t-c");
+        await poll();
+        expect(where()).toBe(at("Row D"));
+      },
+    ],
+    [
+      "focus on the empty page (a press next to the table), an action's refresh or a poll drops the row: stays on the body",
+      async (s) => {
+        await runRowAction("Row B", "Promote");
+        act(() => (document.activeElement as HTMLElement).blur());
+        await finish(s, ["B"]);
+        expect(where()).toBe("body");
+        await poll();
+        await userEvent.keyboard(" ");
+        await userEvent.keyboard(" ");
+        expect(where()).toBe("body");
+        expect(mockUpdateTask).toHaveBeenCalledTimes(1);
+      },
+    ],
+    [
+      "focus in a menu that is not the row's own (the account menu), the row drops: stays in that menu",
+      async (s) => {
+        await runRowAction("Row B", "Promote");
+        const menu = document.createElement("div");
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("data-test-foreign-menu", "");
+        menu.innerHTML = '<button role="menuitem" aria-label="Settings">Settings</button>';
+        document.body.append(menu);
+        act(() => (menu.firstElementChild as HTMLElement).focus());
+        await finish(s, ["B"]);
+        expect(where()).toBe("Settings");
+      },
+    ],
+    [
+      "focus moved to the search field, the row drops: stays there; leaving the field later and another list move nothing",
+      async (s) => {
+        await runRowAction("Row B", "Promote");
+        const search = document.querySelector(".db-search-input") as HTMLElement;
+        act(() => search.focus());
+        await finish(s, ["B"]);
+        expect(where()).toBe("search");
+        act(() => search.blur());
+        await poll();
+        s.gone.add("t-d");
+        await poll();
+        expect(where()).toBe("body");
+      },
+    ],
+    [
+      "focus on another row's trigger, a list drops a different row: stays on that trigger",
+      async (s) => {
+        await focusTrigger("Row D");
+        s.gone.add("t-b");
+        await poll();
+        expect(where()).toBe(at("Row D"));
+      },
+    ],
+    [
+      "a busy row's menu opened by keyboard: the trigger keeps focus and is not disabled, the items are, a second press closes it, and the row's place follows the drop",
+      async (s) => {
+        await runRowAction("Row B", "Promote");
+        await focusTrigger("Row B");
+        await userEvent.keyboard("{Enter}");
+        const item = await screen.findByRole("menuitem", { name: "Promote" });
+        await settle();
+        expect(item).toBeDisabled();
+        expect(trigger("Row B")).toBeEnabled();
+        expect(where()).toBe(at("Row B"));
+        await userEvent.keyboard("{Enter}");
+        expect(screen.queryByRole("menuitem")).toBeNull();
+        expect(where()).toBe(at("Row B"));
+        await userEvent.keyboard("{Enter}");
+        await screen.findByRole("menuitem", { name: "Promote" });
+        s.gone.add("t-b");
+        await poll();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+  ];
+  it.each(CASES)("%s", async (_name, run) => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await run(server);
+  });
+
+  it("moves focus without scrolling the page", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await focusTrigger("Row B");
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      server.gone.add("t-b");
+      await poll();
+      expect(where()).toBe(at("Row C"));
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  // The discard dialog counts as the row holding focus; nothing moves while it
+  // is open, and the hand-over is carried out when it closes, however it closes.
+  const CLOSES: Array<[string, (s: Server) => Promise<void>]> = [
+    ["Keep task", async () => void (await userEvent.click(screen.getByRole("button", { name: "Keep task" })))],
+    ["Escape", async () => void (await userEvent.keyboard("{Escape}"))],
+    ["a press on the backdrop", async () => void (await userEvent.click(document.querySelector(".modal-overlay")!))],
+    [
+      "a confirm that succeeds",
+      async (s) => {
+        await userEvent.click(screen.getByRole("button", { name: "Discard task" }));
+        await finish(s, ["B"]);
+      },
+    ],
+    [
+      "a confirm that fails",
+      async (s) => {
+        await userEvent.click(screen.getByRole("button", { name: "Discard task" }));
+        await act(async () => s.inFlight.get("t-b")!.fail("Backend says no"));
+        await settle();
+      },
+    ],
+  ];
+  async function openDialogFor(row: string) {
+    await runRowAction(row, "Discard");
+    await screen.findByRole("dialog");
+  }
+  it.each(CLOSES)(
+    "discard dialog of B open, a list drops B and later a row above it: nothing moves while it is open, the row's place after %s",
+    async (_name, close) => {
+      const server = fakeServer(FIVE);
+      render(<TasksPage />);
+      await openDialogFor("Row B");
+      server.gone.add("t-b");
+      await poll();
+      server.gone.add("t-a");
+      await poll();
+      expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+      await close(server);
+      await settle();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(where()).toBe(at("Row C"));
+    },
+  );
+
+  it("a busy discard dialog whose row a list drops keeps focus out of the list until it closes", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await openDialogFor("Row B");
+    await userEvent.click(screen.getByRole("button", { name: "Discard task" }));
+    await screen.findByRole("button", { name: /Please wait/ });
+    server.gone.add("t-b");
+    await poll();
+    expect(where()).not.toMatch(/^Actions for/);
+    await finish(server, ["B"]);
+    expect(where()).toBe(at("Row C"));
+  });
+
+  it("a later list that has the row again before the dialog closes: focus goes to the row's own trigger", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await openDialogFor("Row B");
+    server.gone.add("t-b");
+    await poll();
+    expect(screen.queryByRole("button", { name: at("Row B") })).toBeNull();
+    server.gone.delete("t-b");
+    await poll();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Keep task" }));
+    await settle();
+    expect(where()).toBe(at("Row B"));
+  });
+
+  it("a list that drops another row while the dialog of B is open moves no focus, before or after it closes", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await openDialogFor("Row B");
+    server.gone.add("t-d");
+    await poll();
+    await userEvent.click(screen.getByRole("button", { name: "Keep task" }));
+    await settle();
+    expect(where()).toBe(at("Row B"));
+  });
+
+  // A pending hand-over belongs to the team whose list dropped the row.
+  const TEAM2: Team = { ...TEAM, id: "team-2", name: "Other", slug: "other" };
+  const OTHER = ["X", "Y", "Z"].map((l) => makeTask({ id: `o-${l.toLowerCase()}`, title: `Row ${l}` }));
+  async function switchToOtherTeam(server: Server) {
+    mockGetTeams.mockResolvedValue([TEAM, TEAM2]);
+    mockGetTeamTasks.mockImplementation(async (id: string) =>
+      listResponse(id === "team-2" ? OTHER : server.rows.filter((r) => !server.gone.has(r.id))),
+    );
+    nav.reset("/tasks?status=backlog&teamId=team-1");
+    render(<TasksPage />);
+    return server;
+  }
+  it.each([
+    [
+      "the dialog of B is open when the team changes",
+      async () => {
+        await openDialogFor("Row B");
+      },
+      async (s: Server) => {
+        s.gone.add("t-b");
+        await poll();
+      },
+    ],
+    [
+      "an action on B is in flight when the team changes",
+      async () => {
+        await runRowAction("Row B", "Promote");
+      },
+      async () => {},
+    ],
+  ])("%s: no focus moves into the new team's list", async (_name, before, drop) => {
+    const server = await switchToOtherTeam(fakeServer(FIVE));
+    await before();
+    await drop(server);
+    await act(async () => {
+      nav.replace("/tasks?status=backlog&teamId=team-2");
+    });
+    await screen.findByRole("button", { name: at("Row Y") });
+    if (server.inFlight.has("t-b")) {
+      await act(async () => server.inFlight.get("t-b")!.done());
+    }
+    await settle();
+    expect(where()).toBe("body");
   });
 });
 
