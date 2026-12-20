@@ -932,6 +932,18 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
     expect(where()).toBe(at("Row E"));
   });
 
+  it("the dialog's row stays listed without a trigger and moves to the top, and a second list arrives: the place from the first list holds", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await openDialogFor("Row B");
+    server.rows = [{ ...FIVE[1]!, status: "in_progress" as const }, ...without("B")];
+    await poll();
+    await poll();
+    await userEvent.click(screen.getByRole("button", { name: "Keep task" }));
+    await settle();
+    expect(where()).toBe(at("Row C"));
+  });
+
   it("a list that drops another row while the dialog of B is open moves no focus, before or after it closes", async () => {
     const server = fakeServer(FIVE);
     render(<TasksPage />);
