@@ -29,17 +29,17 @@ import { Badge, type BadgeTone } from "../ui/Badge";
 import { Icon } from "../ui/Icon";
 import { PriorityLabel } from "../ui/PriorityLabel";
 import { calculateConfidence, resolveEffectiveThreshold, type TaskTypeThresholds } from "../../lib/confidence";
+// The card's due date is read from lib/time.ts (formatShortDate), never formatted here.
 import {
   normalizeStatus,
   isOverdue,
-  toDateLabel,
   getAssigneeName,
   PRIORITY_RANK,
 } from "../../lib/taskDisplay";
 import { DONE_BOARD_VISIBLE_LIMIT } from "../../lib/dashboardPrefs";
 import { buildBoardColumns, type BoardColumn } from "../../lib/boardColumns";
 import type { Task, TaskTemplate } from "../../lib/api";
-import { formatAbsoluteDate } from "../../lib/time";
+import { formatAbsoluteDate, formatShortDate } from "../../lib/time";
 import { apiTokensSettingsHref } from "../../lib/routes";
 
 /** The only statuses a column's + can hand to the create modal: the pipeline
@@ -144,7 +144,7 @@ const TaskCard = memo(function TaskCard({
     !isDone && `Spec ${confidence.score}, ${getConfidenceTier(confidence.score, effectiveThreshold)}`,
     task.prNumber != null && `Pull request #${task.prNumber}`,
     labels.length > 0 && `Labels: ${labels.join(", ")}`,
-    task.dueAt && `${overdue ? "Overdue, due" : "Due"} ${toDateLabel(task.dueAt)}`,
+    task.dueAt && `${overdue ? "Overdue, due" : "Due"} ${formatShortDate(task.dueAt)}`,
     hasAssignee && `Assigned to ${getAssigneeName(task)}`,
   ]
     .filter(Boolean)
@@ -211,7 +211,7 @@ const TaskCard = memo(function TaskCard({
               >
                 <Icon name="calendar" size={12} />
                 {overdue && <span className="db-card-due-word">Overdue</span>}
-                {toDateLabel(task.dueAt)}
+                {formatShortDate(task.dueAt)}
               </span>
             )}
             {hasAssignee && (

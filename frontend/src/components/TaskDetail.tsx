@@ -50,7 +50,7 @@ import { isResolvedBlocker } from "../lib/blockerStatus";
 import { isHttpUrl, parsePrNumberFromUrl } from "../lib/pr";
 import { buildSavedTemplateData } from "../lib/templateData";
 import type { TemplateDataEdits } from "../lib/templateData";
-import { formatRelativeTime, formatAbsoluteDate } from "../lib/time";
+import { formatRelativeTime, formatAbsoluteDate, toLocalDayInput } from "../lib/time";
 import ConfidenceBadge, { getConfidenceTier } from "./ConfidenceBadge";
 import ImprovementPanel from "./task-detail/ImprovementPanel";
 import Markdown from "./Markdown";
@@ -104,11 +104,9 @@ const TEMPLATE_FIELD_DEFS: TemplateFieldDef[] = [
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-function toDateInputValue(value: string | null): string {
-  if (!value) return "";
-  return value.slice(0, 10);
-}
-
+// A due date is stored as the viewer's local midnight: `toLocalDayInput`
+// (lib/time.ts) reads that day back out of the stored instant, so opening the
+// form and saving another field keeps the due date on the day it showed.
 function toIsoDateOrNull(value: string): string | null {
   if (!value) return null;
   return new Date(`${value}T00:00:00`).toISOString();
@@ -294,7 +292,7 @@ function TaskDetailBody({
     setEditTitle(task.title);
     setEditDescription(task.description ?? "");
     setEditPriority(task.priority);
-    setEditDueAt(toDateInputValue(task.dueAt));
+    setEditDueAt(toLocalDayInput(task.dueAt));
     setEditBranchName(task.branchName ?? "");
     setEditPrUrl(task.prUrl ?? "");
     setEditTaskType(task.templateData?.taskType ?? "");
@@ -420,7 +418,7 @@ function TaskDetailBody({
       editTitle !== task.title ||
       editDescription !== (task.description ?? "") ||
       editPriority !== task.priority ||
-      editDueAt !== toDateInputValue(task.dueAt) ||
+      editDueAt !== toLocalDayInput(task.dueAt) ||
       editBranchName !== (task.branchName ?? "") ||
       editPrUrl !== (task.prUrl ?? "") ||
       editTaskType !== (task.templateData?.taskType ?? "") ||

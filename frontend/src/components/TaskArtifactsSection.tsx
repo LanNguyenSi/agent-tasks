@@ -16,6 +16,7 @@ import CollapsibleSection from "./ui/CollapsibleSection";
 import { Icon } from "./ui/Icon";
 import InlineConfirmDelete from "./ui/InlineConfirmDelete";
 import { SkeletonList } from "./ui/Skeleton";
+import { formatAbsoluteDate } from "../lib/time";
 
 const TYPE_LABELS: Record<TaskArtifactType, string> = {
   build_log: "Build logs",
@@ -186,7 +187,7 @@ export default function TaskArtifactsSection({
                         <div className="ta-artifact-info">
                           <div className="ta-artifact-name">{a.name}</div>
                           <div className="ta-artifact-meta">
-                            {creatorLabel(a)} · {new Date(a.createdAt).toLocaleString()}
+                            {creatorLabel(a)} · {formatAbsoluteDate(a.createdAt)}
                             {a.sizeBytes > 0 ? ` · ${formatBytes(a.sizeBytes)}` : ""}
                             {a.mimeType ? ` · ${a.mimeType}` : ""}
                           </div>

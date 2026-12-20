@@ -11,6 +11,7 @@ import {
 import CollapsibleSection from "./ui/CollapsibleSection";
 import { Icon } from "./ui/Icon";
 import InlineConfirmDelete from "./ui/InlineConfirmDelete";
+import { formatAbsoluteDate } from "../lib/time";
 
 // Mirrors the backend cap and allowlist. The client check is a friendly
 // pre-flight only; the backend re-validates by magic-byte sniff.
@@ -285,7 +286,7 @@ export default function TaskAttachmentsSection({
                     <div className="tas-doc-info">
                       <div className="tas-doc-name">{a.name}</div>
                       <div className="tas-doc-meta">
-                        {creatorLabel(a)} · {new Date(a.createdAt).toLocaleString()}
+                        {creatorLabel(a)} · {formatAbsoluteDate(a.createdAt)}
                         {a.sizeBytes > 0 ? ` · ${formatBytes(a.sizeBytes)}` : ""}
                         {a.mimeType ? ` · ${a.mimeType}` : ""}
                       </div>

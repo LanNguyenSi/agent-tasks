@@ -2,7 +2,8 @@
 // Single source of truth for helpers that were previously duplicated in
 // dashboard/BoardView.tsx and dashboard/TaskListView.tsx.
 //
-// See also: lib/status.ts (STATUS_LABELS, STATUS_COLORS, KNOWN_STATUSES).
+// See also: lib/status.ts (STATUS_LABELS, STATUS_COLORS, KNOWN_STATUSES) and
+// lib/time.ts, the one place a date is formatted for display.
 
 import type { Task } from "./api";
 
@@ -15,15 +16,6 @@ export function normalizeStatus(s: string): string {
 export function isOverdue(task: Task): boolean {
   if (!task.dueAt || task.status === "done") return false;
   return new Date(task.dueAt).getTime() < Date.now();
-}
-
-/**
- * Format an ISO date string as YYYY-MM-DD for compact date display.
- * Returns "" when value is null.
- */
-export function toDateLabel(value: string | null): string {
-  if (!value) return "";
-  return value.slice(0, 10);
 }
 
 /** Human-readable assignee name for display in tables and cards. */

@@ -6,13 +6,25 @@
  * accessible description, all five column heads have the same structure, and
  * a click anywhere on the card or Enter / Space on the title opens it once.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BoardView from "../../src/components/dashboard/BoardView";
 import type { Task } from "../../src/lib/api";
 
-const DAY = 24 * 60 * 60 * 1000;
+/**
+ * The due-date labels are the viewer's local calendar day and drop the year
+ * when it is the current one, so the time zone and the clock are pinned here:
+ * CI runs in UTC, where a stored local midnight is not the day the owner
+ * entered. Europe/Berlin is east of UTC; the same pin in tests/unit/
+ * DueDateAcrossTimeZones.test.tsx covers the west side.
+ */
+process.env.TZ = "Europe/Berlin";
+const NOW = new Date("2026-06-15T09:00:00"); // local (Europe/Berlin)
+/** A due date three days ahead, stored as local midnight like the forms do. */
+const futureAt = new Date("2026-06-18T00:00:00").toISOString();
+/** A due date three days back, likewise. */
+const overdueAt = new Date("2026-06-12T00:00:00").toISOString();
 
 function task(over: Partial<Task> & { id: string; title: string; status: string }): Task {
   return {
@@ -85,8 +97,12 @@ describe("BoardView -- equal column heads", () => {
 });
 
 describe("BoardView -- card semantics", () => {
-  const overdueAt = new Date(Date.now() - 3 * DAY).toISOString();
-  const futureAt = new Date(Date.now() + 3 * DAY).toISOString();
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it("is an article whose h3 holds a button named by the title alone", () => {
     renderBoard([task({ id: "o-1", title: "Ship the board", status: "open", labels: ["backend"] })]);
@@ -104,17 +120,17 @@ describe("BoardView -- card semantics", () => {
     expect(description).toHaveAccessibleDescription(/Priority: High/);
     expect(description).toHaveAccessibleDescription(/Spec \d+, (complete|partial|thin)/);
     expect(description).toHaveAccessibleDescription(/Labels: backend, ux, docs/);
-    expect(description).toHaveAccessibleDescription(new RegExp(`Due ${futureAt.slice(0, 10)}`));
+    expect(description).toHaveAccessibleDescription(/\bDue Jun 18\b/);
     expect(description).not.toHaveAccessibleDescription(/Overdue/);
   });
 
   it("says Overdue in words, visibly and in the description, when the due date has passed", () => {
     renderBoard([task({ id: "o-1", title: "Late task", status: "open", dueAt: overdueAt })]);
     const button = screen.getByRole("button", { name: "Late task" });
-    expect(button).toHaveAccessibleDescription(new RegExp(`Overdue, due ${overdueAt.slice(0, 10)}`));
+    expect(button).toHaveAccessibleDescription(/Overdue, due Jun 12\b/);
     const due = document.querySelector(".db-card-due");
     expect(due).toHaveClass("db-card-due--overdue");
-    expect(due).toHaveTextContent(`Overdue${overdueAt.slice(0, 10)}`);
+    expect(due).toHaveTextContent("OverdueJun 12");
   });
 
   it("does not say Overdue for a done task past its due date or for a future one", () => {

@@ -66,7 +66,7 @@ function makeProject(over: Partial<Project> = {}): Project {
     notificationWebhookUrl: null,
     hasNotificationWebhookSecret: false,
     allowNonCreatorRespec: false,
-    createdAt: "2026-03-05T12:00:00",
+    createdAt: "2021-03-05T12:00:00",
     ...over,
   } as Project;
 }
@@ -101,10 +101,13 @@ describe("ProjectSettingsPage General card", () => {
     expect(
       screen.getByText("Slug").nextElementSibling,
     ).toHaveTextContent("gen-slug");
+    // Short form from lib/time.ts: month and day, plus the year because the
+    // fixture's year is not the current one. Noon local keeps the day stable
+    // in every time zone the runner may run in.
     const created = screen
       .getByText("Created")
       .nextElementSibling?.textContent ?? "";
-    expect(created).toContain("2026");
+    expect(created).toBe("Mar 5, 2021");
     expect(created).not.toContain("2024");
   });
 

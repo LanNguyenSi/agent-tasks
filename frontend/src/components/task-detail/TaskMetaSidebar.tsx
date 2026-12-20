@@ -16,7 +16,7 @@ import { Icon } from "@/components/ui/Icon";
 import { Button } from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import ClaimReassignPicker from "./ClaimReassignPicker";
-import { formatAbsoluteDate, formatDueDate } from "@/lib/time";
+import { formatAbsoluteDate, formatShortDate } from "@/lib/time";
 import { isHttpUrl } from "@/lib/pr";
 import { validateNewLabel } from "@/lib/labels";
 
@@ -446,7 +446,7 @@ export default function TaskMetaSidebar({
               title={formatAbsoluteDate(task.dueAt)}
             >
               <Icon name="calendar" size={12} aria-hidden />
-              {formatDueDate(task.dueAt)}
+              {formatShortDate(task.dueAt)}
               {overdue && " · Overdue"}
             </span>
           ) : (
@@ -457,11 +457,7 @@ export default function TaskMetaSidebar({
         {/* Created */}
         <span className="td-prop-label">Created</span>
         <span className="td-prop-value td-prop-value--muted num">
-          {new Date(task.createdAt).toLocaleDateString(undefined, {
-            year: "numeric",
-            month: "short",
-            day: "numeric",
-          })}
+          {formatShortDate(task.createdAt)}
         </span>
 
         {/* Spec score (label matches the badge's name; no "/100"). */}

@@ -9,6 +9,7 @@ import { acceptTeamInvite, declineTeamInvite, type TeamInvite } from "../../lib/
 import AlertBanner from "../ui/AlertBanner";
 import { Button } from "../ui/Button";
 import Card from "../ui/Card";
+import { formatShortDate } from "../../lib/time";
 
 const ROLE_LABEL: Record<TeamInvite["role"], string> = {
   ADMIN: "Admin",
@@ -69,7 +70,7 @@ export default function TeamInvitesSection({ invites, onResolved }: TeamInvitesS
                 <p className="settings-invite-meta">
                   Role: {ROLE_LABEL[invite.role]}. Invited by {invite.invitedBy.name ?? invite.invitedBy.login}
                   {invite.invitedBy.name ? ` (${invite.invitedBy.login})` : ""}. Open until{" "}
-                  {new Date(invite.expiresAt).toLocaleDateString()}.
+                  {formatShortDate(invite.expiresAt)}.
                 </p>
               </div>
               <div className="settings-invite-actions">
