@@ -18,6 +18,8 @@
  *     the account, a dialog of another row) is never moved;
  *   - nothing moves while a discard dialog is open (it is carried out when
  *     the dialog closes), and not into another team's list.
+ * Each accepted list carries a number; the pending hand-over is carried out
+ * only once the loaded list is the one that dropped the row or a later one.
  * The hand-over runs from an effect after the commit that removed the row,
  * never from a timer scheduled next to setLoaded: a real browser fires such
  * a timer before React commits, while the trigger is still mounted and
@@ -648,6 +650,42 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
       },
     ],
     [
+      "rows above it have no trigger (in progress, review), the row drops and a new row appears on top: the trigger after the row's place, not the new one",
+      async (s) => {
+        const p1 = makeTask({ id: "t-p1", title: "Row P1", status: "in_progress" });
+        const p2 = makeTask({ id: "t-p2", title: "Row P2", status: "review" });
+        s.rows = [p1, p2, ...FIVE.slice(1)];
+        await poll();
+        await focusTrigger("Row B");
+        s.rows = [makeTask({ id: idOf("N"), title: "Row N" }), p1, p2, ...FIVE.slice(2)];
+        await poll();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "the row above loses its trigger in the list that drops the focused row and a new row appears on top: the trigger after the row's place",
+      async (s) => {
+        await focusTrigger("Row B");
+        const a = { ...FIVE[0]!, status: "in_progress" as const };
+        s.rows = [makeTask({ id: idOf("N"), title: "Row N" }), a, ...FIVE.slice(2)];
+        await poll();
+        expect(where()).toBe(at("Row C"));
+      },
+    ],
+    [
+      "a list dropped the focused row and focus went to its place; focus then leaves the page and another list arrives: stays on the body",
+      async (s) => {
+        await focusTrigger("Row B");
+        s.gone.add("t-b");
+        await poll();
+        expect(where()).toBe(at("Row C"));
+        act(() => (document.activeElement as HTMLElement).blur());
+        s.gone.add("t-d");
+        await poll();
+        expect(where()).toBe("body");
+      },
+    ],
+    [
       "rows above it leave with it: the next row of those still rendered",
       async (s) => {
         await focusTrigger("Row C");
@@ -844,6 +882,56 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
     expect(where()).toBe(at("Row B"));
   });
 
+  // The PATCH answer that closes the dialog commits first; that commit's effects
+  // run in a later task. A list accepted in between still finds the dialog's
+  // row open, and the earlier effects must not consume its hand-over before
+  // that list has committed. The list is resolved from a MutationObserver, the
+  // microtask that follows the commit's DOM change; the page runs outside act
+  // so React schedules commit and effects as it does in a browser.
+  it("a list accepted between the commit that closes the dialog and that commit's effects: the row's place", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await openDialogFor("Row B");
+    await userEvent.click(screen.getByRole("button", { name: "Discard task" }));
+    await screen.findByRole("button", { name: /Please wait/ });
+    let resolveList!: (value: never) => void;
+    mockGetTeamTasks.mockImplementationOnce(() => new Promise<never>((r) => (resolveList = r)));
+    await act(async () => createFlow.onTaskCreated?.());
+
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const wasActEnvironment = env.IS_REACT_ACT_ENVIRONMENT;
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('[role="dialog"]')) return;
+      observer.disconnect();
+      resolveList(listResponse(without("B")) as never);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      server.inFlight.get("t-b")!.done();
+      await waitFor(() => expect(screen.queryByRole("button", { name: at("Row B") })).toBeNull());
+      await settle();
+      expect(where()).toBe(at("Row C"));
+    } finally {
+      observer.disconnect();
+      env.IS_REACT_ACT_ENVIRONMENT = wasActEnvironment;
+    }
+  });
+
+  it("one list drops both the row that holds focus and the row of the open dialog: the focused row's place wins", async () => {
+    const server = fakeServer(FIVE);
+    render(<TasksPage />);
+    await openDialogFor("Row B");
+    await userEvent.click(screen.getByRole("button", { name: "Discard task" }));
+    await screen.findByRole("button", { name: /Please wait/ });
+    // The busy dialog does not trap the keyboard: focus can sit on another row's trigger.
+    act(() => trigger("Row D").focus());
+    server.gone.add("t-b").add("t-d");
+    await poll();
+    await finish(server, ["B"]);
+    expect(where()).toBe(at("Row E"));
+  });
+
   it("a list that drops another row while the dialog of B is open moves no focus, before or after it closes", async () => {
     const server = fakeServer(FIVE);
     render(<TasksPage />);
@@ -877,6 +965,18 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
         s.gone.add("t-b");
         await poll();
       },
+      false,
+    ],
+    [
+      "the dialog of B is open when B is dropped and the team changes to the other one and back",
+      async () => {
+        await openDialogFor("Row B");
+      },
+      async (s: Server) => {
+        s.gone.add("t-b");
+        await poll();
+      },
+      true,
     ],
     [
       "an action on B is in flight when the team changes",
@@ -884,8 +984,9 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
         await runRowAction("Row B", "Promote");
       },
       async () => {},
+      false,
     ],
-  ])("%s: no focus moves into the new team's list", async (_name, before, drop) => {
+  ])("%s: no focus moves into the new team's list", async (_name, before, drop, back) => {
     const server = await switchToOtherTeam(fakeServer(FIVE));
     await before();
     await drop(server);
@@ -898,6 +999,16 @@ describe("/tasks focus hand-over: a list drops the row that holds focus", () => 
     }
     await settle();
     expect(where()).toBe("body");
+    if (back) {
+      // The pending hand-over was given up with the team change, so coming
+      // back to the first team moves nothing either.
+      await act(async () => {
+        nav.replace("/tasks?status=backlog&teamId=team-1");
+      });
+      await screen.findByRole("button", { name: at("Row A") });
+      await settle();
+      expect(where()).toBe("body");
+    }
   });
 });
 

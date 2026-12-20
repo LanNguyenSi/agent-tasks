@@ -49,6 +49,8 @@ type Scope = "all" | "open" | "mine" | "priority" | "review" | "done";
 /** One loaded page of the list, tagged with the team it was loaded for. */
 interface TeamTasksPage {
   teamId: string;
+  /** Acceptance order of the list: later lists carry a higher number. */
+  seq: number;
   projects: TeamTasksProject[];
   tasks: EnrichedTask[];
   filteredTotal: number;
@@ -243,17 +245,28 @@ function TasksPageSkeleton() {
 }
 
 /** The row that held keyboard focus when an accepted list dropped it: its
- *  task, and the tasks whose triggers stood above its own. */
+ *  task, the rows that stood above it (with or without a trigger), the team
+ *  and the acceptance number of the list that dropped it. */
 interface RowHandOver {
   taskId: string;
   teamId: string;
   above: string[];
+  seq: number;
 }
 
 const ROW_TRIGGER = ".tasks-row-actions-btn";
+const ROW_ID_PREFIX = "tasks-row-";
 
 function renderedRowTriggers(): HTMLElement[] {
   return Array.from(document.querySelectorAll<HTMLElement>(ROW_TRIGGER));
+}
+
+// Every rendered table row, trigger or not, top to bottom (the Table puts the
+// task's id on its row, see rowId below).
+function renderedRowIds(): string[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(`tr[id^="${ROW_ID_PREFIX}"]`)).map((tr) =>
+    tr.id.slice(ROW_ID_PREFIX.length),
+  );
 }
 
 // The task of the row that holds focus right now: focus on its actions
@@ -267,21 +280,25 @@ function focusedRowTaskId(): string | null {
 
 // Called for every accepted list, before it is stored, while the old rows are
 // still in the document. A row holds the focus when its trigger or its own menu
-// has it, or while the discard dialog is open for it. If such a row has a
-// trigger on screen and the new list has no actionable row for it (gone, or
-// its status no longer takes the actions), the row's place is returned; in
-// every other case focus is nobody's to move.
+// has it, or while the discard dialog is open for it; when one list drops both
+// the focused row and the dialog's row, the focused row wins. If such a row has
+// a trigger on screen and the new list has no actionable row for it (gone, or
+// its status no longer takes the actions), the rows that stood above it are
+// returned, so its place can be found once the list has committed; in every
+// other case focus is nobody's to move.
 function droppedRowHoldingFocus(
   next: readonly EnrichedTask[],
   discardId: string | null,
 ): { taskId: string; above: string[] } | null {
   const triggers = renderedRowTriggers();
+  const rows = renderedRowIds();
   for (const taskId of [focusedRowTaskId(), discardId]) {
     if (taskId === null) continue;
-    const at = triggers.findIndex((b) => b.dataset.taskId === taskId);
+    if (!triggers.some((b) => b.dataset.taskId === taskId)) continue;
+    const at = rows.indexOf(taskId);
     if (at < 0) continue;
     if (next.some((t) => t.id === taskId && isActionableRow(t))) continue;
-    return { taskId, above: triggers.slice(0, at).map((b) => b.dataset.taskId ?? "") };
+    return { taskId, above: rows.slice(0, at) };
   }
   return null;
 }
@@ -404,6 +421,7 @@ function TasksPageInner() {
   // committed. `discardTargetRef` mirrors the open discard dialog for the
   // fetch, whose closure does not follow later renders.
   const rowHandOverRef = useRef<RowHandOver | null>(null);
+  const listSeqRef = useRef(0);
   const discardTargetRef = useRef<EnrichedTask | null>(null);
   useEffect(() => {
     discardTargetRef.current = discardTarget;
@@ -560,10 +578,12 @@ function TasksPageInner() {
         }));
         // Before the list is stored, the old rows are still on screen: if the
         // row that holds focus is gone from this list, remember its place.
+        const seq = ++listSeqRef.current;
         const dropped = droppedRowHoldingFocus(tasks, discardTargetRef.current?.id ?? null);
-        if (dropped) rowHandOverRef.current = { ...dropped, teamId };
+        if (dropped) rowHandOverRef.current = { ...dropped, teamId, seq };
         setLoaded({
           teamId,
+          seq,
           projects: r.projects,
           tasks,
           filteredTotal: r.filteredTotal ?? r.tasks.length,
@@ -614,13 +634,16 @@ function TasksPageInner() {
 
   // Carry out the pending hand-over after the commit of the list that dropped
   // the row (its trigger is now really unmounted, so focus has fallen to the
-  // body; a timer next to setLoaded would fire before that commit). It waits
-  // while a discard dialog is open and runs again when the dialog closes; it
-  // gives up when the team changed, and moves nothing unless focus rests on
-  // the body, so it never pulls focus the user has put elsewhere. The place is
-  // worked out from what is rendered now: the row's own trigger if its list
-  // has it again, else the trigger that follows the rows that stood above it,
-  // else the last trigger, else the results region.
+  // body; a timer next to setLoaded would fire before that commit). An effect
+  // of an earlier commit may run between that list being accepted and its
+  // commit, so the entry waits until the loaded list is the one that dropped
+  // the row or a later one. It also waits while a discard dialog is open and
+  // runs again when the dialog closes; it gives up when the team changed, and
+  // moves nothing unless focus rests on the body, so it never pulls focus the
+  // user has put elsewhere. The place is worked out from what is rendered now:
+  // the row's own trigger if its list has it again, else the first trigger of
+  // a row after the last of the rows that stood above it and are still
+  // rendered, else the last trigger, else the results region.
   useEffect(() => {
     const pending = rowHandOverRef.current;
     if (!pending) return;
@@ -628,16 +651,19 @@ function TasksPageInner() {
       rowHandOverRef.current = null;
       return;
     }
+    if (loaded === null || loaded.seq < pending.seq) return;
     if (discardTarget !== null) return;
     rowHandOverRef.current = null;
     if (document.activeElement !== document.body) return;
     const triggers = renderedRowTriggers();
-    let at = triggers.findIndex((b) => b.dataset.taskId === pending.taskId);
-    if (at < 0) {
-      const lastAbove = triggers.map((b) => b.dataset.taskId ?? "").findLastIndex((id) => pending.above.includes(id));
-      at = Math.min(lastAbove + 1, triggers.length - 1);
+    let target = triggers.find((b) => b.dataset.taskId === pending.taskId);
+    if (!target) {
+      const rows = renderedRowIds();
+      const lastAbove = rows.findLastIndex((id) => pending.above.includes(id));
+      target =
+        triggers.find((b) => rows.indexOf(b.dataset.taskId ?? "") > lastAbove) ?? triggers[triggers.length - 1];
     }
-    (triggers[at] ?? tableRegionRef.current)?.focus({ preventScroll: true });
+    (target ?? tableRegionRef.current)?.focus({ preventScroll: true });
   }, [loaded, discardTarget, selectedTeamId]);
 
   // "/" focuses the search input, "C" opens the create flow (the New-task
@@ -1103,7 +1129,7 @@ function TasksPageInner() {
           aria-busy={isFetching || awaitingTeamPage || undefined}
           // tabIndex -1: a programmatic focus target for the keyboard focus
           // that would otherwise fall to the body when the row-action
-          // trigger or a Retry button unmounts (row-action focus recovery,
+          // trigger or a Retry button unmounts (the focus hand-over,
           // retryFetch, banner dismissal).
           ref={tableRegionRef}
           tabIndex={-1}
@@ -1157,6 +1183,7 @@ function TasksPageInner() {
                 )}
                 rows={pagedTasks}
                 rowKey={(t) => t.id}
+                rowId={(t) => `${ROW_ID_PREFIX}${t.id}`}
                 rowHref={(t) => taskHref(t.id, { from: listHref })}
                 sortKey={sort.column}
                 sortDirection={sort.direction === "asc" ? "ascending" : "descending"}
