@@ -10,12 +10,11 @@ import { StatusChip } from "../ui/StatusChip";
 import { PriorityLabel } from "../ui/PriorityLabel";
 import { Table, type ColumnDef } from "../ui/Table";
 import type { Task } from "../../lib/api";
-import { formatRelativeTime, formatAbsoluteDate } from "../../lib/time";
+import { formatRelativeTime, formatAbsoluteDate, formatShortDate } from "../../lib/time";
 import { readStoredSort, storeSort } from "../../lib/dashboardPrefs";
 import {
   normalizeStatus,
   getAssigneeName,
-  toDateLabel,
   PRIORITY_RANK,
 } from "../../lib/taskDisplay";
 
@@ -130,7 +129,7 @@ export const TASK_LIST_COLS: ColumnDef<Task>[] = [
     sortable: true,
     width: "13%",
     render: (t) => (
-      <span className="table-cell-secondary num">{t.dueAt ? toDateLabel(t.dueAt) : "—"}</span>
+      <span className="table-cell-secondary num">{t.dueAt ? formatShortDate(t.dueAt) : "—"}</span>
     ),
   },
   {

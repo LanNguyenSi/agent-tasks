@@ -15,6 +15,7 @@ import { Button } from "../../../components/ui/Button";
 import { SkeletonList } from "../../../components/ui/Skeleton";
 import { roleLabel } from "../../../lib/roleLabel";
 import { boardHref } from "../../../lib/routes";
+import { formatAbsoluteDate } from "../../../lib/time";
 import { AuthShell } from "../../../components/AuthShell";
 
 type ErrorCode = "invalid_token" | "consumed" | "expired" | "already_member" | "unknown";
@@ -166,7 +167,6 @@ function PreviewBody({
   accepting: boolean;
   onAccept: () => void;
 }) {
-  const expiresAtDate = new Date(preview.expiresAt);
   return (
     <div className="auth-form-grid">
       <p>
@@ -177,7 +177,7 @@ function PreviewBody({
         <li>
           Role: <strong>{roleLabel(preview.role)}</strong>
         </li>
-        <li>Expires: {expiresAtDate.toLocaleString()}</li>
+        <li>Expires: {formatAbsoluteDate(preview.expiresAt)}</li>
       </ul>
       <p className="auth-muted-line">
         Note: project membership grants access to tasks and PR operations on

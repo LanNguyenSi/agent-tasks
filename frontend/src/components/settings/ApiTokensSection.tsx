@@ -27,6 +27,7 @@ import FormField from "../ui/FormField";
 import Modal from "../ui/Modal";
 import ConnectAgentModal, { type UnseenSecret } from "../ConnectAgentModal";
 import { formatRelativeTime } from "./formatRelativeTime";
+import { formatShortDate } from "../../lib/time";
 import { TokenRevealBanner, type TokenReveals } from "./TokenReveal";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
@@ -387,7 +388,7 @@ export default function ApiTokensSection({
                           ? ` · last used ${formatRelativeTime(token.lastUsedAt)}`
                           : " · never used"}
                         {token.expiresAt
-                          ? ` · expires ${new Date(token.expiresAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`
+                          ? ` · expires ${formatShortDate(token.expiresAt)}`
                           : ""}
                       </p>
                     </div>

@@ -25,6 +25,7 @@ import { Button } from "../ui/Button";
 import Card from "../ui/Card";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import FormField from "../ui/FormField";
+import { formatShortDate } from "../../lib/time";
 
 const ROLE_LABEL: Record<TeamRole, string> = {
   ADMIN: "Admin",
@@ -443,7 +444,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
                           <p className="settings-member-name">{displayName(invite.user)}</p>
                           <p className="settings-member-meta">
                             {invite.user.login} · {ROLE_LABEL[invite.role]} · open until{" "}
-                            {new Date(invite.expiresAt).toLocaleDateString()}
+                            {formatShortDate(invite.expiresAt)}
                           </p>
                         </div>
                         <div className="settings-member-actions">

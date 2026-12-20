@@ -29,6 +29,7 @@ import FormField from "../../../../components/ui/FormField";
 import Select from "../../../../components/ui/Select";
 import { Skeleton, SkeletonList } from "../../../../components/ui/Skeleton";
 import { roleLabel } from "../../../../lib/roleLabel";
+import { formatAbsoluteDate, formatShortDate } from "../../../../lib/time";
 
 export default function ProjectMembersPage() {
   const params = useParams<{ id: string }>();
@@ -275,7 +276,7 @@ export default function ProjectMembersPage() {
                   <p className="mem-invite-role">{roleLabel(inv.role)}</p>
                   <p className="mem-invite-meta">
                     <InviteStatusBadge status={inv.status} /> Expires{" "}
-                    {new Date(inv.expiresAt).toLocaleString()}
+                    {formatAbsoluteDate(inv.expiresAt)}
                   </p>
                 </div>
                 {inv.status === "pending" && (
@@ -339,11 +340,7 @@ function MemberRow({ member }: { member: ProjectMember }) {
           <span className="member-role-badge">{roleLabel(member.role)}</span>
           <span>
             Joined{" "}
-            {new Date(member.joinedAt).toLocaleDateString(undefined, {
-              year: "numeric",
-              month: "short",
-              day: "numeric",
-            })}
+            {formatShortDate(member.joinedAt)}
           </span>
         </div>
       </div>

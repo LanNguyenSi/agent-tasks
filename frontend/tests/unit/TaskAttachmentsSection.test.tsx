@@ -90,6 +90,13 @@ describe("TaskAttachmentsSection rendering", () => {
     expect(download.getAttribute("href")).toBe("http://api.test/api/tasks/task-1/attachments/a-doc/raw");
   });
 
+  it("shows the created time in the absolute form, in English", async () => {
+    // Local noon: the same calendar day in every time zone.
+    const createdAt = new Date(2099, 0, 15, 12, 0).toISOString();
+    await renderExpanded({ initial: [att({ ...DOC, createdAt })] });
+    expect(screen.getByText(/January 15, 2099 at 12:00 PM/)).toBeInTheDocument();
+  });
+
   it("shows Delete only for attachments the viewer uploaded (canManageAll=false)", async () => {
     await renderExpanded();
     // IMG was uploaded by user-1 (the viewer) → delete affordance present.

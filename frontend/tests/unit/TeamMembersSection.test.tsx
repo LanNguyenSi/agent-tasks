@@ -51,7 +51,8 @@ const MEMBERS = [
 const INVITE: OpenTeamInvite = {
   id: "inv-1",
   role: "REVIEWER",
-  expiresAt: "2026-12-31T00:00:00Z",
+  // Local noon: the same calendar day in every time zone, in a year that is not the current one.
+  expiresAt: new Date(2099, 0, 15, 12, 0).toISOString(),
   createdAt: "2026-12-01T00:00:00Z",
   user: person("u-cy", "cy"),
   invitedBy: person("u-admin", "root"),
@@ -98,6 +99,7 @@ describe("what each role sees", () => {
     expect(screen.getByRole("button", { name: "Remove Ada Lovelace from the team" })).toBeInTheDocument();
     const invites = screen.getByRole("list", { name: "Open invitations" });
     expect(invites).toHaveTextContent("cy");
+    expect(invites).toHaveTextContent("open until Jan 15, 2099");
     expect(within(invites).getByRole("button", { name: "Withdraw the invitation to cy" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Login name" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Role" })).toBeInTheDocument();

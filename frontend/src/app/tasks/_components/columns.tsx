@@ -10,12 +10,12 @@
 // id-chip title cell, see tests/unit/TasksPageTitleCell.test.tsx) without
 // mounting the whole data-fetching page component.
 import type { Task } from "../../../lib/api";
-import { formatAbsoluteDate, formatRelativeTime } from "../../../lib/time";
+import { formatAbsoluteDate, formatRelativeTime, formatShortDate } from "../../../lib/time";
 import { StatusChip } from "../../../components/ui/StatusChip";
 import { PriorityLabel } from "../../../components/ui/PriorityLabel";
 import DropdownMenu from "../../../components/ui/DropdownMenu";
 import { type ColumnDef } from "../../../components/ui/Table";
-import { normalizeStatus, toDateLabel } from "../../../lib/taskDisplay";
+import { normalizeStatus } from "../../../lib/taskDisplay";
 import { STATUS_MUTED_IN_LIST } from "../../../lib/status";
 import { DEMOTE_LABEL, demoteBlockedHint } from "../../../lib/backlogDemote";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
@@ -82,7 +82,7 @@ export const TASK_PAGE_COLUMNS: ColumnDef<EnrichedTask>[] = [
     header: "Due",
     sortable: true,
     render: (t) => (
-      <span className="table-cell-secondary num">{t.dueAt ? toDateLabel(t.dueAt) : "—"}</span>
+      <span className="table-cell-secondary num">{t.dueAt ? formatShortDate(t.dueAt) : "—"}</span>
     ),
   },
   {

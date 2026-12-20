@@ -31,6 +31,7 @@ import GovernanceModeField, {
   type GovernanceMode,
 } from "../../../../components/projects/GovernanceModeField";
 import PresetEditor from "../../../../components/projects/PresetEditor";
+import { formatShortDate } from "../../../../lib/time";
 
 // Sensible starting presets offered when a project enables the template but
 // has none yet. Moved here from the dashboard along with this form.
@@ -257,16 +258,7 @@ export default function ProjectSettingsPage() {
                 )}
                 <div>
                   <p className="proj-meta-label">Created</p>
-                  <p className="proj-meta-value">
-                    {new Date(project.createdAt).toLocaleDateString(
-                      undefined,
-                      {
-                        year: "numeric",
-                        month: "short",
-                        day: "numeric",
-                      },
-                    )}
-                  </p>
+                  <p className="proj-meta-value">{formatShortDate(project.createdAt)}</p>
                 </div>
               </div>
             </div>

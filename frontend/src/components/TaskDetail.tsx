@@ -50,7 +50,7 @@ import { isResolvedBlocker } from "../lib/blockerStatus";
 import { isHttpUrl, parsePrNumberFromUrl } from "../lib/pr";
 import { buildSavedTemplateData } from "../lib/templateData";
 import type { TemplateDataEdits } from "../lib/templateData";
-import { formatRelativeTime, formatAbsoluteDate } from "../lib/time";
+import { formatRelativeTime, formatAbsoluteDate, toLocalDayInput } from "../lib/time";
 import ConfidenceBadge, { getConfidenceTier } from "./ConfidenceBadge";
 import ImprovementPanel from "./task-detail/ImprovementPanel";
 import Markdown from "./Markdown";
@@ -104,11 +104,11 @@ const TEMPLATE_FIELD_DEFS: TemplateFieldDef[] = [
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-function toDateInputValue(value: string | null): string {
-  if (!value) return "";
-  return value.slice(0, 10);
-}
-
+// A due date is entered as the viewer's local midnight. `toLocalDayInput`
+// (lib/time.ts) reads the local day back out of the stored instant for the
+// date field; the save sends `dueAt` only when that day was changed, so a
+// stored instant the field cannot express (another zone, a time of day) is
+// never rewritten by saving another field.
 function toIsoDateOrNull(value: string): string | null {
   if (!value) return null;
   return new Date(`${value}T00:00:00`).toISOString();
@@ -294,7 +294,7 @@ function TaskDetailBody({
     setEditTitle(task.title);
     setEditDescription(task.description ?? "");
     setEditPriority(task.priority);
-    setEditDueAt(toDateInputValue(task.dueAt));
+    setEditDueAt(toLocalDayInput(task.dueAt));
     setEditBranchName(task.branchName ?? "");
     setEditPrUrl(task.prUrl ?? "");
     setEditTaskType(task.templateData?.taskType ?? "");
@@ -420,7 +420,7 @@ function TaskDetailBody({
       editTitle !== task.title ||
       editDescription !== (task.description ?? "") ||
       editPriority !== task.priority ||
-      editDueAt !== toDateInputValue(task.dueAt) ||
+      editDueAt !== toLocalDayInput(task.dueAt) ||
       editBranchName !== (task.branchName ?? "") ||
       editPrUrl !== (task.prUrl ?? "") ||
       editTaskType !== (task.templateData?.taskType ?? "") ||
@@ -518,11 +518,15 @@ function TaskDetailBody({
       // the URL was cleared, and leave it untouched when the URL is unchanged
       // (an agent may have set a number the URL alone does not encode).
       const prUrlChanged = prUrl !== (task.prUrl ?? null);
+      // dueAt follows the date field the same way: absent when the day is the
+      // one the stored instant shows, null when cleared, local midnight of the
+      // new day otherwise.
+      const dueAtChanged = editDueAt !== toLocalDayInput(task.dueAt);
       const updated = await updateTask(task.id, {
         title: editTitle.trim(),
         description: editDescription.trim() || null,
         priority: editPriority,
-        dueAt: toIsoDateOrNull(editDueAt),
+        ...(dueAtChanged ? { dueAt: toIsoDateOrNull(editDueAt) } : {}),
         branchName,
         prUrl,
         ...(prUrlChanged
