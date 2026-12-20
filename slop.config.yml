@@ -1,0 +1,16 @@
+# Read by .github/workflows/workflow-guard.yml (slop-detector `workflow-slop`
+# pack). The step "npm audit gate (high/critical fail)" in audit.yml classifies
+# its own result and has two `set +e` windows, a form the pack does not model.
+# The digest below registers that one reviewed `run:` block. A changed
+# statement in the block turns the guard red until the new text is reviewed
+# and the new digest (printed by the finding) is entered here.
+# The digest does not cover the `env:` and `if:` of the step,
+# scripts/audit-gate.mjs or .github/audit-allowlist.json: a change there needs
+# its own review.
+packs:
+  workflow-slop: true
+
+workflow:
+  auditGateTemplates:
+    - name: npm-audit-gate
+      sha256: "8d09311582ac0087a64e6fb804180e4994f1312a5d26dadb43c342a503f55714"
