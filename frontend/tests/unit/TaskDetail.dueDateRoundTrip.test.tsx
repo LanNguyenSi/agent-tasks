@@ -8,9 +8,10 @@
  *
  * Before, the field cut the UTC string of the stored instant and every save
  * sent it back, so east of UTC it showed the day before and every save moved
- * the stored due date one day earlier. CI runs in UTC, where neither shows up, so each case here sets its
- * own time zone on both sides of UTC. Tests/unit/BoardA11y.test.tsx pins the
- * board card, tests/unit/time.test.ts pins the formats themselves.
+ * the stored due date one day earlier. CI runs in UTC, where neither shows up,
+ * so each case here sets its own time zone on both sides of UTC.
+ * tests/unit/BoardA11y.test.tsx pins the board card, tests/unit/time.test.ts
+ * pins the formats themselves.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
@@ -148,6 +149,21 @@ describe("TaskDetail due date round trip", () => {
 
     const calls = await waitForCall(updateTaskMock);
     expect(calls[0]![1]?.dueAt).toBe(expected);
+  });
+
+  it.each([
+    ["untouched", null, false],
+    ["with another day typed in", "2035-10-26", true],
+    ["cleared", "", true],
+  ])("asks before closing the edit form east of UTC: due date %s", async (_label, typed, prompts) => {
+    process.env.TZ = "Europe/Berlin";
+    const stored = new Date(`${DAY}T00:00:00`).toISOString();
+    render(<TaskDetail task={makeTask(stored)} {...baseProps} initialEditing />);
+
+    if (typed !== null) fireEvent.change(screen.getByLabelText("Due Date"), { target: { value: typed } });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByText("Discard changes?") !== null).toBe(prompts);
   });
 
   it("sends null when the field is cleared", async () => {

@@ -71,6 +71,18 @@ async function accept(): Promise<void> {
   await screen.findByText(/welcome aboard/i);
 }
 
+describe("the invite preview", () => {
+  it("names the expiry in the absolute form, in English", async () => {
+    // Local noon: the same calendar day in every time zone.
+    mockPreviewInvite.mockResolvedValue({
+      ...PREVIEW,
+      expiresAt: new Date(2099, 0, 15, 12, 0).toISOString(),
+    });
+    render(<InviteLandingPage />);
+    expect(await screen.findByText(/Expires: January 15, 2099 at 12:00 PM/)).toBeInTheDocument();
+  });
+});
+
 describe("accepting an invite", () => {
   it("routes to the project board, not the members page", async () => {
     await accept();

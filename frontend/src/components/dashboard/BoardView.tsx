@@ -29,7 +29,6 @@ import { Badge, type BadgeTone } from "../ui/Badge";
 import { Icon } from "../ui/Icon";
 import { PriorityLabel } from "../ui/PriorityLabel";
 import { calculateConfidence, resolveEffectiveThreshold, type TaskTypeThresholds } from "../../lib/confidence";
-// The card's due date is read from lib/time.ts (formatShortDate), never formatted here.
 import {
   normalizeStatus,
   isOverdue,

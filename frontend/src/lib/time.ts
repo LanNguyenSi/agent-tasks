@@ -1,5 +1,5 @@
 /**
- * The one place the UI turns a timestamp into text.
+ * The one place the UI formats a calendar date.
  *
  * Every displayed date goes through `formatShortDate` or `formatAbsoluteDate`
  * here with the fixed locale `DISPLAY_LOCALE`, so a browser set to another
@@ -16,10 +16,8 @@
 /** The UI is English-only: never format with the browser's locale. */
 const DISPLAY_LOCALE = "en-US";
 
-export type DateInput = string | Date;
-
-function asDate(value: DateInput): Date {
-  return value instanceof Date ? value : new Date(value);
+function asDate(value: string): Date {
+  return new Date(value);
 }
 
 /** A missing or unparseable timestamp: rendered as nothing, never as "NaN". */
@@ -49,7 +47,7 @@ const ABSOLUTE_DATE: Intl.DateTimeFormatOptions = {
  * expiry and invitation expiry. The day is the viewer's local calendar day,
  * which is the day a due date was entered as (local midnight).
  */
-export function formatShortDate(value: DateInput): string {
+export function formatShortDate(value: string): string {
   const date = asDate(value);
   if (isUnreadable(date)) return "";
   const options =
@@ -58,7 +56,7 @@ export function formatShortDate(value: DateInput): string {
 }
 
 /** Date and time in the absolute form: "October 25, 2026 at 6:06 PM". */
-export function formatAbsoluteDate(value: DateInput): string {
+export function formatAbsoluteDate(value: string): string {
   const date = asDate(value);
   if (isUnreadable(date)) return "";
   return new Intl.DateTimeFormat(DISPLAY_LOCALE, ABSOLUTE_DATE).format(date);
@@ -76,7 +74,8 @@ export function toLocalDayInput(value: string | null | undefined): string {
   if (isUnreadable(date)) return "";
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+  const year = String(date.getFullYear()).padStart(4, "0");
+  return `${year}-${month}-${day}`;
 }
 
 export function formatRelativeTime(iso: string): string {

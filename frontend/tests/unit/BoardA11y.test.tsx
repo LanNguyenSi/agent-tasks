@@ -15,8 +15,8 @@ import type { Task } from "../../src/lib/api";
 /**
  * The due-date labels are the viewer's local calendar day and drop the year
  * when it is the current one, so the time zone and the clock are pinned here:
- * CI runs in UTC, where a stored local midnight is not the day the owner
- * entered. Europe/Berlin is east of UTC; the same pin in tests/unit/
+ * CI runs in UTC, where the day shift east of UTC cannot be seen.
+ * Europe/Berlin is east of UTC; the same pin in tests/unit/
  * DueDateAcrossTimeZones.test.tsx covers the west side.
  */
 process.env.TZ = "Europe/Berlin";

@@ -83,6 +83,16 @@ describe("formatShortDate: the viewer's own local day", () => {
     },
   );
 
+  it.each(ZONES)(
+    "shows the new year in %s for Jan 1 of the next year (the UTC year is still the old one east of UTC)",
+    (tz) => {
+      withTimeZone(tz, () => {
+        expect(flat(formatShortDate(storedEnteredDay("2027-01-01")))).toBe("Jan 1, 2027");
+        expect(flat(formatShortDate(storedEnteredDay("2026-12-31")))).toBe("Dec 31");
+      });
+    },
+  );
+
   it("names the day before in a zone west of the zone the date was entered in", () => {
     // Entered as Oct 25 in Berlin (00:00 CEST = Oct 24, 22:00 UTC): a viewer in
     // Honolulu is still in Oct 24, and that is their local calendar day.
@@ -98,7 +108,7 @@ describe("formatShortDate: the viewer's own local day", () => {
   });
 
   it("returns nothing for a missing or unreadable timestamp", () => {
-    expect(formatShortDate(new Date("not a date"))).toBe("");
+    expect(formatShortDate("not a date")).toBe("");
     expect(formatShortDate(undefined as unknown as string)).toBe("");
   });
 });
@@ -157,6 +167,23 @@ describe("toLocalDayInput: the date field of the edit form", () => {
       });
     },
   );
+
+  it.each(ZONES)(
+    "keeps the month and the year of a due date on the first of a month and of a year in %s (%s)",
+    (tz) => {
+      withTimeZone(tz, () => {
+        for (const day of ["2026-11-01", "2026-12-31", "2027-01-01"]) {
+          expect(toLocalDayInput(storedEnteredDay(day))).toBe(day);
+        }
+      });
+    },
+  );
+
+  it("pads a short year to four digits so the date field accepts it", () => {
+    withTimeZone("UTC", () => {
+      expect(toLocalDayInput(storedEnteredDay("0026-10-25"))).toBe("0026-10-25");
+    });
+  });
 
   it("returns nothing for a missing or unreadable value", () => {
     expect(toLocalDayInput(null)).toBe("");
