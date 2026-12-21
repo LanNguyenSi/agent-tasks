@@ -309,7 +309,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
               <AlertBanner tone="danger" title="Could not reload your teams">
                 <p>Your team list may be out of date. Retry to reload it, or continue.</p>
               </AlertBanner>
-              <Button variant="secondary" size="sm" disabled={listReloading} onClick={() => onRetryListReload?.()}>
+              <Button variant="secondary" size="sm" disabled={listReloading || leaveInFlight} onClick={() => onRetryListReload?.()}>
                 {listReloading ? "Retrying…" : "Retry"}
               </Button>
             </div>
@@ -332,7 +332,7 @@ export default function TeamMembersSection({ team, currentUserId, onMemberRemove
           The people in this team.
           {isAdmin
             ? " Invite a person by their exact login name; they join when they accept the invitation."
-            : " Only team admins can invite or remove people."}
+            : " Only team admins can invite or remove other people. Members can leave on their own."}
         </p>
 
         <div ref={messageRef} tabIndex={-1} className="settings-member-messages">

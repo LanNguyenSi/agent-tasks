@@ -153,6 +153,14 @@ describe("what each role sees", () => {
     expect(screen.queryByRole("list", { name: "Open invitations" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Login name" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Remove / })).not.toBeInTheDocument();
+    expect(screen.getByText(/Only team admins can invite or remove other people\. Members can leave on their own\./)).toBeInTheDocument();
+  });
+
+  it("tells an admin how to invite and nothing about who may remove", async () => {
+    await renderSection("ADMIN");
+
+    expect(screen.getByText(/Invite a person by their exact login name/)).toBeInTheDocument();
+    expect(screen.queryByText(/Only team admins can invite or remove/)).not.toBeInTheDocument();
   });
 
   it("says so when there are no open invitations", async () => {
