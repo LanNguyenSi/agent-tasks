@@ -89,10 +89,9 @@ export interface BuildCspOptions {
 }
 
 /**
- * Builds the CSP directive string. Report-only for now (see middleware.ts):
- * the enforce flip (Content-Security-Policy instead of
- * Content-Security-Policy-Report-Only) is a follow-up task once report-only
- * has run clean in production for a burn-in period.
+ * Builds the CSP directive string. middleware.ts is the one place that
+ * decides whether it goes out as Content-Security-Policy (the default) or,
+ * with CSP_REPORT_ONLY=true, as Content-Security-Policy-Report-Only.
  */
 export async function buildCsp({ apiOrigin, nonce, allowDevEval }: BuildCspOptions): Promise<string> {
   const themeInitScriptHash = await getThemeInitScriptHash();
@@ -117,13 +116,20 @@ export async function buildCsp({ apiOrigin, nonce, allowDevEval }: BuildCspOptio
     // style-src 'unsafe-inline' is the standard trade-off (e.g. GitHub's
     // CSP does the same).
     ["style-src", ["'self'", "'unsafe-inline'"]],
-    // avatarUrl (GitHub OAuth and SSO OIDC picture claims) renders as a plain
-    // <img> on every authenticated page (AppHeader.tsx and others). GitHub
-    // avatars are served from avatars.githubusercontent.com, so that origin
-    // is allowlisted here. SSO deployments must add their own IdP's avatar
-    // origin (see docs/development.md) before the enforce flip, or SSO-linked
-    // avatars will be blocked once the header stops being report-only.
-    ["img-src", ["'self'", "data:", "https://avatars.githubusercontent.com"]],
+    // Images: avatarUrl (the GitHub login, or the OIDC `picture` claim of any
+    // single-sign-on identity provider) renders as a plain <img> on every
+    // authenticated page, and task descriptions and comments may embed
+    // images from any host through the markdown renderer, so every `https:`
+    // host is allowed. A plain `http:` host is not, except the API origin:
+    // attachment thumbnails and the preview load from the API
+    // (rawAttachmentUrl), which has its own origin when NEXT_PUBLIC_API_URL
+    // is not the frontend's.
+    ["img-src", ["'self'", "data:", "https:", apiOrigin]],
+    // read-excel-file inflates a large xlsx sheet in a `blob:` worker that
+    // fflate starts; without this the worker falls back to script-src and is
+    // refused, and the import dialog silently stays on the drop zone.
+    // script-src does not allow `blob:`: a blob URL can only run as a worker.
+    ["worker-src", ["'self'", "blob:"]],
     ["font-src", ["'self'"]],
     ["connect-src", ["'self'", apiOrigin]],
     ["frame-ancestors", ["'none'"]],

@@ -225,6 +225,13 @@ services:
       # target. Do not set it to the public origin: if the router split
       # ever changed, the route would then 302 to itself in a loop.
       API_URL: http://backend:3001
+      # The frontend sends its Content-Security-Policy enforcing. Set
+      # CSP_REPORT_ONLY=true in the deployment .env and recreate this
+      # container to send the same policy as Content-Security-Policy-Report-
+      # Only instead (violations are then only logged by the browser); any
+      # other value, empty included, enforces. Read by the running server per
+      # request, so no rebuild is needed. See docs/development.md.
+      CSP_REPORT_ONLY: ${CSP_REPORT_ONLY:-}
     depends_on:
       - backend
     # Probes the Next.js server itself. node:22-slim ships no curl/wget, but
