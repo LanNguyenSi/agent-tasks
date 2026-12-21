@@ -159,3 +159,30 @@ describe("muted text on the light wash stays >= 4.5:1", () => {
     });
   }
 });
+
+describe("finding code text on the dark wash stays >= 4.5:1", () => {
+  function darkHex(name: string): Rgb {
+    const m = new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`).exec(rootBlock);
+    expect(m, `dark --${name} must be a 6-digit hex`).not.toBeNull();
+    return hexRgb(m![1]!);
+  }
+
+  // The plain, warning and danger improvement panel, and the raised surface of
+  // the "Suggested rewrite" dialog.
+  const containers: Record<string, Rgb> = {
+    surface: darkHex("surface"),
+    "ip-root--warning": over(darkHex("warning"), 0.1, darkHex("surface")),
+    "ip-root--danger": over(darkHex("danger"), 0.1, darkHex("surface")),
+    "surface-raised": darkHex("surface-raised"),
+  };
+
+  it.each(Object.keys(containers))(".ip-findings-code text over the wash on %s", (name) => {
+    // The base rule is the dark rule: no dark override exists.
+    const base = /(?:^|\n)\.ip-findings-code\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const token = /(?:^|;|\n)\s*color:\s*var\(--([a-z-]+)\)\s*;/.exec(base)?.[1];
+    expect(token, ".ip-findings-code must set a colour token").toBeDefined();
+    const alpha = Number(/calc\((\d+)% \* var\(--wash-k\)\)/.exec(base)?.[1]) / 100;
+    const bg = over(hexRgb(defineIn(rootBlock, "wash")!), alpha, containers[name]!);
+    expect(ratio(darkHex(token!), bg), `.ip-findings-code on ${name}`).toBeGreaterThanOrEqual(4.5);
+  });
+});

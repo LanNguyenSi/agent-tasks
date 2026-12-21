@@ -5908,17 +5908,15 @@ html[data-theme="light"] .td-section-count {
 .ip-findings-code {
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
-  color: var(--muted);
+  color: var(--text-secondary);
   background: color-mix(in srgb, var(--wash) calc(6% * var(--wash-k)), transparent);
   border-radius: var(--radius-sm);
   padding: 0.05rem 0.3rem;
 }
 
-/* Light: --muted over the doubled black wash is 3.8 to 4.4:1 on the tinted
-   panels and the hover/active surfaces; --text-secondary stays above 5:1. */
-html[data-theme="light"] .ip-findings-code {
-  color: var(--text-secondary);
-}
+/* --muted over the washed code background falls below 4.5:1 on the tinted
+   panels, the raised modal surface and (light) the hover/active surfaces;
+   --text-secondary stays above 5:1 on all of them in both schemes. */
 
 .ip-findings-message {
   color: var(--text);
@@ -8072,11 +8070,12 @@ a.proj-chip:hover {
 
 .connect-agent-link {
   color: var(--link);
-  text-decoration: none;
+  text-decoration: underline;
 }
 
 .connect-agent-link:hover {
   text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 
 /* ── Teams page v2 ─────────────────────────────────────────────── */
@@ -8182,6 +8181,15 @@ a.proj-chip:hover {
   color: var(--muted);
   cursor: default;
   margin: 0;
+}
+
+/* A disabled button item (a row with a write in flight): no pointer, no hover
+   background, no danger colour. Beats both hover rules above by specificity. */
+button.app-dropdown-item:disabled,
+button.app-dropdown-item-danger:disabled {
+  color: var(--muted);
+  cursor: default;
+  background: transparent;
 }
 
 /* Why an item is disabled: a visible second line inside the item, so it
@@ -8407,6 +8415,12 @@ a.proj-chip:hover {
 .auth-muted-line {
   color: var(--muted);
   font-size: var(--text-xs);
+}
+
+/* A link inside a muted line is running text: underlined without relying on
+   colour alone. */
+.auth-muted-line a {
+  text-decoration: underline;
 }
 
 /* Mode-toggle text link at the bottom of the auth card. */

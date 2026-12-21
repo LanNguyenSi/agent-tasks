@@ -360,6 +360,48 @@ describe("leaving a team with claims still pending", () => {
     await waitFor(() => expect(router.replace.mock.calls.map((c) => c[0])).toEqual(["/projects"]));
   });
 
+  it("turns Retry off once Continue is moving on, so no further team list request starts", async () => {
+    const user = userEvent.setup();
+    const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
+    vi.mocked(getTeamMembers).mockResolvedValue([
+      {
+        id: "m-u-1",
+        userId: "u-1",
+        role: "HUMAN_MEMBER",
+        createdAt: "2026-01-01T00:00:00Z",
+        user: { id: "u-1", login: "lan", name: null, avatarUrl: null },
+      },
+    ]);
+    vi.mocked(removeTeamMember).mockResolvedValue({
+      projectMembershipsRemoved: 0,
+      claimsReleased: 0,
+      agentTokensRevoked: 0,
+      agentClaimsReleased: 0,
+      claimsPending: [{ taskId: "t-1", title: "Task", reason: "merge_in_progress", retryAfterSeconds: 30 }],
+    });
+    await renderPage("HUMAN_MEMBER", [makeTeam("HUMAN_MEMBER"), other]);
+    await screen.findByRole("list", { name: "Team members" });
+
+    mockGetTeams.mockRejectedValue(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: "Leave team" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave team" }));
+    await screen.findByText("Could not reload your teams");
+    // Before Continue the Retry works.
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+
+    const reload = deferred<Team[]>();
+    mockGetTeams.mockClear();
+    mockGetTeams.mockReturnValue(reload.promise);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toBeDisabled();
+    await user.click(retry);
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+
+    await act(async () => reload.resolve([other]));
+    await waitFor(() => expect(router.replace).toHaveBeenCalled());
+  });
+
   it("keeps the result when the reload failed, offers a Retry that clears the notice, and Continue still moves on", async () => {
     const user = userEvent.setup();
     const other = makeTeam("ADMIN", { id: "team-2", name: "Other", slug: "other" });
