@@ -98,12 +98,33 @@ describe("buildCsp", () => {
     );
 
     expect(directives["default-src"]).toEqual(["'self'"]);
-    expect(directives["img-src"]).toEqual(["'self'", "data:", "https://avatars.githubusercontent.com"]);
+    expect(directives["worker-src"]).toEqual(["'self'", "blob:"]);
     expect(directives["font-src"]).toEqual(["'self'"]);
     expect(directives["frame-ancestors"]).toEqual(["'none'"]);
     expect(directives["base-uri"]).toEqual(["'self'"]);
     expect(directives["object-src"]).toEqual(["'none'"]);
     expect(directives["form-action"]).toEqual(["'self'"]);
+  });
+
+  it.each([
+    ["https API origin", "https://api.example.com"],
+    ["http API origin on another port", "http://localhost:3001"],
+  ])("img-src allows https: hosts and the API origin (%s), nothing else over http", async (_name, apiOrigin) => {
+    const csp = await buildCsp({ apiOrigin, nonce: "test-nonce", allowDevEval: false });
+    const directives = Object.fromEntries(
+      csp.split("; ").map((d) => {
+        const [name, ...values] = d.split(" ");
+        return [name, values];
+      }),
+    );
+
+    expect(directives["img-src"]).toEqual(["'self'", "data:", "https:", apiOrigin]);
+  });
+
+  it("keeps script-src free of blob:, hosts and 'unsafe-inline' (blob: is for workers only)", async () => {
+    const csp = await buildCsp({ apiOrigin: "https://api.example.com", nonce: "test-nonce", allowDevEval: false });
+    const scriptSrc = csp.split("; ").find((d) => d.startsWith("script-src "));
+    expect(scriptSrc).toMatch(/^script-src 'self' 'nonce-test-nonce' 'sha256-[A-Za-z0-9+/=]+'$/);
   });
 
   it("includes the API origin in connect-src alongside 'self'", async () => {
@@ -236,7 +257,7 @@ describe("resolveApiOrigin re-export and config sharing (anti-drift)", () => {
     const { middleware: freshMiddleware } = await import("../../src/middleware");
     const { resolveApiOrigin: freshResolve } = await import("../../api-origin.mjs");
     const response = await freshMiddleware(new NextRequest("http://localhost:3100/dashboard"));
-    const header = response.headers.get("Content-Security-Policy-Report-Only");
+    const header = response.headers.get("Content-Security-Policy");
     const connectSrc = header
       ?.split(";")
       .map((d) => d.trim())
@@ -252,7 +273,7 @@ describe("resolveApiOrigin re-export and config sharing (anti-drift)", () => {
     const { middleware: freshMiddleware } = await import("../../src/middleware");
     const { default: nextConfig } = await import("../../next.config.mjs");
     const response = await freshMiddleware(new NextRequest("http://localhost:3100/dashboard"));
-    const header = response.headers.get("Content-Security-Policy-Report-Only");
+    const header = response.headers.get("Content-Security-Policy");
     const connectSrc = header
       ?.split(";")
       .map((d) => d.trim())
@@ -263,30 +284,89 @@ describe("resolveApiOrigin re-export and config sharing (anti-drift)", () => {
 });
 
 describe("middleware", () => {
-  it("sets Content-Security-Policy-Report-Only on the response, not the enforcing header", async () => {
+  const ENFORCING = "Content-Security-Policy";
+  const REPORT_ONLY = "Content-Security-Policy-Report-Only";
+  let ambientReportOnly: string | undefined;
+  beforeEach(() => {
+    ambientReportOnly = process.env.CSP_REPORT_ONLY;
+    delete process.env.CSP_REPORT_ONLY;
+  });
+  afterEach(() => {
+    if (ambientReportOnly === undefined) delete process.env.CSP_REPORT_ONLY;
+    else process.env.CSP_REPORT_ONLY = ambientReportOnly;
+  });
+
+  it("enforces by default: sets Content-Security-Policy with the nonce and hash, no report-only header", async () => {
     // Mutation probe: removing the header-setting line in src/middleware.ts
     // (or the CSP entry it depends on) turns this test red.
     const themeInitScriptHash = await getThemeInitScriptHash();
-    const request = new NextRequest("http://localhost:3100/dashboard");
-    const response = await middleware(request);
+    const response = await middleware(new NextRequest("http://localhost:3100/dashboard"));
 
-    const reportOnly = response.headers.get("Content-Security-Policy-Report-Only");
-    expect(reportOnly).toBeDefined();
-    expect(reportOnly).toContain("script-src 'self' 'nonce-");
-    expect(reportOnly).toContain(`'sha256-${themeInitScriptHash}'`);
-    expect(reportOnly).toContain("frame-ancestors 'none'");
-
-    // Not yet enforced in this PR -- the enforce flip is a follow-up.
-    expect(response.headers.get("Content-Security-Policy")).toBeNull();
+    const enforced = response.headers.get(ENFORCING);
+    expect(enforced).toContain("script-src 'self' 'nonce-");
+    expect(enforced).toContain(`'sha256-${themeInitScriptHash}'`);
+    expect(enforced).toContain("frame-ancestors 'none'");
+    expect(response.headers.get(REPORT_ONLY)).toBeNull();
   });
+
+  // Which input wins: only the exact value "true" selects report-only; every
+  // other value, an empty string and an unset variable enforce.
+  it.each([
+    ["true", REPORT_ONLY, ENFORCING],
+    ["false", ENFORCING, REPORT_ONLY],
+    ["TRUE", ENFORCING, REPORT_ONLY],
+    ["1", ENFORCING, REPORT_ONLY],
+    ["", ENFORCING, REPORT_ONLY],
+    [undefined, ENFORCING, REPORT_ONLY],
+  ])("CSP_REPORT_ONLY=%s sends only the %s header", async (value, present, absent) => {
+    if (value === undefined) delete process.env.CSP_REPORT_ONLY;
+    else process.env.CSP_REPORT_ONLY = value;
+
+    const response = await middleware(new NextRequest("http://localhost:3100/dashboard"));
+
+    expect(response.headers.get(present)).toContain("script-src 'self' 'nonce-");
+    expect(response.headers.get(absent)).toBeNull();
+  });
+
+  it("reads CSP_REPORT_ONLY per request: one loaded middleware serves both modes", async () => {
+    process.env.CSP_REPORT_ONLY = "true";
+    const reportOnly = await middleware(new NextRequest("http://localhost:3100/dashboard"));
+    delete process.env.CSP_REPORT_ONLY;
+    const enforced = await middleware(new NextRequest("http://localhost:3100/dashboard"));
+
+    expect(reportOnly.headers.get(REPORT_ONLY)).not.toBeNull();
+    expect(reportOnly.headers.get(ENFORCING)).toBeNull();
+    expect(enforced.headers.get(ENFORCING)).not.toBeNull();
+    expect(enforced.headers.get(REPORT_ONLY)).toBeNull();
+  });
+
+  it.each([
+    ["enforcing", undefined, ENFORCING],
+    ["report-only", "true", REPORT_ONLY],
+  ])(
+    "forwards the policy to Next under the same header name as the response (%s)",
+    async (_mode, value, headerName) => {
+      // Next reads the nonce for its own inline scripts from the request
+      // header; a name that differs from the response's would leave them
+      // unnonced.
+      if (value === undefined) delete process.env.CSP_REPORT_ONLY;
+      else process.env.CSP_REPORT_ONLY = value;
+
+      const response = await middleware(new NextRequest("http://localhost:3100/dashboard"));
+
+      const forwarded = response.headers.get(`x-middleware-request-${headerName.toLowerCase()}`);
+      expect(forwarded).toBe(response.headers.get(headerName));
+      expect(forwarded).toContain("'nonce-");
+    },
+  );
 
   it("uses a fresh nonce per request", async () => {
     const first = await middleware(new NextRequest("http://localhost:3100/dashboard"));
     const second = await middleware(new NextRequest("http://localhost:3100/dashboard"));
 
     const extractNonce = (value: string | null) => value?.match(/'nonce-([^']+)'/)?.[1];
-    const firstNonce = extractNonce(first.headers.get("Content-Security-Policy-Report-Only"));
-    const secondNonce = extractNonce(second.headers.get("Content-Security-Policy-Report-Only"));
+    const firstNonce = extractNonce(first.headers.get(ENFORCING));
+    const secondNonce = extractNonce(second.headers.get(ENFORCING));
 
     expect(firstNonce).toBeTruthy();
     expect(secondNonce).toBeTruthy();

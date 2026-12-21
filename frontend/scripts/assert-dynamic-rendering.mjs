@@ -51,8 +51,8 @@ if (unexpected.length > 0) {
       "\n\nThis app relies on per-request dynamic rendering (forced by `await headers()` " +
       "in src/app/layout.tsx) so Next applies the CSP nonce to its own injected inline " +
       "scripts. A route rendering statically means it now serves those scripts unnonced, " +
-      "which fails the Content-Security-Policy header silently (no console signal until " +
-      "the enforce flip, see docs/development.md). If you removed `await headers()` from " +
+      "which the enforced Content-Security-Policy header blocks, so the page does not " +
+      "hydrate (see docs/development.md). If you removed `await headers()` from " +
       "the root layout, restore it. If this is an intentional new static route, add it to " +
       "ALLOWLIST in scripts/assert-dynamic-rendering.mjs with a comment explaining why it " +
       "doesn't need the nonce.",

@@ -126,23 +126,40 @@ See [docs/architecture.md](architecture.md) for the repository layout and module
 
 ## Content-Security-Policy
 
-The frontend sends a `Content-Security-Policy-Report-Only` header (set in
+The frontend sends an enforcing `Content-Security-Policy` header (set in
 `frontend/src/middleware.ts`) on every response except its own static/image
-assets and the app's `/icon.svg` route. It's report-only: violations show
-up in the browser console, but nothing is blocked yet. `script-src` is
-`'self'` plus a per-request nonce (covers the RSC-hydration scripts
-Next.js itself injects) plus a sha256 hash of the one inline script the
-app renders (`THEME_INIT_SCRIPT` in `frontend/src/lib/theme.ts`, injected
-in `layout.tsx`); `style-src` allows `'unsafe-inline'` because React's
-`style={{...}}` prop compiles to an inline style attribute, which CSP
-hash/nonce sources don't cover. `img-src` allows
-`https://avatars.githubusercontent.com` for GitHub-connect avatars; a
-team-scoped SSO deployment must add its own IdP's avatar origin (wherever
-the OIDC `picture` claim resolves to) before the enforce flip, or
-SSO-linked avatars will be blocked once the header stops being
-report-only, and live verification of the policy must be re-run with a
-GitHub-linked user before shipping. See the module doc in
-`frontend/src/lib/csp.ts` for the full directive-by-directive rationale.
+assets and the app's `/icon.svg` route. The browser blocks what the policy
+does not allow. The directives, and what each allows and why:
+
+- `script-src` is `'self'` plus a per-request nonce (covers the
+  RSC-hydration scripts Next.js itself injects) plus a sha256 hash of the one
+  inline script the app renders (`THEME_INIT_SCRIPT` in
+  `frontend/src/lib/theme.ts`, injected in `layout.tsx`). It has no
+  `'unsafe-inline'`, no `blob:` and no host; `'unsafe-eval'` appears only
+  under `next dev`.
+- `worker-src` is `'self'` and `blob:`. Importing an xlsx file with a sheet
+  larger than 512 KB uncompressed makes the xlsx reader inflate it in a
+  worker started from a `blob:` URL; without this directive the worker falls
+  back to `script-src` and is refused, and the import dialog stays on the
+  drop zone without an error. `blob:` is allowed for workers only, never for
+  scripts.
+- `img-src` is `'self'`, `data:`, every `https:` host and the API origin
+  (`NEXT_PUBLIC_API_URL`). Avatars come from the GitHub login or from the
+  `picture` claim of whatever identity provider a team's single sign-on uses,
+  and task descriptions and comments may embed images from any host through
+  the markdown renderer, so the `https:` hosts are not listed one by one. The
+  API origin is listed because attachment thumbnails and the preview are
+  loaded from it, which is another origin than the frontend whenever
+  `NEXT_PUBLIC_API_URL` is not the frontend's own. A plain `http:` image
+  from any other host is blocked.
+- `connect-src` is `'self'` plus the API origin. `style-src` allows
+  `'unsafe-inline'` because React's `style={{...}}` prop compiles to an inline
+  style attribute, which CSP hash/nonce sources don't cover. `font-src` is
+  `'self'` (the fonts are vendored). `frame-ancestors` is `'none'`,
+  `object-src` is `'none'`, `base-uri` and `form-action` are `'self'`.
+
+See the module doc in `frontend/src/lib/csp.ts` for the full
+directive-by-directive rationale.
 
 The per-request nonce requires per-request dynamic rendering: Next.js only
 applies the nonce to its own injected inline scripts when the route isn't
@@ -154,20 +171,24 @@ the trade-off removed what had been a year-long public cache lifetime on
 otherwise-authenticated shells, which was a bigger problem than losing
 static prerendering.
 
-Enforcing the policy (switching the header to `Content-Security-Policy`,
-which will actually block violating requests) is a follow-up task, done
-once report-only has run clean in production for a burn-in period. It is
-not done yet. There is no `report-uri`/`report-to` collector wired up in
-this task, so violations only ever surface in an end user's own browser
-console -- there is no server-side visibility into report-only violations
-today. Until a collector exists (a prerequisite worth adding as part of
-the enforce-flip follow-up), "burn-in" means whoever flips the header
-manually spot-checks the browser console on a handful of named pages
-(the dashboard, a task detail page, and `/auth`) rather than watching an
-aggregate violation count.
+Turning the policy back to report-only: if an enforced directive breaks a
+deployment, set `CSP_REPORT_ONLY=true` in the deployment's `.env`
+(`docker-compose.prod.yml` hands it to the frontend service with an empty
+default) and recreate the frontend container
+(`docker compose -f docker-compose.prod.yml up -d frontend`). The same
+policy then goes out as `Content-Security-Policy-Report-Only`: nothing is
+blocked, and violations show up in the browser console. The running server
+reads the variable on every request, so the same image serves both modes and
+no rebuild is needed. Only the exact value `true` selects report-only; any
+other value, an empty value and an unset variable enforce. Remove the line
+(and recreate the container) once the cause is fixed. There is no
+`report-uri`/`report-to` collector, so violations are visible only in an end
+user's own browser console. A reverse proxy in front of the frontend may set
+its own policy header; the repository configures none, so check the live
+header once after a deploy.
 
 Changing the API origin (`NEXT_PUBLIC_API_URL`, which also feeds
-`connect-src`) requires rebuilding the frontend image: it's a build-arg
+`connect-src` and `img-src`) requires rebuilding the frontend image: it's a build-arg
 baked into the static output at `next build` time, not something that can
 be swapped by changing an environment variable on an already-built
 container.
