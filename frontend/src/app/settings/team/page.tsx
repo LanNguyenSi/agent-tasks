@@ -185,13 +185,48 @@ export default function TeamSettingsPage() {
   const errorForTeam =
     tokenError && tokenError.teamId === teamId ? tokenError.message : null;
 
-  // The sections only exist once loading is done, so the browser's own
-  // hash scroll (including a /settings#api-tokens redirect) finds nothing on
-  // arrival: scroll to the hash target here.
+  // Arriving with a hash (a link, /settings#api-tokens, a full load): the
+  // sections exist only once loading is done, and the page is tall enough to
+  // scroll to one only once the members and tokens are in. So wait until no
+  // section says it is still loading (role="status"), then scroll, at most
+  // once. A key or pointer press ends the wait for good, as does a scroll: the
+  // person is using the page and must not be pulled away from it.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const hashScrollRef = useRef<{ startY: number | null; over: boolean }>({ startY: null, over: false });
   useEffect(() => {
-    if (loading) return;
+    const wait = hashScrollRef.current;
     const id = window.location.hash.slice(1);
-    if (id) document.getElementById(id)?.scrollIntoView();
+    if (!id || wait.over) return;
+    wait.startY ??= window.scrollY;
+    const content = contentRef.current;
+    const observer = new MutationObserver(scrollWhenLoaded);
+    const release = () => {
+      observer.disconnect();
+      window.removeEventListener("keydown", end, true);
+      window.removeEventListener("pointerdown", end, true);
+    };
+    function end() {
+      hashScrollRef.current.over = true;
+      release();
+    }
+    function scrollWhenLoaded() {
+      if (content?.querySelector('[role="status"]')) return;
+      end();
+      const target = window.scrollY === hashScrollRef.current.startY ? document.getElementById(id) : null;
+      if (!target) return;
+      // Keep the section's heading clear of the sticky app and page headers.
+      const band = content?.closest("main")?.querySelector<HTMLElement>(".page-header");
+      target.style.scrollMarginTop =
+        `calc(var(--app-header-height) + ${band?.offsetHeight ?? 0}px + var(--space-4))`;
+      target.scrollIntoView();
+    }
+    window.addEventListener("keydown", end, true);
+    window.addEventListener("pointerdown", end, true);
+    if (!loading && content) {
+      observer.observe(content, { childList: true, subtree: true });
+      scrollWhenLoaded();
+    }
+    return release;
   }, [loading]);
 
   // Scroll spy: update active section based on the section currently in view.
@@ -296,7 +331,7 @@ export default function TeamSettingsPage() {
         </aside>
         )}
 
-        <div className="settings-content">
+        <div ref={contentRef} className="settings-content">
           {team && (
             <div className="settings-section-group">
               <p className="settings-group-eyebrow">General</p>
