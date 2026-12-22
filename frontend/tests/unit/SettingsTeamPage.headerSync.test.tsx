@@ -310,6 +310,41 @@ describe("/settings/team follows the header team", () => {
   });
 });
 
+describe("/settings/team opened with a section in the hash", () => {
+  it.each([
+    { hash: "#api-tokens", scrolledTo: 0, targets: ["api-tokens"] },
+    { hash: "#api-tokens", scrolledTo: 300, targets: [] },
+    { hash: "", scrolledTo: 0, targets: [] },
+  ])(
+    "'$hash', page at $scrolledTo px when the lists arrive: scrolls to $targets, once",
+    async ({ hash, scrolledTo, targets }) => {
+      const scroll = vi.mocked(Element.prototype.scrollIntoView);
+      const scrolled = () => scroll.mock.contexts.map((el) => (el as Element).id);
+      const tokens = deferred<AgentToken[]>();
+      mockGetAgentTokens.mockReturnValueOnce(tokens.promise);
+      nav.reset(`/settings/team?teamId=team-a${hash}`);
+      window.history.replaceState(null, "", `/settings/team${hash}`);
+      renderBoth();
+      expect(await screen.findByText("Loading tokens…")).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByText("Loading members…")).toBeNull());
+      expect(scrolled()).toEqual([]);
+
+      Object.defineProperty(window, "scrollY", { configurable: true, value: scrolledTo });
+      await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
+      await waitFor(() => expect(scrolled()).toEqual(targets));
+
+      // A later team switch loads again and does not scroll again.
+      pick("Beta");
+      expect(await screen.findByText("beta-bot")).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByText("Loading members…")).toBeNull());
+      expect(scrolled()).toEqual(targets);
+
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+      window.history.replaceState(null, "", "/");
+    },
+  );
+});
+
 describe("/settings/team ignores superseded loads of the same team", () => {
   it("an earlier failed load of B does not show its error while B's newer load is pending", async () => {
     renderBoth();

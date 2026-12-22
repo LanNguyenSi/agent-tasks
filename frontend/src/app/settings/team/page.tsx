@@ -185,13 +185,33 @@ export default function TeamSettingsPage() {
   const errorForTeam =
     tokenError && tokenError.teamId === teamId ? tokenError.message : null;
 
-  // The sections only exist once loading is done, so the browser's own
-  // hash scroll (including a /settings#api-tokens redirect) finds nothing on
-  // arrival: scroll to the hash target here.
+  // Arriving with a hash (a link, /settings#api-tokens, a full load): the
+  // sections exist only once loading is done, and the page is tall enough to
+  // scroll to one only once the members and tokens are in. So wait until no
+  // section says it is still loading (role="status"), then scroll once, unless
+  // the page has been scrolled in the meantime.
+  const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (loading) return;
     const id = window.location.hash.slice(1);
-    if (id) document.getElementById(id)?.scrollIntoView();
+    const content = contentRef.current;
+    if (!id || !content) return;
+    const startY = window.scrollY;
+    const observer = new MutationObserver(scrollWhenLoaded);
+    function scrollWhenLoaded() {
+      if (content?.querySelector('[role="status"]')) return;
+      observer.disconnect();
+      const target = window.scrollY === startY ? document.getElementById(id) : null;
+      if (!target) return;
+      // Keep the section's heading clear of the sticky app and page headers.
+      const band = content?.closest("main")?.querySelector<HTMLElement>(".page-header");
+      target.style.scrollMarginTop =
+        `calc(var(--app-header-height) + ${band?.offsetHeight ?? 0}px + var(--space-4))`;
+      target.scrollIntoView();
+    }
+    observer.observe(content, { childList: true, subtree: true });
+    scrollWhenLoaded();
+    return () => observer.disconnect();
   }, [loading]);
 
   // Scroll spy: update active section based on the section currently in view.
@@ -296,7 +316,7 @@ export default function TeamSettingsPage() {
         </aside>
         )}
 
-        <div className="settings-content">
+        <div ref={contentRef} className="settings-content">
           {team && (
             <div className="settings-section-group">
               <p className="settings-group-eyebrow">General</p>
