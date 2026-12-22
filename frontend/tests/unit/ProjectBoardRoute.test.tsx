@@ -40,7 +40,12 @@ vi.mock("../../src/lib/api", async () => {
 import ProjectLayout from "../../src/app/projects/[id]/layout";
 import ProjectBoardPage from "../../src/app/projects/[id]/board/page";
 import { ToastProvider } from "../../src/components/ui/Toast";
+import { withTeamList } from "./helpers/withTeamList";
 import { getCurrentUser, getTeams, getProject, getTasks, getTask, getWorkflows } from "../../src/lib/api";
+
+// The hub reads the shell's one team list (usePageTeams), so it needs the
+// shell's TeamListProvider around it, the way AppChrome mounts it.
+const ProjectLayoutWithTeams = withTeamList(ProjectLayout);
 
 const mockGetProject = vi.mocked(getProject);
 
@@ -69,9 +74,9 @@ const PROJECT = {
 function renderRoute() {
   return render(
     <ToastProvider>
-      <ProjectLayout>
+      <ProjectLayoutWithTeams>
         <ProjectBoardPage />
-      </ProjectLayout>
+      </ProjectLayoutWithTeams>
     </ToastProvider>,
   );
 }

@@ -13,7 +13,7 @@
  * the tab when it switches projects; the page has exactly one H1.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { waitForCall } from "./helpers/waitForCall";
 import userEvent from "@testing-library/user-event";
 import { ApiRequestError, type Project, type Team } from "../../src/lib/api";
@@ -36,8 +36,17 @@ vi.mock("../../src/lib/api", async () => {
   return { ...actual, getProject: vi.fn(), getProjects: vi.fn(), getTeams: vi.fn() };
 });
 
-import ProjectLayout from "../../src/app/projects/[id]/layout";
+import HubLayout from "../../src/app/projects/[id]/layout";
+import { LAST_TEAM_KEY } from "../../src/lib/currentTeam";
+import { withTeamList } from "./helpers/withTeamList";
+import { TeamListProvider, useTeamList } from "../../src/lib/teamList";
 import { getProject, getProjects, getTeams } from "../../src/lib/api";
+
+// The hub reads the shell's one team list (usePageTeams), so it needs the
+// shell's TeamListProvider around it, the way AppChrome mounts it. The
+// provider loads the list through getTeams, so the page's getTeams mock feeds
+// the picker exactly as the layout's own lookup used to.
+const ProjectLayout = withTeamList(HubLayout);
 
 const mockGetProject = vi.mocked(getProject);
 const mockGetProjects = vi.mocked(getProjects);
@@ -51,6 +60,21 @@ function proj(id: string, name: string, accessSource: "team" | "project" = "team
   return { id, teamId: "t-1", name, slug: id, accessSource } as Project;
 }
 
+// A later reload of the shell's list, the way an in-app membership change
+// triggers one, and the size of the list the shell holds.
+function ReloadTeams() {
+  const { teams, refreshTeams } = useTeamList();
+  return (
+    <button type="button" onClick={() => void refreshTeams()}>
+      Reload teams ({teams?.length ?? 0})
+    </button>
+  );
+}
+
+function TeamsReady() {
+  return useTeamList().teams === null ? null : <p>teams ready</p>;
+}
+
 function renderLayout(segment: string | null) {
   nav.segment = segment;
   render(
@@ -62,6 +86,7 @@ function renderLayout(segment: string | null) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   window.history.replaceState({}, "", "/projects/p-1");
   mockGetProject.mockResolvedValue({ id: "p-1", teamId: "t-1", name: "Project One", slug: "one" } as Project);
   mockGetTeams.mockResolvedValue([team("t-1")]);
@@ -345,17 +370,167 @@ describe("hub band project picker", () => {
     expect(mockGetProjects).toHaveBeenCalledWith("t-1");
   });
 
-  it("lists the current team's projects for a shared project when the user has other teams", async () => {
+  it.each([
+    ["the first team", null, "t-7"],
+    ["the remembered team", "t-8", "t-8"],
+  ])("lists the current team's projects for a shared project when the user has other teams: %s", async (_name, remembered, expected) => {
+    if (remembered) window.localStorage.setItem(LAST_TEAM_KEY, remembered);
     mockGetTeams.mockResolvedValue([team("t-7"), team("t-8")]);
     mockGetProject.mockResolvedValue({ ...proj("p-1", "Project One", "project"), teamId: "t-other" } as Project);
     renderLayout("board");
     await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
-    expect(mockGetProjects).toHaveBeenCalledWith("t-7");
+    expect(mockGetProjects).toHaveBeenLastCalledWith(expected);
   });
 
   it("offers the current project when the list fails or leaves it out", async () => {
     mockGetProjects.mockRejectedValue(new Error("boom"));
     await openPicker();
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Project One"]);
+  });
+
+  // The picker reads the shell's one team list instead of fetching its own, so
+  // opening a project page sends exactly one /api/teams request (the provider's),
+  // waits for it, and still shows the project when it cannot be loaded.
+  it("asks the shell for the team list once and adds no lookup of its own", async () => {
+    renderLayout("members");
+    await screen.findByRole("button", { name: "Switch project, current: Project One" });
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalledWith("t-1"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the shell's list before asking for projects", async () => {
+    let resolveTeams!: (teams: Team[]) => void;
+    mockGetTeams.mockReturnValue(
+      new Promise<Team[]>((resolve) => {
+        resolveTeams = resolve;
+      }),
+    );
+    renderLayout("members");
+    // The project shows while its team list is still loading, and the picker
+    // asks for no projects yet: an empty list is not "no team", so resolving
+    // now would fetch the shared projects under the wrong team.
+    expect(await screen.findByRole("button", { name: "Switch project, current: Project One" })).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetProjects).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveTeams([team("t-1")]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalledWith("t-1"));
+  });
+
+  it("falls back to the shared projects and still shows the project when the team list cannot be loaded", async () => {
+    let rejectTeams!: (reason: Error) => void;
+    mockGetTeams.mockReturnValue(
+      new Promise<Team[]>((_resolve, reject) => {
+        rejectTeams = reject;
+      }),
+    );
+    renderLayout("members");
+    // The list fails only after the project is shown, so the failure alone has
+    // to start the lookup.
+    expect(await screen.findByRole("heading", { level: 1, name: "Project One" })).toBeInTheDocument();
+    expect(mockGetProjects).not.toHaveBeenCalled();
+    await act(async () => {
+      rejectTeams(new Error("boom"));
+      await Promise.resolve();
+    });
+    // A failed list reads as empty: no team resolves, so the picker asks for
+    // the shared projects (no teamId) and the project stays on the page.
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
+    expect((await waitForCall(mockGetProjects))[0]).toEqual([undefined]);
+  });
+
+  it("asks for the shared projects when an empty team list is ready before the project", async () => {
+    mockGetTeams.mockResolvedValue([]);
+    let resolveProject!: (project: Project) => void;
+    mockGetProject.mockReturnValue(
+      new Promise<Project>((resolve) => {
+        resolveProject = resolve;
+      }),
+    );
+    nav.segment = "members";
+    render(
+      <TeamListProvider enabled>
+        <TeamsReady />
+        <HubLayout>
+          <p>tab body</p>
+        </HubLayout>
+      </TeamListProvider>,
+    );
+    await screen.findByText("teams ready");
+    await act(async () => {
+      resolveProject(proj("p-1", "Project One", "project"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
+    expect((await waitForCall(mockGetProjects))[0]).toEqual([undefined]);
+  });
+
+  it("retries a list that failed before the hub mounted, then asks for the team's projects", async () => {
+    mockGetTeams.mockRejectedValueOnce(new Error("boom"));
+    nav.segment = "members";
+    const shell = render(<TeamListProvider enabled>{null}</TeamListProvider>);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+
+    shell.rerender(
+      <TeamListProvider enabled>
+        <HubLayout>
+          <p>tab body</p>
+        </HubLayout>
+      </TeamListProvider>,
+    );
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
+    expect(mockGetTeams).toHaveBeenCalledTimes(2);
+    expect(mockGetProjects).toHaveBeenCalledTimes(1);
+    expect(mockGetProjects).toHaveBeenLastCalledWith("t-1");
+  });
+
+  it("follows a reloaded list that now has the project's team", async () => {
+    mockGetTeams.mockResolvedValueOnce([team("t-7")]).mockResolvedValueOnce([team("t-7"), team("t-1")]);
+    mockGetProjects.mockImplementation(async (teamId) =>
+      teamId === "t-1"
+        ? [proj("p-1", "Project One"), proj("p-2", "Project Two")]
+        : [proj("p-7", "Project Seven")],
+    );
+    nav.segment = "members";
+    render(
+      <ProjectLayout>
+        <ReloadTeams />
+      </ProjectLayout>,
+    );
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalledWith("t-7"));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Reload teams (1)" }));
+    await waitFor(() => expect(mockGetProjects).toHaveBeenLastCalledWith("t-1"));
+    await userEvent.click(screen.getByRole("button", { name: /Switch project/ }));
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      "Project One",
+      "Project Two",
+    ]);
+  });
+
+  it("asks for no projects again when a reload resolves the same team", async () => {
+    mockGetTeams.mockResolvedValueOnce([team("t-1")]).mockResolvedValueOnce([team("t-1"), team("t-2")]);
+    nav.segment = "members";
+    render(
+      <ProjectLayout>
+        <ReloadTeams />
+      </ProjectLayout>,
+    );
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
+
+    await userEvent.click(await screen.findByRole("button", { name: "Reload teams (1)" }));
+    await screen.findByRole("button", { name: "Reload teams (2)" });
+    expect(mockGetProjects).toHaveBeenCalledTimes(1);
+    expect(mockGetProjects).toHaveBeenLastCalledWith("t-1");
   });
 });

@@ -5,7 +5,8 @@
  *
  * AppChrome owns it (`TeamListProvider`): one `getTeams()` request per shell
  * mount, read by the header (through AppChrome) and by the team-scoped pages
- * (/home, /projects, /tasks, /settings/team) through `usePageTeams`. Pages no
+ * (/home, /projects, /projects/[id] (the project hub layout), /tasks,
+ * /settings/team) through `usePageTeams`. Pages no
  * longer fetch their own copy, so the header and a page always resolve the
  * current team from the same list.
  *
