@@ -30,8 +30,10 @@
 #      present; the health route never touches it), that the backend process
 #      is not root (`id -u` in the container is not 0) and can create and
 #      remove a file in /app/uploads as that user (the volume is fresh, so
-#      this checks the ownership the image gives a new volume), and that the
-#      backend never restarted;
+#      this checks the ownership the image gives a new volume), that the
+#      backend image holds no npm cache under /root/.npm (looked up as uid 0,
+#      since the image's own user cannot read /root), and that the backend
+#      never restarted;
 #   4. always tears the project, its volumes and its images down.
 # On any failure it dumps the logs of the service that failed and exits 1.
 #
@@ -54,7 +56,8 @@
 # being unwritable for the non-root user); removing `USER node` from the backend prod stage (or from
 # Dockerfile.migrate),
 # or writing the migrate user as `USER 0000`, MUST turn it red at the non-root
-# steps.
+# steps; a backend prod stage that keeps npm's download cache MUST turn it red
+# at the npm-cache step (which reads the final filesystem only, not the layers).
 #
 # Usage: tools/backend-docker-smoke.sh
 # Env overrides (all optional): SMOKE_PROJECT_PREFIX, MIGRATE_TIMEOUT_SECS,
@@ -391,10 +394,27 @@ if ! upload_out=$(docker exec "${backend_cid}" sh -c 'f=/app/uploads/.smoke-writ
 fi
 echo "backend runs as uid ${backend_uid} (not root); created and removed a file in /app/uploads"
 
+# The prod stage removes npm's download cache in the RUN steps that write it.
+# Look in the image the backend runs, as uid 0: its own user cannot read /root,
+# so a check without --user 0 would find nothing and always pass.
+echo "--- npm-cache: nothing under /root/.npm in the backend image ---"
+backend_image=$(docker inspect -f '{{.Image}}' "${backend_cid}" 2>/dev/null) || backend_image=""
+if [ -z "${backend_image}" ]; then
+  fail "could not resolve the image of the backend container" backend
+fi
+if ! npm_cache=$(docker run --rm --network none --user 0 --entrypoint sh "${backend_image}" -c 'if [ -e /root/.npm ]; then du -sk /root/.npm; fi'); then
+  echo "${npm_cache}" >&2
+  fail "could not look for an npm cache under /root/.npm in the backend image" backend
+fi
+if [ -n "${npm_cache}" ]; then
+  fail "the backend image holds an npm cache under /root/.npm (du -sk: ${npm_cache}); backend/Dockerfile's prod stage must remove it in the RUN that writes it" backend
+fi
+echo "backend image holds no /root/.npm"
+
 # A restart loop can still show "healthy" between restarts; re-read the count.
 final_restarts=$(docker inspect -f '{{.RestartCount}}' "${backend_cid}" 2>/dev/null) || final_restarts=unknown
 if [ "${final_restarts}" != "0" ]; then
   fail "backend restarted after the ready-poll (RestartCount=${final_restarts})" backend db
 fi
 
-echo "PASS: migrate image completes and the backend prod image serves GET /api/health (database ok) and reaches healthy, both as a non-root user, and migrate runs with no internet"
+echo "PASS: migrate image completes and the backend prod image serves GET /api/health (database ok) and reaches healthy, both as a non-root user, the backend image carries no npm cache, and migrate runs with no internet"

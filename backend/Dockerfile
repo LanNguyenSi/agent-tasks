@@ -32,7 +32,9 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
-RUN npm ci --omit=dev --workspace=backend --ignore-scripts
+# npm's download cache under /root/.npm is removed in the same RUN as the npm
+# command that writes it, so it is in no layer (a later rm would only hide it).
+RUN npm ci --omit=dev --workspace=backend --ignore-scripts && rm -rf /root/.npm
 # Install scripts stay off above (the backend postinstall runs `prisma generate`,
 # and the generated client is copied from the build stage below). One package
 # needs its script: better-sqlite3, reached through @lannguyensi/evidence-ledger,
@@ -41,9 +43,9 @@ RUN npm ci --omit=dev --workspace=backend --ignore-scripts
 # prebuild-install downloads the prebuilt binding for this platform; this image
 # has no compiler, so a missing prebuild fails the build instead of shipping
 # without the binding. The load check proves the binding opens a database.
-# The rebuild's download cache (prebuild-install keeps the tarball under
-# ~/.npm/_prebuilds) is removed in the same layer so it does not ship.
-RUN npm rebuild better-sqlite3 && rm -rf /root/.npm/_prebuilds
+# The rebuild writes to /root/.npm again (prebuild-install keeps the tarball
+# under /root/.npm/_prebuilds), so this RUN removes it too.
+RUN npm rebuild better-sqlite3 && rm -rf /root/.npm
 RUN cd backend && node -e "const el=require('@lannguyensi/evidence-ledger'); el.getDb(':memory:')"
 
 COPY --from=build /app/backend/dist backend/dist
