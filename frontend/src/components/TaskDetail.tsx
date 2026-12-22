@@ -4,10 +4,10 @@
 //
 // Renders in two contexts:
 //   variant="modal" (default) — inside a Modal overlay, title carried by
-//     the Modal's own heading (default <h2>); the TaskHeader component
-//     renders only the action row.
+//     the Modal's own heading (default <h2>), so the section titles below it
+//     are <h3>; the TaskHeader component renders only the action row.
 //   variant="page" — on /tasks/[id]; TaskHeader renders breadcrumb + H1 +
-//     action row; no Modal wrapper.
+//     action row; the section titles stay <h2>; no Modal wrapper.
 //
 // WORKFLOW GATE: status changes only happen through the gated transition
 // buttons (handleAdvance). The status Select has been intentionally removed
@@ -254,6 +254,13 @@ function TaskDetailBody({
   projectId,
   backHref,
 }: TaskDetailProps) {
+  // Section heading level, derived from the variant in one place so the four
+  // sections (Description, Agent Template, Agent Output, Comments) always sit
+  // directly below the task title in the heading outline: in the dialog the
+  // title is the Modal's level-2 heading and the sections are level 3; on the
+  // page the title is the level-1 <h1> and the sections stay level 2.
+  const SectionHeading = variant === "modal" ? "h3" : "h2";
+
   const [isEditing, setIsEditing] = useState(false);
   const [savingTask, setSavingTask] = useState(false);
   const [deletingTask, setDeletingTask] = useState(false);
@@ -836,7 +843,7 @@ function TaskDetailBody({
         ) : (
           <>
             <div className="td-section-head">
-              <h2 className="td-section-title">
+              <SectionHeading className="td-section-title">
                 Description
                 {task.description && (() => {
                   const p = parseChecklistProgress(task.description);
@@ -860,7 +867,7 @@ function TaskDetailBody({
                     </span>
                   );
                 })()}
-              </h2>
+              </SectionHeading>
             </div>
             {task.description ? (
               <Markdown>{task.description}</Markdown>
@@ -929,7 +936,7 @@ function TaskDetailBody({
       {templateFields && (
         <section className="td-section">
           <div className="td-section-head">
-            <h2 className="td-section-title">Agent Template</h2>
+            <SectionHeading className="td-section-title">Agent Template</SectionHeading>
           </div>
           {(() => {
             // same live computation the sidebar consumes (liveConfidence
@@ -1181,7 +1188,7 @@ function TaskDetailBody({
       {(task.branchName || task.prUrl || task.result) && (
         <section className="td-section">
           <div className="td-section-head">
-            <h2 className="td-section-title">Agent Output</h2>
+            <SectionHeading className="td-section-title">Agent Output</SectionHeading>
           </div>
           <div className="td-output-list">
             {task.branchName && (
@@ -1331,7 +1338,7 @@ function TaskDetailBody({
       {/* ── Comments ─────────────────────────────────────────── */}
       <section className="td-section">
         <div className="td-section-head">
-          <h2 className="td-section-title">Comments</h2>
+          <SectionHeading className="td-section-title">Comments</SectionHeading>
           {userComments.length > 0 && (
             <span className="td-section-count num">{userComments.length}</span>
           )}

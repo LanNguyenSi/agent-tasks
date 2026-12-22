@@ -162,3 +162,36 @@ describe("TaskDetail — variant", () => {
     expect(screen.getByRole("button", { name: "Release (admin)" })).toBeEnabled();
   });
 });
+
+// Heading outline of the task detail surface: the four section titles must
+// sit one level below the task title in the heading list, in both surfaces.
+// Regression: at one point the dialog rendered the title and all four
+// sections as level 2, so a screen reader's heading list showed the sections
+// beside the title instead of below it (axe reports no violation for that,
+// so the levels are pinned here by role and level).
+const SECTION_TITLES = ["Description", "Agent Template", "Agent Output", "Comments"] as const;
+
+describe.each([
+  { context: "dialog", variant: "modal" as const, titleLevel: 2, sectionLevel: 3 },
+  { context: "page", variant: "page" as const, titleLevel: 1, sectionLevel: 2 },
+])("TaskDetail heading outline ($context)", ({ variant, titleLevel, sectionLevel }) => {
+  it("renders the task title at level $titleLevel and every section title at level $sectionLevel", () => {
+    // templateFields and result are what make the Agent Template and Agent
+    // Output sections render at all; all four sections must be in the tree.
+    render(
+      <TaskDetail
+        variant={variant}
+        task={makeTask({ id: "task-9", result: "Done: the tests are green." })}
+        {...baseProps}
+        templateFields={{ goal: true, acceptanceCriteria: true }}
+      />,
+    );
+    const dialog = variant === "modal" ? screen.getByRole("dialog") : null;
+    const scope = dialog ? within(dialog) : screen;
+    expect(scope.getByRole("heading", { name: "Fix the thing", level: titleLevel })).toBeInTheDocument();
+    for (const name of SECTION_TITLES) {
+      expect(scope.getByRole("heading", { name, level: sectionLevel })).toBeInTheDocument();
+      expect(scope.queryByRole("heading", { name, level: titleLevel })).toBeNull();
+    }
+  });
+});
