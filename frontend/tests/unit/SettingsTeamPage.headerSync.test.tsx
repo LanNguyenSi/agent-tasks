@@ -331,6 +331,7 @@ describe("/settings/team opened with a section in the hash", () => {
     { does: "presses a key", hash: "#api-tokens", act1: pressKey, early: nothing, last: "tokens", targets: [] },
     { does: "presses the pointer", hash: "#api-tokens", act1: pressPointer, early: nothing, last: "tokens", targets: [] },
     { does: "presses a key before the team list is in", hash: "#api-tokens", act1: nothing, early: pressKey, last: "tokens", targets: [] },
+    { does: "scrolls before the team list is in", hash: "#api-tokens", act1: nothing, early: scrolledTo300, last: "tokens", targets: [] },
     { does: "nothing, no hash", hash: "", act1: nothing, early: nothing, last: "tokens", targets: [] },
   ])(
     "'$hash', the person $does: scrolls to $targets, once",
