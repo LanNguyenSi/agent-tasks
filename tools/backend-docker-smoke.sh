@@ -30,8 +30,9 @@
 #      present; the health route never touches it), that the backend process
 #      is not root (`id -u` in the container is not 0) and can create and
 #      remove a file in /app/uploads as that user (the volume is fresh, so
-#      this checks the ownership the image gives a new volume), and that the
-#      backend never restarted;
+#      this checks the ownership the image gives a new volume), that no layer
+#      of the backend image holds an npm cache under /root/.npm (read from
+#      `docker save`; needs python3), and that the backend never restarted;
 #   4. always tears the project, its volumes and its images down.
 # On any failure it dumps the logs of the service that failed and exits 1.
 #
@@ -54,7 +55,9 @@
 # being unwritable for the non-root user); removing `USER node` from the backend prod stage (or from
 # Dockerfile.migrate),
 # or writing the migrate user as `USER 0000`, MUST turn it red at the non-root
-# steps.
+# steps; a backend prod stage that leaves npm's download cache in any layer,
+# also one a later RUN deletes it from, MUST turn it red at the npm-cache step,
+# and so must an image archive that cannot be read or names no layers.
 #
 # Usage: tools/backend-docker-smoke.sh
 # Env overrides (all optional): SMOKE_PROJECT_PREFIX, MIGRATE_TIMEOUT_SECS,
@@ -391,10 +394,64 @@ if ! upload_out=$(docker exec "${backend_cid}" sh -c 'f=/app/uploads/.smoke-writ
 fi
 echo "backend runs as uid ${backend_uid} (not root); created and removed a file in /app/uploads"
 
+# The prod stage removes npm's download cache in the RUN steps that write it.
+# A later RUN that deletes it only hides it: the files stay in the lower layer
+# and ship. So read every layer of the image the backend runs, streamed from
+# `docker save` (nothing is written to disk). Exit 3 means a layer holds the
+# cache; any other non-zero status means the layers were not read, which fails
+# too.
+echo "--- npm-cache: no layer of the backend image holds /root/.npm ---"
+backend_image=$(docker inspect -f '{{.Image}}' "${backend_cid}" 2>/dev/null) || backend_image=""
+if [ -z "${backend_image}" ]; then
+  fail "could not resolve the image of the backend container" backend
+fi
+npm_layer_scan='
+import json, sys, tarfile
+
+entries, manifest = {}, []
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+    for member in archive:
+        if not member.isfile():
+            continue
+        data = archive.extractfile(member)
+        if member.name == "manifest.json":
+            manifest = json.load(data)
+            continue
+        # The layers are tar files, possibly compressed; the other blobs are
+        # not. Which ones are layers is known from manifest.json only.
+        try:
+            with tarfile.open(fileobj=data, mode="r|*") as layer:
+                entries[member.name] = sum(1 for e in layer if (e.name.removeprefix("./") + "/").startswith("root/.npm/"))
+        except tarfile.ReadError:
+            pass
+# docker save must be able to write all of its output.
+while sys.stdin.buffer.read(1 << 20):
+    pass
+layers = [name for image in manifest for name in image["Layers"]]
+if not layers:
+    sys.exit("the image archive names no layers")
+unread = [name for name in layers if name not in entries]
+if unread:
+    sys.exit("layers not readable as tar: " + " ".join(unread))
+hits = [(number, entries[name]) for number, name in enumerate(layers, 1) if entries[name]]
+for number, count in hits:
+    print("layer %d of %d: %d entries under root/.npm" % (number, len(layers), count))
+sys.exit(3 if hits else 0)
+'
+npm_scan_status=0
+npm_report=$(docker save "${backend_image}" | python3 -I -c "${npm_layer_scan}") || npm_scan_status=$?
+if [ "${npm_scan_status}" = "3" ]; then
+  fail "the backend image holds an npm cache under /root/.npm (${npm_report//$'\n'/; }); the RUN of backend/Dockerfile's prod stage that writes it must remove it" backend
+fi
+if [ "${npm_scan_status}" != "0" ]; then
+  fail "could not read the layers of the backend image to look for /root/.npm (status ${npm_scan_status})" backend
+fi
+echo "backend image holds no /root/.npm in any layer"
+
 # A restart loop can still show "healthy" between restarts; re-read the count.
 final_restarts=$(docker inspect -f '{{.RestartCount}}' "${backend_cid}" 2>/dev/null) || final_restarts=unknown
 if [ "${final_restarts}" != "0" ]; then
   fail "backend restarted after the ready-poll (RestartCount=${final_restarts})" backend db
 fi
 
-echo "PASS: migrate image completes and the backend prod image serves GET /api/health (database ok) and reaches healthy, both as a non-root user, and migrate runs with no internet"
+echo "PASS: migrate image completes and the backend prod image serves GET /api/health (database ok) and reaches healthy, both as a non-root user, the backend image carries no npm cache, and migrate runs with no internet"
