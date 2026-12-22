@@ -37,6 +37,7 @@ vi.mock("../../src/lib/api", async () => {
 });
 
 import HubLayout from "../../src/app/projects/[id]/layout";
+import { LAST_TEAM_KEY } from "../../src/lib/currentTeam";
 import { withTeamList } from "./helpers/withTeamList";
 import { TeamListProvider, useTeamList } from "../../src/lib/teamList";
 import { getProject, getProjects, getTeams } from "../../src/lib/api";
@@ -70,6 +71,10 @@ function ReloadTeams() {
   );
 }
 
+function TeamsReady() {
+  return useTeamList().teams === null ? null : <p>teams ready</p>;
+}
+
 function renderLayout(segment: string | null) {
   nav.segment = segment;
   render(
@@ -81,6 +86,7 @@ function renderLayout(segment: string | null) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   window.history.replaceState({}, "", "/projects/p-1");
   mockGetProject.mockResolvedValue({ id: "p-1", teamId: "t-1", name: "Project One", slug: "one" } as Project);
   mockGetTeams.mockResolvedValue([team("t-1")]);
@@ -364,12 +370,16 @@ describe("hub band project picker", () => {
     expect(mockGetProjects).toHaveBeenCalledWith("t-1");
   });
 
-  it("lists the current team's projects for a shared project when the user has other teams", async () => {
+  it.each([
+    ["the first team", null, "t-7"],
+    ["the remembered team", "t-8", "t-8"],
+  ])("lists the current team's projects for a shared project when the user has other teams: %s", async (_name, remembered, expected) => {
+    if (remembered) window.localStorage.setItem(LAST_TEAM_KEY, remembered);
     mockGetTeams.mockResolvedValue([team("t-7"), team("t-8")]);
     mockGetProject.mockResolvedValue({ ...proj("p-1", "Project One", "project"), teamId: "t-other" } as Project);
     renderLayout("board");
     await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
-    expect(mockGetProjects).toHaveBeenCalledWith("t-7");
+    expect(mockGetProjects).toHaveBeenLastCalledWith(expected);
   });
 
   it("offers the current project when the list fails or leaves it out", async () => {
@@ -415,11 +425,49 @@ describe("hub band project picker", () => {
   });
 
   it("falls back to the shared projects and still shows the project when the team list cannot be loaded", async () => {
-    mockGetTeams.mockRejectedValue(new Error("boom"));
+    let rejectTeams!: (reason: Error) => void;
+    mockGetTeams.mockReturnValue(
+      new Promise<Team[]>((_resolve, reject) => {
+        rejectTeams = reject;
+      }),
+    );
     renderLayout("members");
+    // The list fails only after the project is shown, so the failure alone has
+    // to start the lookup.
     expect(await screen.findByRole("heading", { level: 1, name: "Project One" })).toBeInTheDocument();
+    expect(mockGetProjects).not.toHaveBeenCalled();
+    await act(async () => {
+      rejectTeams(new Error("boom"));
+      await Promise.resolve();
+    });
     // A failed list reads as empty: no team resolves, so the picker asks for
     // the shared projects (no teamId) and the project stays on the page.
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
+    expect((await waitForCall(mockGetProjects))[0]).toEqual([undefined]);
+  });
+
+  it("asks for the shared projects when an empty team list is ready before the project", async () => {
+    mockGetTeams.mockResolvedValue([]);
+    let resolveProject!: (project: Project) => void;
+    mockGetProject.mockReturnValue(
+      new Promise<Project>((resolve) => {
+        resolveProject = resolve;
+      }),
+    );
+    nav.segment = "members";
+    render(
+      <TeamListProvider enabled>
+        <TeamsReady />
+        <HubLayout>
+          <p>tab body</p>
+        </HubLayout>
+      </TeamListProvider>,
+    );
+    await screen.findByText("teams ready");
+    await act(async () => {
+      resolveProject(proj("p-1", "Project One", "project"));
+      await Promise.resolve();
+    });
     await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
     expect((await waitForCall(mockGetProjects))[0]).toEqual([undefined]);
   });
