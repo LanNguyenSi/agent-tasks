@@ -34,6 +34,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -170,7 +171,8 @@ function imageArchive(...layers: Buffer[]): Buffer {
 }
 
 const CLEAN_LAYER = tar({ "app/backend/index.js": "" });
-const CACHE_LAYER = tar({ "root/.npm/_cacache/index": "x" });
+// Compressed and with `./` names, the other form a layer can have.
+const CACHE_LAYER = gzipSync(tar({ "./root/.npm/_cacache/index": "x" }));
 
 let dir: string | null = null;
 
