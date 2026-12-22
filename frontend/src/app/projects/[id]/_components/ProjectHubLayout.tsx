@@ -24,7 +24,7 @@
 // Geometry in .proj-hub-* / .proj-subnav-* in globals.css.
 
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSelectedLayoutSegment } from "next/navigation";
 import { ApiRequestError, getProject, getProjects, type Project } from "../../../../lib/api";
@@ -127,18 +127,25 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
   // (an empty list is not "no team" yet, and resolving too early would ask for
   // the wrong team's projects); a list that failed reads as empty, so the
   // picker falls back to the shared projects and the page still shows the
-  // project, as before. Best effort: a failure leaves the picker with the
-  // current project only.
+  // project, as before. The effect depends on the resolved team's id, not on
+  // the list: a reload that resolves the same team asks for nothing again.
+  // Best effort: a failure leaves the picker with the current project only.
   const projectTeamId = project?.teamId;
   const { teams: shellTeams, status: shellTeamsStatus } = usePageTeams(project !== null);
+  const teamsSettled = shellTeamsStatus !== "loading";
+  // `undefined` once settled means "no team" (the shared projects).
+  const scopeTeamId = useMemo(
+    () =>
+      shellTeams.some((t) => t.id === projectTeamId)
+        ? projectTeamId
+        : resolveCurrentTeam(shellTeams, { urlTeamId: null })?.id,
+    [shellTeams, projectTeamId],
+  );
   useEffect(() => {
-    if (!projectTeamId || shellTeamsStatus === "loading") return;
+    if (!projectTeamId || !teamsSettled) return;
     let cancelled = false;
     void (async () => {
       try {
-        const scopeTeamId = shellTeams.some((t) => t.id === projectTeamId)
-          ? projectTeamId
-          : resolveCurrentTeam(shellTeams, { urlTeamId: null })?.id;
         const list = await getProjects(scopeTeamId);
         if (!cancelled) {
           setSiblings(
@@ -152,7 +159,7 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
     return () => {
       cancelled = true;
     };
-  }, [projectTeamId, shellTeams, shellTeamsStatus]);
+  }, [projectTeamId, teamsSettled, scopeTeamId]);
 
   const pickerProjects: ProjectOption[] = project
     ? siblings.some((p) => p.id === project.id)
