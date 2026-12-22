@@ -17,6 +17,9 @@
 // PATH. The migrate-uid and probe cases end where the stub refuses the offline
 // migrate start; the backend-uid cases run on through the backend checks. What
 // a case asserts is the script's own output and exit code.
+// The same table also guards the npm-cache step at the end of the script: it
+// must fail on a cache under /root/.npm in any layer and on an image whose
+// layers it cannot read, judged from the archive the stub's `docker save` sends.
 //
 // Regression no existing test catches: prod-images-non-root.test.ts parses the
 // Dockerfiles and never runs the script, and no test covers its gates at all,
@@ -73,6 +76,7 @@ case "$1" in
       cid-db) case "$fmt" in *Image*) echo "img-db" ;; *) echo "{}" ;; esac ;;
       cid-backend)
         case "$fmt" in
+          *Image*) echo "\${STUB_BACKEND_IMAGE-img-backend}" ;;
           *Networks*) echo "" ;;
           *traefik.enable*) echo "false" ;;
           *Health.Status*) echo "healthy" ;;
@@ -84,6 +88,11 @@ case "$1" in
       *) echo "{}" ;;
     esac ;;
   network | rm | rmi | logs) exit 0 ;;
+  save)
+    [ "$2" = "img-backend" ] || { echo "stub: save of unexpected image '$2'" >&2; exit 1; }
+    cat "$STUB_SAVE_FILE"
+    [ -n "\${STUB_SAVE_ERR:-}" ] && printf '%s\\n' "$STUB_SAVE_ERR" >&2
+    exit "\${STUB_SAVE_RC:-0}" ;;
   exec)
     if [ "$2" = "cid-backend" ] && [ "$3" = "id" ]; then
       [ -n "\${STUB_BACKEND_UID_ERR:-}" ] && printf '%s\\n' "$STUB_BACKEND_UID_ERR" >&2
@@ -126,6 +135,43 @@ case "$1" in
 esac
 `;
 
+// A plain ustar archive of regular files, enough for the layers and for the
+// outer `docker save` archive that holds them.
+function tar(files: Record<string, string | Buffer>): Buffer {
+  const blocks: Buffer[] = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    const header = Buffer.alloc(512);
+    header.write(name, 0);
+    header.write("0000644\0", 100);
+    header.write("0000000\0", 108);
+    header.write("0000000\0", 116);
+    header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124);
+    header.write("00000000000\0", 136);
+    header.write("        ", 148);
+    header.write("0", 156);
+    header.write("ustar\u000000", 257);
+    const sum = header.reduce((total, byte) => total + byte, 0);
+    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148);
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+}
+
+// The shape of `docker save`: manifest.json names the layer blobs, bottom
+// layer first; the config blob beside them is not a tar.
+function imageArchive(...layers: Buffer[]): Buffer {
+  const names = layers.map((_, i) => `blobs/sha256/layer${i + 1}`);
+  return tar({
+    ...Object.fromEntries(names.map((name, i) => [name, layers[i]!])),
+    "blobs/sha256/config": "{}",
+    "manifest.json": JSON.stringify([{ Config: "blobs/sha256/config", Layers: names }]),
+  });
+}
+
+const CLEAN_LAYER = tar({ "app/backend/index.js": "" });
+const CACHE_LAYER = tar({ "root/.npm/_cacache/index": "x" });
+
 let dir: string | null = null;
 
 afterEach(() => {
@@ -133,11 +179,16 @@ afterEach(() => {
   dir = null;
 });
 
-function runSmoke(env: Record<string, string>): { status: number | null; out: string; err: string } {
+function runSmoke(
+  env: Record<string, string>,
+  archive: Buffer = imageArchive(CLEAN_LAYER, CLEAN_LAYER),
+): { status: number | null; out: string; err: string } {
   dir = mkdtempSync(path.join(tmpdir(), "smoke-stub-"));
   const bin = path.join(dir, "docker");
   writeFileSync(bin, STUB);
   chmodSync(bin, 0o755);
+  const saveFile = path.join(dir, "image.tar");
+  writeFileSync(saveFile, archive);
   const res = spawnSync("bash", [SMOKE], {
     encoding: "utf8",
     timeout: 60_000,
@@ -154,6 +205,7 @@ function runSmoke(env: Record<string, string>): { status: number | null; out: st
       STUB_UID_OUT: "1000",
       STUB_PROBE_OUT: "PROBE_REJECTED",
       STUB_BACKEND_UID_OUT: "1000",
+      STUB_SAVE_FILE: saveFile,
       ...env,
     },
   });
@@ -178,6 +230,8 @@ interface SmokeCase {
   stderrWant: string[];
   // exit code of the run; 1 unless the case runs through to the end
   status?: number;
+  // what `docker save` sends; two layers without a cache unless set
+  archive?: Buffer;
 }
 
 describe.each<SmokeCase>([
@@ -233,7 +287,7 @@ describe.each<SmokeCase>([
   {
     name: "a backend uid on stdout with a daemon warning on stderr passes the run",
     env: { STUB_OFFLINE_RC: "0", STUB_BACKEND_UID_ERR: "WARNING: overlay: quota unsupported" },
-    want: ["backend runs as uid 1000 (not root)", "PASS: "],
+    want: ["backend runs as uid 1000 (not root)", "backend image holds no /root/.npm in any layer", "PASS: "],
     notWant: ["the backend container runs as uid"],
     stderrWant: ["WARNING: overlay: quota unsupported"],
     status: 0,
@@ -252,9 +306,47 @@ describe.each<SmokeCase>([
     notWant: ["PASS: "],
     stderrWant: ["Error response from daemon."],
   },
+  {
+    name: "an npm cache only in a lower layer fails and names the layer",
+    env: { STUB_OFFLINE_RC: "0" },
+    archive: imageArchive(CACHE_LAYER, CLEAN_LAYER),
+    want: ["the backend image holds an npm cache under /root/.npm (layer 1 of 2: 1 entries under root/.npm)"],
+    notWant: ["PASS: "],
+    stderrWant: [],
+  },
+  {
+    name: "an image archive that names no layers fails",
+    env: { STUB_OFFLINE_RC: "0" },
+    archive: imageArchive(),
+    want: ["the image archive names no layers", "could not read the layers of the backend image to look for /root/.npm"],
+    notWant: ["PASS: "],
+    stderrWant: ["the image archive names no layers"],
+  },
+  {
+    name: "a layer that is not readable as tar fails",
+    env: { STUB_OFFLINE_RC: "0" },
+    archive: imageArchive(Buffer.from("not a tar"), CLEAN_LAYER),
+    want: ["layers not readable as tar: blobs/sha256/layer1", "could not read the layers of the backend image to look for /root/.npm"],
+    notWant: ["PASS: "],
+    stderrWant: ["layers not readable as tar"],
+  },
+  {
+    name: "a docker save that fails after a complete archive still fails",
+    env: { STUB_OFFLINE_RC: "0", STUB_SAVE_RC: "1", STUB_SAVE_ERR: "Error response from daemon: save failed." },
+    want: ["could not read the layers of the backend image to look for /root/.npm (status 1)"],
+    notWant: ["PASS: "],
+    stderrWant: ["Error response from daemon: save failed."],
+  },
+  {
+    name: "a backend container without a resolvable image fails",
+    env: { STUB_OFFLINE_RC: "0", STUB_BACKEND_IMAGE: "" },
+    want: ["could not resolve the image of the backend container"],
+    notWant: ["PASS: "],
+    stderrWant: [],
+  },
 ])("backend-docker-smoke.sh: $name", (c) => {
   it("reaches the expected verdict", () => {
-    const { status, out, err } = runSmoke(c.env);
+    const { status, out, err } = runSmoke(c.env, c.archive);
     expect(status).toBe(c.status ?? 1);
     for (const want of c.want) expect(out).toContain(want);
     for (const absent of c.notWant) expect(out).not.toContain(absent);
