@@ -39,7 +39,7 @@ import { withTeamList } from "./helpers/withTeamList";
 const TeamSettingsPage = withTeamList(TeamSettingsPageRaw);
 import AppHeader from "../../src/components/AppHeader";
 import { nav } from "../setup/fakeNavigation";
-import { getCurrentUser, getTeams, getAgentTokens, getAvailableScopes } from "../../src/lib/api";
+import { getCurrentUser, getTeams, getTeamMembers, getAgentTokens, getAvailableScopes } from "../../src/lib/api";
 
 Element.prototype.scrollIntoView = vi.fn();
 class IntersectionObserverStub {
@@ -78,6 +78,13 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/** Let pending promise callbacks and effects run. */
+async function settle() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
 }
 
 function renderBoth() {
@@ -311,34 +318,62 @@ describe("/settings/team follows the header team", () => {
 });
 
 describe("/settings/team opened with a section in the hash", () => {
+  const scrolledTo300 = () =>
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
+  const pressKey = () => fireEvent.keyDown(document.body, { key: "a" });
+  const pressPointer = () => fireEvent.pointerDown(document.body);
+  const nothing = () => {};
+
   it.each([
-    { hash: "#api-tokens", scrolledTo: 0, targets: ["api-tokens"] },
-    { hash: "#api-tokens", scrolledTo: 300, targets: [] },
-    { hash: "", scrolledTo: 0, targets: [] },
+    { does: "nothing, tokens last", hash: "#api-tokens", act1: nothing, early: nothing, last: "tokens", targets: ["api-tokens"] },
+    { does: "nothing, members last", hash: "#api-tokens", act1: nothing, early: nothing, last: "members", targets: ["api-tokens"] },
+    { does: "scrolls", hash: "#api-tokens", act1: scrolledTo300, early: nothing, last: "tokens", targets: [] },
+    { does: "presses a key", hash: "#api-tokens", act1: pressKey, early: nothing, last: "tokens", targets: [] },
+    { does: "presses the pointer", hash: "#api-tokens", act1: pressPointer, early: nothing, last: "tokens", targets: [] },
+    { does: "presses a key before the team list is in", hash: "#api-tokens", act1: nothing, early: pressKey, last: "tokens", targets: [] },
+    { does: "nothing, no hash", hash: "", act1: nothing, early: nothing, last: "tokens", targets: [] },
   ])(
-    "'$hash', page at $scrolledTo px when the lists arrive: scrolls to $targets, once",
-    async ({ hash, scrolledTo, targets }) => {
+    "'$hash', the person $does: scrolls to $targets, once",
+    async ({ hash, act1, early, last, targets }) => {
       const scroll = vi.mocked(Element.prototype.scrollIntoView);
       const scrolled = () => scroll.mock.contexts.map((el) => (el as Element).id);
+      // jsdom has no layout: give the page header a height for the margin.
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 61 });
+      const teams = deferred<Team[]>();
+      const members = deferred<never[]>();
       const tokens = deferred<AgentToken[]>();
+      vi.mocked(getTeams).mockReturnValueOnce(teams.promise);
+      vi.mocked(getTeamMembers).mockReturnValueOnce(members.promise);
       mockGetAgentTokens.mockReturnValueOnce(tokens.promise);
+      const arrive = {
+        members: () => act(async () => members.resolve([])),
+        tokens: () => act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")])),
+      };
       nav.reset(`/settings/team?teamId=team-a${hash}`);
       window.history.replaceState(null, "", `/settings/team${hash}`);
       renderBoth();
+      await settle();
+      early();
+      await act(async () => teams.resolve(TEAMS));
       expect(await screen.findByText("Loading tokens…")).toBeInTheDocument();
-      await waitFor(() => expect(screen.queryByText("Loading members…")).toBeNull());
+      await arrive[last === "tokens" ? "members" : "tokens"]();
       expect(scrolled()).toEqual([]);
 
-      Object.defineProperty(window, "scrollY", { configurable: true, value: scrolledTo });
-      await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
-      await waitFor(() => expect(scrolled()).toEqual(targets));
+      act1();
+      await arrive[last as "members" | "tokens"]();
+      await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+      expect(scrolled()).toEqual(targets);
+      for (const el of scroll.mock.contexts as HTMLElement[]) {
+        expect(el.style.scrollMarginTop).toContain("var(--app-header-height) + 61px");
+      }
 
       // A later team switch loads again and does not scroll again.
       pick("Beta");
       expect(await screen.findByText("beta-bot")).toBeInTheDocument();
-      await waitFor(() => expect(screen.queryByText("Loading members…")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
       expect(scrolled()).toEqual(targets);
 
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
       Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
       window.history.replaceState(null, "", "/");
     },

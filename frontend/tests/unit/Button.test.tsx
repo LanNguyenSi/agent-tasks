@@ -109,6 +109,8 @@ const CASES: Case[] = [
   // boundary is the `/api` path segment, not the four leading characters.
   { href: "/api", client: false },
   { href: "/api/auth/github/connect", client: false },
+  // The query and the hash are not part of the path.
+  { href: "/api?x=1", client: false },
   { href: "/apifilters", client: true },
   // Other hosts and other schemes.
   { href: "https://idp.example.com/sso/start?team=t9", client: false },
@@ -160,7 +162,7 @@ describe("Button href: client navigation or the browser's own navigation", () =>
     { label: "ctrl", init: { ctrlKey: true } },
     { label: "cmd", init: { metaKey: true } },
     { label: "shift", init: { shiftKey: true } },
-  ])("a %label click on an in-app link is left to the browser", ({ init }) => {
+  ])("a $label click on an in-app link is left to the browser", ({ init }) => {
     const rendered = renderButton(
       <Button variant="secondary" href={IN_APP}>
         Open team settings
