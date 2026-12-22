@@ -1,11 +1,15 @@
 "use client";
 
-// Task detail header: breadcrumb (page context) + H1 title (page context) +
-// action row (StatusChip · gated transition button · Edit · overflow menu).
+// Task detail header: breadcrumb (page context) + level-1 title (page
+// context) + action row (StatusChip · gated transition button · Edit ·
+// overflow menu).
 //
-// In the MODAL context the modal's own <h3> carries the task title, so this
-// component only renders the action row (variant="modal").
-// In the PAGE context the full breadcrumb + H1 + action row render.
+// Heading levels rendered by the task detail surface, by context:
+//   MODAL (variant="modal"): the modal's own title is a level-2 heading
+//   (<h2>, Modal's default headingLevel) and the four section titles below it
+//   are level-3 (<h3>); this component only renders the action row.
+//   PAGE (variant="page"): this component renders the level-1 title (<h1>)
+//   and the four section titles are level-2 (<h2>).
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -281,7 +285,7 @@ export default function TaskHeader({
         </nav>
       )}
 
-      {/* Task title H1: page context only (modal uses its own h3 slot) */}
+      {/* Task title H1: page context only (the modal's own title slot is an h2) */}
       {variant === "page" && !isEditing && (
         <h1 className="td-title">{task.title}</h1>
       )}
