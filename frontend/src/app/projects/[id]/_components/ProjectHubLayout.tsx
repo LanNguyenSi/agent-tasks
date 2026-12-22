@@ -27,14 +27,8 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSelectedLayoutSegment } from "next/navigation";
-import {
-  ApiRequestError,
-  getProject,
-  getProjects,
-  getTeams,
-  type Project,
-  type Team,
-} from "../../../../lib/api";
+import { ApiRequestError, getProject, getProjects, type Project } from "../../../../lib/api";
+import { usePageTeams } from "../../../../lib/teamList";
 import { resolveCurrentTeam } from "../../../../lib/currentTeam";
 import { authHref, projectHubHref, projectsHref, type ProjectHubTab } from "../../../../lib/routes";
 import DocumentTitle from "../../../../components/DocumentTitle";
@@ -123,21 +117,28 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
     };
   }, [projectId, router, reloadKey]);
 
-  // Picker source. A member of the project's team lists that team's projects.
-  // Anyone else (a per-project share) lists their current team's projects, or,
-  // with no team at all, only the projects shared with them: the call without
-  // a teamId. Both listings carry the projects shared with the caller.
-  // Best effort: a failure leaves the picker with the current project only.
+  // Picker source, read from the shell's one team list (AppChrome's provider)
+  // through `usePageTeams` instead of a lookup of its own, so opening a project
+  // page asks for the team list once. A member of the project's team lists that
+  // team's projects. Anyone else (a per-project share) lists their current
+  // team's projects, or, with no team at all, only the projects shared with
+  // them: the call without a teamId. Both listings carry the projects shared
+  // with the caller. The picker waits while the shell's list is still loading
+  // (an empty list is not "no team" yet, and resolving too early would ask for
+  // the wrong team's projects); a list that failed reads as empty, so the
+  // picker falls back to the shared projects and the page still shows the
+  // project, as before. Best effort: a failure leaves the picker with the
+  // current project only.
   const projectTeamId = project?.teamId;
+  const { teams: shellTeams, status: shellTeamsStatus } = usePageTeams(project !== null);
   useEffect(() => {
-    if (!projectTeamId) return;
+    if (!projectTeamId || shellTeamsStatus === "loading") return;
     let cancelled = false;
     void (async () => {
       try {
-        const teams = await getTeams().catch((): Team[] => []);
-        const scopeTeamId = teams.some((t) => t.id === projectTeamId)
+        const scopeTeamId = shellTeams.some((t) => t.id === projectTeamId)
           ? projectTeamId
-          : resolveCurrentTeam(teams, { urlTeamId: null })?.id;
+          : resolveCurrentTeam(shellTeams, { urlTeamId: null })?.id;
         const list = await getProjects(scopeTeamId);
         if (!cancelled) {
           setSiblings(
@@ -151,7 +152,7 @@ export default function ProjectHubLayout({ children }: { children: ReactNode }) 
     return () => {
       cancelled = true;
     };
-  }, [projectTeamId]);
+  }, [projectTeamId, shellTeams, shellTeamsStatus]);
 
   const pickerProjects: ProjectOption[] = project
     ? siblings.some((p) => p.id === project.id)

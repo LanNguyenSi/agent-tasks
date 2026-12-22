@@ -38,6 +38,7 @@ vi.mock("../../src/lib/api", async () => {
 import ProjectLayout from "../../src/app/projects/[id]/layout";
 import ProjectBoardPage from "../../src/app/projects/[id]/board/page";
 import { ToastProvider } from "../../src/components/ui/Toast";
+import { withTeamList } from "./helpers/withTeamList";
 import {
   getCurrentUser,
   getTeams,
@@ -46,6 +47,10 @@ import {
   getTask,
   getEffectiveWorkflow,
 } from "../../src/lib/api";
+
+// The hub reads the shell's one team list (usePageTeams), so it needs the
+// shell's TeamListProvider around it, the way AppChrome mounts it.
+const ProjectLayoutWithTeams = withTeamList(ProjectLayout);
 
 const USER = { id: "u-1", login: "lan", name: "Lan" } as User;
 
@@ -110,9 +115,9 @@ describe("board task modal admin gate: canAdmin wins, accessRole is the fallback
       vi.mocked(getProject).mockResolvedValue(project(role, canAdmin));
       render(
         <ToastProvider>
-          <ProjectLayout>
+          <ProjectLayoutWithTeams>
             <ProjectBoardPage />
-          </ProjectLayout>
+          </ProjectLayoutWithTeams>
         </ToastProvider>,
       );
 

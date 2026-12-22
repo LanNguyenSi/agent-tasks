@@ -13,7 +13,7 @@
  * the tab when it switches projects; the page has exactly one H1.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { waitForCall } from "./helpers/waitForCall";
 import userEvent from "@testing-library/user-event";
 import { ApiRequestError, type Project, type Team } from "../../src/lib/api";
@@ -36,8 +36,15 @@ vi.mock("../../src/lib/api", async () => {
   return { ...actual, getProject: vi.fn(), getProjects: vi.fn(), getTeams: vi.fn() };
 });
 
-import ProjectLayout from "../../src/app/projects/[id]/layout";
+import HubLayout from "../../src/app/projects/[id]/layout";
+import { withTeamList } from "./helpers/withTeamList";
 import { getProject, getProjects, getTeams } from "../../src/lib/api";
+
+// The hub reads the shell's one team list (usePageTeams), so it needs the
+// shell's TeamListProvider around it, the way AppChrome mounts it. The
+// provider loads the list through getTeams, so the page's getTeams mock feeds
+// the picker exactly as the layout's own lookup used to.
+const ProjectLayout = withTeamList(HubLayout);
 
 const mockGetProject = vi.mocked(getProject);
 const mockGetProjects = vi.mocked(getProjects);
@@ -357,5 +364,51 @@ describe("hub band project picker", () => {
     mockGetProjects.mockRejectedValue(new Error("boom"));
     await openPicker();
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Project One"]);
+  });
+
+  // The picker reads the shell's one team list instead of fetching its own, so
+  // opening a project page sends exactly one /api/teams request (the provider's),
+  // waits for it, and still shows the project when it cannot be loaded.
+  it("asks the shell for the team list once and adds no lookup of its own", async () => {
+    renderLayout("members");
+    await screen.findByRole("button", { name: "Switch project, current: Project One" });
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalledWith("t-1"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetTeams).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the shell's list before asking for projects", async () => {
+    let resolveTeams!: (teams: Team[]) => void;
+    mockGetTeams.mockReturnValue(
+      new Promise<Team[]>((resolve) => {
+        resolveTeams = resolve;
+      }),
+    );
+    renderLayout("members");
+    // The project shows while its team list is still loading, and the picker
+    // asks for no projects yet: an empty list is not "no team", so resolving
+    // now would fetch the shared projects under the wrong team.
+    expect(await screen.findByRole("button", { name: "Switch project, current: Project One" })).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetProjects).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveTeams([team("t-1")]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalledWith("t-1"));
+  });
+
+  it("falls back to the shared projects and still shows the project when the team list cannot be loaded", async () => {
+    mockGetTeams.mockRejectedValue(new Error("boom"));
+    renderLayout("members");
+    expect(await screen.findByRole("heading", { level: 1, name: "Project One" })).toBeInTheDocument();
+    // A failed list reads as empty: no team resolves, so the picker asks for
+    // the shared projects (no teamId) and the project stays on the page.
+    await waitFor(() => expect(mockGetProjects).toHaveBeenCalled());
+    expect((await waitForCall(mockGetProjects))[0]).toEqual([undefined]);
   });
 });
