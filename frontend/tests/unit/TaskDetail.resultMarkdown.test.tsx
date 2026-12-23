@@ -4,11 +4,19 @@
  * like the description and the template fields: remark-gfm reaches the DOM
  * (a table, a task list, strikethrough), the shared sanitize schema keeps the
  * task-list checkboxes disabled and raw HTML unrendered, and the clamp /
- * Show more chrome stays on the outer result element it measures.
+ * Show more chrome stays on the outer result element it measures. The last
+ * block pins the two parts of the heading outline that only this file reaches:
+ * the hidden footnote label (it keeps its id and its class) and the CSS
+ * contract of the mark that carries the author's level.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join, dirname } from "node:path";
+
+const dir = dirname(fileURLToPath(import.meta.url));
 
 vi.mock("../../src/lib/api", () => ({
   updateTask: vi.fn(),
@@ -204,5 +212,106 @@ describe("TaskDetail: result renders through the Markdown wrapper", () => {
       expect(section.classList.contains("td-result--masked")).toBe(false);
       expect(section.querySelector("table")).not.toBeNull();
     });
+  });
+});
+
+/**
+ * The heading outline of author Markdown (see components/Markdown.tsx): the
+ * level-2 heading remark-gfm adds for the footnotes is hidden by a class and
+ * carries the id the footnote references point to. It is not a heading the
+ * author wrote, so it takes the level of the highest one; the class and the id
+ * have to survive the re-ranking, and the look of every author heading has to
+ * come from the mark that keeps the level its author wrote (globals.css), not
+ * from the element the outline made of it.
+ */
+describe("TaskDetail: author headings and the footnote label", () => {
+  const FOOTNOTE_RESULT = "# Outcome\n\nSee the note.[^n]\n\n[^n]: the note body";
+
+  function footnoteLabel(root: HTMLElement): Element | null {
+    return root.querySelector(".footnotes .sr-only");
+  }
+
+  it("re-ranks the footnote label beside the highest author heading and keeps it the target of its references", () => {
+    const { container } = render(
+      <TaskDetail task={makeTask({ result: FOOTNOTE_RESULT })} {...baseProps} />,
+    );
+    const section = resultSection(container);
+
+    const outcome = section.querySelector('[data-author-level="1"]');
+    expect(outcome?.tagName).toBe("H4");
+    expect(outcome?.textContent).toBe("Outcome");
+
+    const label = footnoteLabel(section);
+    expect(label).not.toBeNull();
+    // Dialog section level 3: the label sits where the highest author heading
+    // does, and stays hidden by the class it came with.
+    expect(label?.tagName).toBe("H4");
+    expect(label).toHaveAttribute("data-author-level", "2");
+    expect(label?.getAttribute("id")).toBeTruthy();
+
+    // The reference names the hidden label, which is how a screen reader reads
+    // the footnote's context: the id the reference names must be the id the
+    // label kept after the re-ranking.
+    const reference = section.querySelector("sup a");
+    expect(reference?.getAttribute("aria-describedby")).toBe(label?.getAttribute("id"));
+  });
+
+  it("styles prose headings by the author-level mark and not by the element name", () => {
+    const css = readFileSync(join(dir, "../../src/app/globals.css"), "utf8");
+    const headingRules = css
+      .slice(
+        css.indexOf('.prose-markdown :where([data-author-level="1"],'),
+        css.indexOf(".prose-markdown p {"),
+      )
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = [...headingRules.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+      selector: m[1].trim(),
+      body: m[2],
+    }));
+    // The shared level 1 to 4 rule plus one font-size rule per author level.
+    expect(rules.length).toBeGreaterThanOrEqual(7);
+    // The element name is the outline level now, so a rule keyed on it would
+    // restyle a heading whenever the section the text stands in changes: every
+    // rule in the block has to name the mark.
+    for (const rule of rules) {
+      expect(rule.selector).toContain("data-author-level");
+      expect(rule.selector).not.toMatch(/(^|[\s,>+~])h[1-6]\b/);
+      // The mark sits inside `:where()` so the block stays weaker than the
+      // first-child and last-child margin zeroing above it, which is what the
+      // element rules it replaced were weaker than. A heading that opens a
+      // prose block keeps no top margin either way; measured in the browser,
+      // pinned here.
+      expect(rule.selector).toMatch(/\.prose-markdown\s+:where\(/);
+    }
+    const blockStart = css.indexOf('.prose-markdown :where([data-author-level="1"],');
+    for (const edge of ["*:first-child", "*:last-child"]) {
+      const zeroing = css.indexOf(`.prose-markdown > ${edge}`);
+      expect(zeroing).toBeGreaterThan(-1);
+      expect(zeroing).toBeLessThan(blockStart);
+    }
+    // What each author level ends up declaring, merged over every rule of the
+    // stylesheet that names it. Levels 5 and 6 set neither weight nor margin:
+    // a margin there would be a change in the look.
+    const shared = { color: "var(--text)", "font-weight": "600", margin: "0.75em 0 0.35em" };
+    const expected: Record<number, Record<string, string>> = {
+      1: { ...shared, "font-size": "var(--text-md)" },
+      2: { ...shared, "font-size": "var(--text-base)" },
+      3: { ...shared, "font-size": "var(--text-sm)" },
+      4: { ...shared, "font-size": "1em" },
+      5: { "font-size": "0.83em" },
+      6: { "font-size": "0.67em" },
+    };
+    const allRules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const declared: Record<number, Record<string, string>> = {};
+    for (let level = 1; level <= 6; level += 1) {
+      declared[level] = Object.fromEntries(
+        allRules
+          .filter((m) => m[1].includes(`[data-author-level="${level}"]`))
+          .flatMap((m) => m[2].split(";"))
+          .filter((declaration) => declaration.includes(":"))
+          .map((declaration) => declaration.split(":").map((part) => part.trim())),
+      );
+    }
+    expect(declared).toEqual(expected);
   });
 });

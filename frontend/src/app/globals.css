@@ -1776,17 +1776,28 @@ input[type="checkbox"] {
 .prose-markdown > *:first-child { margin-top: 0; }
 .prose-markdown > *:last-child { margin-bottom: 0; }
 
-.prose-markdown h1,
-.prose-markdown h2,
-.prose-markdown h3,
-.prose-markdown h4 {
+/* Author headings take their look from the level the author wrote, which
+   components/Markdown.tsx keeps in `data-author-level` after sanitising, not
+   from the element name: the outline level is re-ranked so it sits below the
+   section title the text stands in, and the look must not follow that. The
+   1em / 0.83em / 0.67em below are what the browser default gave h4 / h5 / h6;
+   they are spelled out here because the element name no longer tells which
+   level the author wrote. The mark goes inside `:where()` so these rules stay
+   weaker than the `.prose-markdown > *:first-child` and `:last-child` margin
+   zeroing above, exactly as the element rules they replace were. Levels 5 and
+   6 had no rule before: they take the `* { margin: 0 }` reset and the browser
+   default weight, which is what they keep here. */
+.prose-markdown :where([data-author-level="1"], [data-author-level="2"], [data-author-level="3"], [data-author-level="4"]) {
   color: var(--text);
   font-weight: 600;
   margin: 0.75em 0 0.35em;
 }
-.prose-markdown h1 { font-size: var(--text-md); }
-.prose-markdown h2 { font-size: var(--text-base); }
-.prose-markdown h3 { font-size: var(--text-sm); }
+.prose-markdown :where([data-author-level="1"]) { font-size: var(--text-md); }
+.prose-markdown :where([data-author-level="2"]) { font-size: var(--text-base); }
+.prose-markdown :where([data-author-level="3"]) { font-size: var(--text-sm); }
+.prose-markdown :where([data-author-level="4"]) { font-size: 1em; }
+.prose-markdown :where([data-author-level="5"]) { font-size: 0.83em; }
+.prose-markdown :where([data-author-level="6"]) { font-size: 0.67em; }
 
 .prose-markdown p {
   margin: 0.4em 0;

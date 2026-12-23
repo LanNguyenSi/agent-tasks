@@ -26,6 +26,7 @@ describe("CommentList agent tag", () => {
       <CommentList
         comments={[comment({ authorAgent: { id: "a-1", name: "bot" } } as Partial<Comment>)]}
         user={null}
+        sectionLevel={3}
         onConfirmDelete={() => {}}
       />,
     );
@@ -41,6 +42,7 @@ describe("CommentList agent tag", () => {
       <CommentList
         comments={[comment({ authorUser: { id: "u-2", login: "x", name: "X" } } as Partial<Comment>)]}
         user={null}
+        sectionLevel={3}
         onConfirmDelete={() => {}}
       />,
     );

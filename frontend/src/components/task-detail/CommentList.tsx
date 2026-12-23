@@ -10,6 +10,10 @@ import { formatAbsoluteDate, formatRelativeTime } from "@/lib/time";
 interface CommentListProps {
   comments: Comment[];
   user: User | null;
+  /** Heading level of the section the comments render in (3 in the task
+   * dialog, 2 on the task page). Passed straight to <Markdown> so headings an
+   * author wrote in a comment rank below that section title. */
+  sectionLevel: number;
   /** Called when the user confirms a delete for the given comment. */
   onConfirmDelete: (commentId: string) => void;
 }
@@ -17,6 +21,7 @@ interface CommentListProps {
 export default function CommentList({
   comments,
   user,
+  sectionLevel,
   onConfirmDelete,
 }: CommentListProps) {
   if (comments.length === 0) return null;
@@ -77,7 +82,7 @@ export default function CommentList({
               )}
             </div>
             <div className="td-comment-body prose-markdown">
-              <Markdown>{comment.content}</Markdown>
+              <Markdown sectionLevel={sectionLevel}>{comment.content}</Markdown>
             </div>
           </article>
         );
