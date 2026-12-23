@@ -13,6 +13,8 @@
 // everything past level 6 becomes level 6. Example: `## Context` with
 // `### Detail` renders as level 4 and 5 in the dialog and as 3 and 4 on the
 // page; a text holding levels 1 to 6 gives 4, 5, 6, 6, 6, 6 in the dialog.
+// The hidden label remark-gfm adds for footnotes is not a heading the author
+// wrote: it is left out of that ranking and sits at sectionLevel + 1.
 // The rank is known only once the whole text was read, so the re-ranking is
 // one pass over the tree (a rehype plugin that runs after rehype-sanitize)
 // rather than a per-element component. The level the author wrote is kept on
@@ -83,11 +85,19 @@ function TaskCheckbox(allProps: ComponentPropsWithoutRef<"input"> & { node?: unk
 // the text (the smallest level it uses) lands on sectionLevel + 1, every
 // other heading keeps its distance to it, and anything past 6 becomes 6.
 // The GFM footnote label (a level-2 heading with a class that hides it and an
-// id the footnote links point to) is a heading like any other: it counts
-// towards the highest-ranking heading, moves with the rest and keeps its id
-// and its class, so the links to it keep working.
+// id the footnote links point to) is not one the author wrote: it is left out
+// when the highest-ranking heading is determined and takes the outline level
+// of the highest author heading (sectionLevel + 1, also in a text without any
+// other heading). It keeps its id, its class and its mark, so the links to it
+// keep working and its look is unchanged.
 
 const HEADING_LEVEL = /^h([1-6])$/;
+
+// The id of the label after sanitising carries the clobber prefix, hence the
+// suffix match. An author cannot set an id: raw HTML stays text.
+function isFootnoteLabel(node: HastNode): boolean {
+  return String(node.properties?.id ?? "").endsWith("footnote-label");
+}
 
 function collectHeadings(node: HastNode, found: Array<{ node: HastNode; level: number }>): void {
   const match = HEADING_LEVEL.exec(node.tagName ?? "");
@@ -99,12 +109,12 @@ function rehypeHeadingOutline(sectionLevel: number) {
   return function outlineHeadings(tree: HastNode): void {
     const headings: Array<{ node: HastNode; level: number }> = [];
     collectHeadings(tree, headings);
-    if (headings.length === 0) return;
-    const highest = Math.min(...headings.map((heading) => heading.level));
-    const shift = sectionLevel + 1 - highest;
+    const authored = headings.filter(({ node }) => !isFootnoteLabel(node));
+    const highest = Math.min(...authored.map((heading) => heading.level));
     for (const { node, level } of headings) {
+      const distance = isFootnoteLabel(node) ? 0 : level - highest;
       node.properties = { ...node.properties, "data-author-level": String(level) };
-      node.tagName = `h${Math.min(6, level + shift)}`;
+      node.tagName = `h${Math.min(6, sectionLevel + 1 + distance)}`;
     }
   };
 }

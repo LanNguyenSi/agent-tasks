@@ -6,8 +6,8 @@
  * task-list checkboxes disabled and raw HTML unrendered, and the clamp /
  * Show more chrome stays on the outer result element it measures. The last
  * block pins the two parts of the heading outline that only this file reaches:
- * the hidden footnote label (it moves with the text and keeps its id) and the
- * CSS contract of the mark that carries the author's level.
+ * the hidden footnote label (it keeps its id and its class) and the CSS
+ * contract of the mark that carries the author's level.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
@@ -218,8 +218,8 @@ describe("TaskDetail: result renders through the Markdown wrapper", () => {
 /**
  * The heading outline of author Markdown (see components/Markdown.tsx): the
  * level-2 heading remark-gfm adds for the footnotes is hidden by a class and
- * carries the id the footnote references point to. It counts as a heading of
- * the text like any other and moves with the rest, so the class and the id
+ * carries the id the footnote references point to. It is not a heading the
+ * author wrote, so it takes the level of the highest one; the class and the id
  * have to survive the re-ranking, and the look of every author heading has to
  * come from the mark that keeps the level its author wrote (globals.css), not
  * from the element the outline made of it.
@@ -231,7 +231,7 @@ describe("TaskDetail: author headings and the footnote label", () => {
     return root.querySelector(".footnotes .sr-only");
   }
 
-  it("re-ranks the footnote label with the text and keeps it the target of its references", () => {
+  it("re-ranks the footnote label beside the highest author heading and keeps it the target of its references", () => {
     const { container } = render(
       <TaskDetail task={makeTask({ result: FOOTNOTE_RESULT })} {...baseProps} />,
     );
@@ -243,9 +243,9 @@ describe("TaskDetail: author headings and the footnote label", () => {
 
     const label = footnoteLabel(section);
     expect(label).not.toBeNull();
-    // Dialog section level 3, the text's highest heading is level 1, so the
-    // label (level 2) lands on 5 and stays hidden by the class it came with.
-    expect(label?.tagName).toBe("H5");
+    // Dialog section level 3: the label sits where the highest author heading
+    // does, and stays hidden by the class it came with.
+    expect(label?.tagName).toBe("H4");
     expect(label).toHaveAttribute("data-author-level", "2");
     expect(label?.getAttribute("id")).toBeTruthy();
 
@@ -289,11 +289,29 @@ describe("TaskDetail: author headings and the footnote label", () => {
       expect(zeroing).toBeGreaterThan(-1);
       expect(zeroing).toBeLessThan(blockStart);
     }
+    // What each author level ends up declaring, merged over every rule of the
+    // stylesheet that names it. Levels 5 and 6 set neither weight nor margin:
+    // a margin there would be a change in the look.
+    const shared = { color: "var(--text)", "font-weight": "600", margin: "0.75em 0 0.35em" };
+    const expected: Record<number, Record<string, string>> = {
+      1: { ...shared, "font-size": "var(--text-md)" },
+      2: { ...shared, "font-size": "var(--text-base)" },
+      3: { ...shared, "font-size": "var(--text-sm)" },
+      4: { ...shared, "font-size": "1em" },
+      5: { "font-size": "0.83em" },
+      6: { "font-size": "0.67em" },
+    };
+    const allRules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const declared: Record<number, Record<string, string>> = {};
     for (let level = 1; level <= 6; level += 1) {
-      const sized = rules.filter(
-        (r) => r.selector.includes(`[data-author-level="${level}"]`) && /font-size/.test(r.body),
+      declared[level] = Object.fromEntries(
+        allRules
+          .filter((m) => m[1].includes(`[data-author-level="${level}"]`))
+          .flatMap((m) => m[2].split(";"))
+          .filter((declaration) => declaration.includes(":"))
+          .map((declaration) => declaration.split(":").map((part) => part.trim())),
       );
-      expect(sized.length).toBe(1);
     }
+    expect(declared).toEqual(expected);
   });
 });

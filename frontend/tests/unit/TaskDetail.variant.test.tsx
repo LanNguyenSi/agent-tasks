@@ -269,15 +269,28 @@ const AUTHOR_HEADING_ROWS: Array<{
     place: "description, a footnote text and its hidden label",
     field: "description",
     section: "Description",
-    // The level-2 heading remark-gfm adds for the footnotes counts as a
-    // heading of the text: with no heading above it the highest heading of the
-    // text is that label, so the label lands on section level + 1 and `Note`
-    // keeps its distance to it.
+    // The level-2 heading remark-gfm adds for the footnotes is not one the
+    // author wrote: it does not count as the highest heading, so `Note` lands
+    // on section level + 1, and the label sits there too.
     text: "See the note.[^n]\n\n### Note\n\n[^n]: the note body",
     headings: [
       { name: "Footnotes", dialog: 4, page: 3, author: 2 },
-      { name: "Note", dialog: 5, page: 4, author: 3 },
+      { name: "Note", dialog: 4, page: 3, author: 3 },
     ],
+  },
+  {
+    place: "description, only a level 3 heading",
+    field: "description",
+    section: "Description",
+    text: "### Note",
+    headings: [{ name: "Note", dialog: 4, page: 3, author: 3 }],
+  },
+  {
+    place: "description, a footnote and no author heading",
+    field: "description",
+    section: "Description",
+    text: "See the note.[^n]\n\n[^n]: the note body",
+    headings: [{ name: "Footnotes", dialog: 4, page: 3, author: 2 }],
   },
   {
     place: "template field Goal",
