@@ -422,7 +422,8 @@ describe("board page records a shared project under the header's team", () => {
     mockGetCurrentUser.mockResolvedValue(makeUser());
     mockGetTasks.mockResolvedValue([]);
     mockGetProjects.mockResolvedValue([]);
-    mockGetTeams.mockResolvedValue(TEAMS);
+    // A new array per answer, like a real response.
+    mockGetTeams.mockImplementation(async () => [...TEAMS]);
   });
 
   it.each([
