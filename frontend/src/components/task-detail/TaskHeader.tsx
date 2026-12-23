@@ -10,6 +10,10 @@
 //   are level-3 (<h3>); this component only renders the action row.
 //   PAGE (variant="page"): this component renders the level-1 title (<h1>)
 //   and the four section titles are level-2 (<h2>).
+// Headings written inside the markdown of a description, a template field, a
+// result or a comment rank one level below the section title they stand in;
+// the section level is derived once in TaskDetail.tsx and passed to
+// components/Markdown.tsx, which re-ranks them (see its header comment).
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";

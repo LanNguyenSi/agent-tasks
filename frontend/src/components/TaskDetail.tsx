@@ -254,12 +254,16 @@ function TaskDetailBody({
   projectId,
   backHref,
 }: TaskDetailProps) {
-  // Section heading level, derived from the variant in one place so the four
-  // sections (Description, Agent Template, Agent Output, Comments) always sit
-  // directly below the task title in the heading outline: in the dialog the
-  // title is the Modal's level-2 heading and the sections are level 3; on the
-  // page the title is the level-1 <h1> and the sections stay level 2.
-  const SectionHeading = variant === "modal" ? "h3" : "h2";
+  // Heading level of the four sections (Description, Agent Template, Agent
+  // Output, Comments), derived from the variant in one place so they always
+  // sit directly below the task title in the heading outline: in the dialog
+  // the title is the Modal's level-2 heading and the sections are level 3; on
+  // the page the title is the level-1 <h1> and the sections stay level 2. The
+  // same number is handed to every <Markdown> as its required `sectionLevel`,
+  // which ranks the headings an author wrote in a text below this section
+  // (see components/Markdown.tsx).
+  const sectionLevel = variant === "modal" ? 3 : 2;
+  const SectionHeading = `h${sectionLevel}` as const;
 
   const [isEditing, setIsEditing] = useState(false);
   const [savingTask, setSavingTask] = useState(false);
@@ -870,7 +874,7 @@ function TaskDetailBody({
               </SectionHeading>
             </div>
             {task.description ? (
-              <Markdown>{task.description}</Markdown>
+              <Markdown sectionLevel={sectionLevel}>{task.description}</Markdown>
             ) : (
               <p className="td-empty-desc">No description</p>
             )}
@@ -1064,7 +1068,9 @@ function TaskDetailBody({
                     {kind === "text" ? (
                       <pre className="td-template-field-pre">{value}</pre>
                     ) : (
-                      <Markdown className="td-template-field-prose">{value}</Markdown>
+                      <Markdown className="td-template-field-prose" sectionLevel={sectionLevel}>
+                        {value}
+                      </Markdown>
                     )}
                   </div>
                 );
@@ -1227,7 +1233,7 @@ function TaskDetailBody({
                     .filter(Boolean)
                     .join(" ")}
                 >
-                  <Markdown>{task.result}</Markdown>
+                  <Markdown sectionLevel={sectionLevel}>{task.result}</Markdown>
                 </div>
                 {showResultToggle && (
                   <button
@@ -1346,6 +1352,7 @@ function TaskDetailBody({
         <CommentList
           comments={userComments}
           user={user}
+          sectionLevel={sectionLevel}
           onConfirmDelete={(id) => void deleteCommentConfirmed(id)}
         />
         {/* Composer */}

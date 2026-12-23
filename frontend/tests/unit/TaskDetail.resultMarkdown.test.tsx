@@ -4,11 +4,19 @@
  * like the description and the template fields: remark-gfm reaches the DOM
  * (a table, a task list, strikethrough), the shared sanitize schema keeps the
  * task-list checkboxes disabled and raw HTML unrendered, and the clamp /
- * Show more chrome stays on the outer result element it measures.
+ * Show more chrome stays on the outer result element it measures. The last
+ * block pins the two parts of the heading outline that only this file reaches:
+ * the hidden footnote label (it moves with the text and keeps its id) and the
+ * CSS contract of the mark that carries the author's level.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join, dirname } from "node:path";
+
+const dir = dirname(fileURLToPath(import.meta.url));
 
 vi.mock("../../src/lib/api", () => ({
   updateTask: vi.fn(),
@@ -204,5 +212,88 @@ describe("TaskDetail: result renders through the Markdown wrapper", () => {
       expect(section.classList.contains("td-result--masked")).toBe(false);
       expect(section.querySelector("table")).not.toBeNull();
     });
+  });
+});
+
+/**
+ * The heading outline of author Markdown (see components/Markdown.tsx): the
+ * level-2 heading remark-gfm adds for the footnotes is hidden by a class and
+ * carries the id the footnote references point to. It counts as a heading of
+ * the text like any other and moves with the rest, so the class and the id
+ * have to survive the re-ranking, and the look of every author heading has to
+ * come from the mark that keeps the level its author wrote (globals.css), not
+ * from the element the outline made of it.
+ */
+describe("TaskDetail: author headings and the footnote label", () => {
+  const FOOTNOTE_RESULT = "# Outcome\n\nSee the note.[^n]\n\n[^n]: the note body";
+
+  function footnoteLabel(root: HTMLElement): Element | null {
+    return root.querySelector(".footnotes .sr-only");
+  }
+
+  it("re-ranks the footnote label with the text and keeps it the target of its references", () => {
+    const { container } = render(
+      <TaskDetail task={makeTask({ result: FOOTNOTE_RESULT })} {...baseProps} />,
+    );
+    const section = resultSection(container);
+
+    const outcome = section.querySelector('[data-author-level="1"]');
+    expect(outcome?.tagName).toBe("H4");
+    expect(outcome?.textContent).toBe("Outcome");
+
+    const label = footnoteLabel(section);
+    expect(label).not.toBeNull();
+    // Dialog section level 3, the text's highest heading is level 1, so the
+    // label (level 2) lands on 5 and stays hidden by the class it came with.
+    expect(label?.tagName).toBe("H5");
+    expect(label).toHaveAttribute("data-author-level", "2");
+    expect(label?.getAttribute("id")).toBeTruthy();
+
+    // The reference names the hidden label, which is how a screen reader reads
+    // the footnote's context: the id the reference names must be the id the
+    // label kept after the re-ranking.
+    const reference = section.querySelector("sup a");
+    expect(reference?.getAttribute("aria-describedby")).toBe(label?.getAttribute("id"));
+  });
+
+  it("styles prose headings by the author-level mark and not by the element name", () => {
+    const css = readFileSync(join(dir, "../../src/app/globals.css"), "utf8");
+    const headingRules = css
+      .slice(
+        css.indexOf('.prose-markdown :where([data-author-level="1"],'),
+        css.indexOf(".prose-markdown p {"),
+      )
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = [...headingRules.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+      selector: m[1].trim(),
+      body: m[2],
+    }));
+    // The shared level 1 to 4 rule plus one font-size rule per author level.
+    expect(rules.length).toBeGreaterThanOrEqual(7);
+    // The element name is the outline level now, so a rule keyed on it would
+    // restyle a heading whenever the section the text stands in changes: every
+    // rule in the block has to name the mark.
+    for (const rule of rules) {
+      expect(rule.selector).toContain("data-author-level");
+      expect(rule.selector).not.toMatch(/(^|[\s,>+~])h[1-6]\b/);
+      // The mark sits inside `:where()` so the block stays weaker than the
+      // first-child and last-child margin zeroing above it, which is what the
+      // element rules it replaced were weaker than. A heading that opens a
+      // prose block keeps no top margin either way; measured in the browser,
+      // pinned here.
+      expect(rule.selector).toMatch(/\.prose-markdown\s+:where\(/);
+    }
+    const blockStart = css.indexOf('.prose-markdown :where([data-author-level="1"],');
+    for (const edge of ["*:first-child", "*:last-child"]) {
+      const zeroing = css.indexOf(`.prose-markdown > ${edge}`);
+      expect(zeroing).toBeGreaterThan(-1);
+      expect(zeroing).toBeLessThan(blockStart);
+    }
+    for (let level = 1; level <= 6; level += 1) {
+      const sized = rules.filter(
+        (r) => r.selector.includes(`[data-author-level="${level}"]`) && /font-size/.test(r.body),
+      );
+      expect(sized.length).toBe(1);
+    }
   });
 });
