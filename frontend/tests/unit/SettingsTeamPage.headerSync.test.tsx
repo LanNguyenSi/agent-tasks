@@ -436,7 +436,10 @@ describe("/settings/team opened with a section in the hash", () => {
 
   // The groups that must not anchor the scroll: those before the target's,
   // only while a list is loading at the jump. They stay excluded until no
-  // list is loading and the browser has had a frame to lay out what came in.
+  // list is loading and the browser has had a frame to lay out what came in,
+  // or until the person scrolls. jsdom has no layout, so the row says where the
+  // target lies in the viewport: AT_JUMP after the jump.
+  const AT_JUMP = 127.5;
   const excluded = () =>
     [...document.querySelectorAll<HTMLElement>(".settings-section-group")].map(
       (group) => group.style.getPropertyValue("overflow-anchor") === "none",
@@ -448,6 +451,12 @@ describe("/settings/team opened with a section in the hash", () => {
     { hash: "#api-tokens", hang: ["tokens"], then: "arrive", atJump: [true, false, false], after: [false, false, false] },
     { hash: "#api-tokens", hang: ["tokens"], then: "leave", atJump: [true, false, false], after: [false, false, false] },
     { hash: "#sso", hang: [], then: "arrive", atJump: [false, false, false], after: [false, false, false] },
+    // A scroll event with the target where the jump left it (the jump's own,
+    // rounded, or the browser's correction, which moves scrollY) ends nothing.
+    { hash: "#sso", hang: ["members", "tokens"], then: "the browser scrolls, then arrive", atJump: [true, true, false], after: [false, false, false] },
+    // The person scrolls: the target moves, up or down, with a list still out.
+    { hash: "#sso", hang: ["tokens"], then: "the person scrolls down", atJump: [true, true, false], after: [false, false, false] },
+    { hash: "#api-tokens", hang: ["tokens"], then: "the person scrolls up", atJump: [true, false, false], after: [false, false, false] },
   ])(
     "'$hash' (lists hanging: $hang), then $then: excludes $atJump at the jump, $after afterwards",
     async ({ hash, hang, then, atJump, after }) => {
@@ -457,7 +466,19 @@ describe("/settings/team opened with a section in the hash", () => {
       try {
         const scroll = vi.mocked(Element.prototype.scrollIntoView);
         let seen: boolean[] = [];
-        scroll.mockImplementationOnce(() => void (seen = excluded()));
+        let top = 900;
+        scroll.mockImplementationOnce(function (this: Element) {
+          seen = excluded();
+          top = AT_JUMP;
+          this.getBoundingClientRect = () => ({ top }) as DOMRect;
+        });
+        // A scroll event with the window at `y` and the target at `at`.
+        const scrollEvent = (y: number, at: number) =>
+          act(async () => {
+            Object.defineProperty(window, "scrollY", { configurable: true, value: y });
+            top = at;
+            fireEvent.scroll(window);
+          });
         const members = deferred<never[]>();
         const tokens = deferred<AgentToken[]>();
         if (hang.includes("members")) vi.mocked(getTeamMembers).mockReturnValueOnce(members.promise);
@@ -476,13 +497,22 @@ describe("/settings/team opened with a section in the hash", () => {
         // Held on to, so that they can be read after the page is gone.
         const groups = [...document.querySelectorAll<HTMLElement>(".settings-section-group")];
         const held = () => groups.map((group) => group.style.getPropertyValue("overflow-anchor") === "none");
+        const browserScrolls = async () => {
+          if (then !== "the browser scrolls, then arrive") return;
+          await scrollEvent(820, 128);
+          expect(held()).toEqual(atJump);
+        };
         if (then === "leave") cleanup();
+        else if (then === "the person scrolls down") await scrollEvent(590, AT_JUMP - 150);
+        else if (then === "the person scrolls up") await scrollEvent(290, AT_JUMP + 150);
         else {
+          await browserScrolls();
           if (hang.includes("members")) {
             // The first of two lists is in, the other is still out.
             await act(async () => members.resolve([]));
             await pass(100);
             expect(held()).toEqual(atJump);
+            await browserScrolls();
           }
           await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
           // In: no frame yet, so nothing is lifted, nor after the first one.
@@ -493,8 +523,19 @@ describe("/settings/team opened with a section in the hash", () => {
           await frame();
         }
         expect(held()).toEqual(after);
+
+        // Nothing of the hold is left: marks set again by hand stay, through
+        // the lists still to come and a scroll that moves the target.
+        const mark = () =>
+          groups.forEach((group, i) => atJump[i] && group.style.setProperty("overflow-anchor", "none"));
+        mark();
+        await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
+        await pass(100);
+        await scrollEvent(0, AT_JUMP + 300);
+        expect(held()).toEqual(atJump);
       } finally {
         vi.useRealTimers();
+        Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
         window.history.replaceState(null, "", "/");
       }
     },
