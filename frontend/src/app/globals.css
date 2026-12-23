@@ -7441,6 +7441,10 @@ a.proj-chip:hover {
   gap: var(--space-6);
   align-items: start;
   margin-top: var(--space-4);
+  /* Where a section or the side nav stops below the app header and the page
+     header band, with a gap. The band is at most 67px high at the default text
+     size and grows with it, hence the rem part. */
+  --settings-section-offset: calc(var(--app-header-height) + max(80px, 5rem));
 }
 
 /* Without the side nav (the result of leaving a team) the content takes the
@@ -7456,17 +7460,15 @@ a.proj-chip:hover {
   gap: var(--space-5);
 }
 
-/* A jump to a section (side nav, inline link, arriving hash) stops below the
-   app header and the page header band, with a gap. The band is at most 67px
-   high at the default text size and grows with it, hence the rem part. */
+/* A jump to a section (side nav, inline link, arriving hash). */
 .settings-content section[id] {
-  scroll-margin-top: calc(var(--app-header-height) + max(80px, 5rem));
+  scroll-margin-top: var(--settings-section-offset);
 }
 
 /* Sticky side nav: hidden under 1000px via the responsive block below. */
 .settings-side-nav {
   position: sticky;
-  top: calc(var(--app-header-height) + var(--space-4));
+  top: var(--settings-section-offset);
   display: flex;
   flex-direction: column;
   gap: var(--space-1);

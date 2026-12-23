@@ -199,6 +199,7 @@ export default function TeamSettingsPage() {
   // away from it. A list that answers after the jump grows above the section;
   // until no section is loading, the groups before the section's group are no
   // scroll anchors, so the browser holds on to the section or what follows it.
+  // The hold also ends as soon as the person scrolls: they look elsewhere then.
   const contentRef = useRef<HTMLDivElement>(null);
   const hashScrollRef = useRef<{ startY: number | null; over: boolean }>({ startY: null, over: false });
   useEffect(() => {
@@ -210,6 +211,7 @@ export default function TeamSettingsPage() {
     const observer = new MutationObserver(scrollWhenLoaded);
     let limit: number | undefined;
     let lift = () => {};
+    let stopWatching = () => {};
     const isLoading = () => content?.querySelector('[role="status"]');
     const release = () => {
       observer.disconnect();
@@ -242,19 +244,34 @@ export default function TeamSettingsPage() {
       lift = () => {
         loaded.disconnect();
         window.cancelAnimationFrame(frame);
+        stopWatching();
         for (const group of before) group.style.removeProperty("overflow-anchor");
       };
       for (const group of before) group.style.setProperty("overflow-anchor", "none");
       loaded.observe(content as Node, { childList: true, subtree: true });
     }
+    // The jump and the browser's correction for a list that arrives above both
+    // fire scroll events and both change scrollY, but leave the section where
+    // the jump put it in the viewport. Only a scroll of the person moves it.
+    // The rects are fractions of a pixel, hence the tolerance.
+    function liftOnPersonScroll(target: Element) {
+      const jumpedTo = target.getBoundingClientRect().top;
+      const onScroll = () => {
+        if (Math.abs(target.getBoundingClientRect().top - jumpedTo) > 1) lift();
+      };
+      window.addEventListener("scroll", onScroll, true);
+      stopWatching = () => window.removeEventListener("scroll", onScroll, true);
+    }
     function scrollToSection() {
       end();
       const target = document.getElementById(id);
       if (!target || window.scrollY !== hashScrollRef.current.startY) return;
-      if (isLoading()) excludeGroupsBefore(target);
+      const hold = Boolean(isLoading());
+      if (hold) excludeGroupsBefore(target);
       // The sections' scroll margin (globals.css) keeps the heading clear of
       // the sticky headers.
       target.scrollIntoView();
+      if (hold) liftOnPersonScroll(target);
     }
     function scrollWhenLoaded() {
       if (!isLoading()) scrollToSection();
