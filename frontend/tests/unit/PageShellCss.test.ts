@@ -131,6 +131,11 @@ describe("offsets below the app header", () => {
   it("use the header height token, not a 48px literal", () => {
     expect(rule(".page-header")).toMatch(/top:\s*var\(--app-header-height\)/);
     expect(rule(".settings-side-nav")).toMatch(/top:\s*calc\(var\(--app-header-height\) \+ var\(--space-4\)\)/);
+    // Jump targets clear the page header band too, not only the app header; the
+    // rem part keeps them clear at a larger text size.
+    expect(rule(".settings-content section[id]")).toMatch(
+      /scroll-margin-top:\s*calc\(var\(--app-header-height\) \+ max\(80px, 5rem\)\)/,
+    );
   });
 });
 
