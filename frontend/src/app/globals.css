@@ -7456,6 +7456,12 @@ a.proj-chip:hover {
   gap: var(--space-5);
 }
 
+/* A jump to a section (side nav, inline link, arriving hash) stops below the
+   app header and the page header band, which is at most 67px high, with a gap. */
+.settings-content section[id] {
+  scroll-margin-top: calc(var(--app-header-height) + 80px);
+}
+
 /* Sticky side nav: hidden under 1000px via the responsive block below. */
 .settings-side-nav {
   position: sticky;

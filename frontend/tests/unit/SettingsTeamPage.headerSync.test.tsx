@@ -338,8 +338,6 @@ describe("/settings/team opened with a section in the hash", () => {
     async ({ hash, act1, early, last, targets }) => {
       const scroll = vi.mocked(Element.prototype.scrollIntoView);
       const scrolled = () => scroll.mock.contexts.map((el) => (el as Element).id);
-      // jsdom has no layout: give the page header a height for the margin.
-      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 61 });
       const teams = deferred<Team[]>();
       const members = deferred<never[]>();
       const tokens = deferred<AgentToken[]>();
@@ -364,9 +362,6 @@ describe("/settings/team opened with a section in the hash", () => {
       await arrive[last as "members" | "tokens"]();
       await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
       expect(scrolled()).toEqual(targets);
-      for (const el of scroll.mock.contexts as HTMLElement[]) {
-        expect(el.style.scrollMarginTop).toContain("var(--app-header-height) + 61px");
-      }
 
       // A later team switch loads again and does not scroll again.
       pick("Beta");
@@ -374,9 +369,57 @@ describe("/settings/team opened with a section in the hash", () => {
       await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
       expect(scrolled()).toEqual(targets);
 
-      Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
       Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
       window.history.replaceState(null, "", "/");
+    },
+  );
+
+  const leaves = () => cleanup();
+
+  // The token list never answers before the limit. The team list takes longer
+  // than the limit, which must not count: the sections are not there yet.
+  it.each([
+    { does: "nothing", hash: "#api-tokens", act1: nothing, targets: ["api-tokens"] },
+    { does: "scrolls", hash: "#api-tokens", act1: scrolledTo300, targets: [] },
+    { does: "presses a key", hash: "#api-tokens", act1: pressKey, targets: [] },
+    { does: "presses the pointer", hash: "#api-tokens", act1: pressPointer, targets: [] },
+    { does: "leaves the page", hash: "#api-tokens", act1: leaves, targets: [] },
+    { does: "nothing, no hash", hash: "", act1: nothing, targets: [] },
+  ])(
+    "'$hash', a list hangs and the person $does: scrolls to $targets at the limit, once",
+    async ({ hash, act1, targets }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const scroll = vi.mocked(Element.prototype.scrollIntoView);
+        const scrolled = () => scroll.mock.contexts.map((el) => (el as Element).id);
+        const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+        const teams = deferred<Team[]>();
+        const tokens = deferred<AgentToken[]>();
+        vi.mocked(getTeams).mockReturnValueOnce(teams.promise);
+        mockGetAgentTokens.mockReturnValueOnce(tokens.promise);
+        nav.reset(`/settings/team?teamId=team-a${hash}`);
+        window.history.replaceState(null, "", `/settings/team${hash}`);
+        renderBoth();
+        await pass(60_000);
+        await act(async () => teams.resolve(TEAMS));
+        await pass(0);
+        expect(screen.getByText("Loading tokens…")).toBeInTheDocument();
+
+        act1();
+        await pass(4999);
+        expect(scrolled()).toEqual([]);
+        await pass(1);
+        expect(scrolled()).toEqual(targets);
+
+        // The list arrives late and does not scroll (again).
+        await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
+        await pass(60_000);
+        expect(scrolled()).toEqual(targets);
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+        window.history.replaceState(null, "", "/");
+      }
     },
   );
 });

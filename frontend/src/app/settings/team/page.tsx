@@ -37,6 +37,9 @@ const SECTIONS = [
   { id: "sso", label: "Enterprise SSO" },
 ];
 
+// How long an arriving hash waits for the lists before it scrolls anyway.
+const HASH_SCROLL_LIMIT_MS = 5000;
+
 export default function TeamSettingsPage() {
   const router = useRouter();
   const [userReady, setUserReady] = useState(false);
@@ -189,8 +192,10 @@ export default function TeamSettingsPage() {
   // sections exist only once loading is done, and the page is tall enough to
   // scroll to one only once the members and tokens are in. So wait until no
   // section says it is still loading (role="status"), then scroll, at most
-  // once. A key or pointer press ends the wait for good, as does a scroll: the
-  // person is using the page and must not be pulled away from it.
+  // once. A list may never answer: after a limit, counted from when the
+  // sections are on the page, scroll with what is there. A key or pointer
+  // press ends the wait for good, as does a scroll: the person is using the
+  // page and must not be pulled away from it.
   const contentRef = useRef<HTMLDivElement>(null);
   const hashScrollRef = useRef<{ startY: number | null; over: boolean }>({ startY: null, over: false });
   useEffect(() => {
@@ -200,8 +205,10 @@ export default function TeamSettingsPage() {
     wait.startY ??= window.scrollY;
     const content = contentRef.current;
     const observer = new MutationObserver(scrollWhenLoaded);
+    let limit: number | undefined;
     const release = () => {
       observer.disconnect();
+      window.clearTimeout(limit);
       window.removeEventListener("keydown", end, true);
       window.removeEventListener("pointerdown", end, true);
     };
@@ -209,21 +216,20 @@ export default function TeamSettingsPage() {
       hashScrollRef.current.over = true;
       release();
     }
-    function scrollWhenLoaded() {
-      if (content?.querySelector('[role="status"]')) return;
+    function scrollToSection() {
       end();
-      const target = window.scrollY === hashScrollRef.current.startY ? document.getElementById(id) : null;
-      if (!target) return;
-      // Keep the section's heading clear of the sticky app and page headers.
-      const band = content?.closest("main")?.querySelector<HTMLElement>(".page-header");
-      target.style.scrollMarginTop =
-        `calc(var(--app-header-height) + ${band?.offsetHeight ?? 0}px + var(--space-4))`;
-      target.scrollIntoView();
+      // The sections' scroll margin (globals.css) keeps the heading clear of
+      // the sticky headers.
+      if (window.scrollY === hashScrollRef.current.startY) document.getElementById(id)?.scrollIntoView();
+    }
+    function scrollWhenLoaded() {
+      if (!content?.querySelector('[role="status"]')) scrollToSection();
     }
     window.addEventListener("keydown", end, true);
     window.addEventListener("pointerdown", end, true);
     if (!loading && content) {
       observer.observe(content, { childList: true, subtree: true });
+      limit = window.setTimeout(scrollToSection, HASH_SCROLL_LIMIT_MS);
       scrollWhenLoaded();
     }
     return release;
