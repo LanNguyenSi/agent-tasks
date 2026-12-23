@@ -435,20 +435,21 @@ describe("/settings/team opened with a section in the hash", () => {
   );
 
   // The groups that must not anchor the scroll: those before the target's,
-  // only while a list is loading at the jump. They stay excluded until the
-  // browser has had a frame to lay out the list that came in.
+  // only while a list is loading at the jump. They stay excluded until no
+  // list is loading and the browser has had a frame to lay out what came in.
   const excluded = () =>
     [...document.querySelectorAll<HTMLElement>(".settings-section-group")].map(
       (group) => group.style.getPropertyValue("overflow-anchor") === "none",
     );
 
   it.each([
-    { hash: "#sso", hang: true, then: "arrive", atJump: [true, true, false], after: [false, false, false] },
-    { hash: "#api-tokens", hang: true, then: "arrive", atJump: [true, false, false], after: [false, false, false] },
-    { hash: "#api-tokens", hang: true, then: "leave", atJump: [true, false, false], after: [false, false, false] },
-    { hash: "#sso", hang: false, then: "arrive", atJump: [false, false, false], after: [false, false, false] },
+    { hash: "#sso", hang: ["tokens"], then: "arrive", atJump: [true, true, false], after: [false, false, false] },
+    { hash: "#sso", hang: ["members", "tokens"], then: "arrive", atJump: [true, true, false], after: [false, false, false] },
+    { hash: "#api-tokens", hang: ["tokens"], then: "arrive", atJump: [true, false, false], after: [false, false, false] },
+    { hash: "#api-tokens", hang: ["tokens"], then: "leave", atJump: [true, false, false], after: [false, false, false] },
+    { hash: "#sso", hang: [], then: "arrive", atJump: [false, false, false], after: [false, false, false] },
   ])(
-    "'$hash' (list hanging: $hang), then $then: excludes $atJump at the jump, $after afterwards",
+    "'$hash' (lists hanging: $hang), then $then: excludes $atJump at the jump, $after afterwards",
     async ({ hash, hang, then, atJump, after }) => {
       vi.useFakeTimers({
         toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
@@ -457,8 +458,10 @@ describe("/settings/team opened with a section in the hash", () => {
         const scroll = vi.mocked(Element.prototype.scrollIntoView);
         let seen: boolean[] = [];
         scroll.mockImplementationOnce(() => void (seen = excluded()));
+        const members = deferred<never[]>();
         const tokens = deferred<AgentToken[]>();
-        if (hang) mockGetAgentTokens.mockReturnValueOnce(tokens.promise);
+        if (hang.includes("members")) vi.mocked(getTeamMembers).mockReturnValueOnce(members.promise);
+        if (hang.includes("tokens")) mockGetAgentTokens.mockReturnValueOnce(tokens.promise);
         nav.reset(`/settings/team?teamId=team-a${hash}`);
         window.history.replaceState(null, "", `/settings/team${hash}`);
         renderBoth();
@@ -475,10 +478,19 @@ describe("/settings/team opened with a section in the hash", () => {
         const held = () => groups.map((group) => group.style.getPropertyValue("overflow-anchor") === "none");
         if (then === "leave") cleanup();
         else {
+          if (hang.includes("members")) {
+            // The first of two lists is in, the other is still out.
+            await act(async () => members.resolve([]));
+            await pass(100);
+            expect(held()).toEqual(atJump);
+          }
           await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
-          // In: no frame yet, so nothing is lifted.
+          // In: no frame yet, so nothing is lifted, nor after the first one.
           expect(held()).toEqual(atJump);
-          await pass(100);
+          const frame = () => act(async () => void vi.advanceTimersToNextFrame());
+          await frame();
+          expect(held()).toEqual(atJump);
+          await frame();
         }
         expect(held()).toEqual(after);
       } finally {
