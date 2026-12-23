@@ -137,10 +137,6 @@ describe("offsets below the app header", () => {
       /scroll-margin-top:\s*calc\(var\(--app-header-height\) \+ max\(80px, 5rem\)\)/,
     );
   });
-
-  it("the members group, whose lists can arrive late, is no scroll anchor", () => {
-    expect(rule(".settings-section-group:has(#members)")).toMatch(/overflow-anchor:\s*none/);
-  });
 });
 
 describe("header nav states", () => {

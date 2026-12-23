@@ -322,8 +322,15 @@ describe("/settings/team opened with a section in the hash", () => {
     Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
   const pressKey = () => fireEvent.keyDown(document.body, { key: "a" });
   const pressPointer = () => fireEvent.pointerDown(document.body);
-  const turnWheel = () => fireEvent.wheel(document.body);
-  const moveTouch = () => fireEvent.touchMove(document.body);
+  const scrolls = (y: number) => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: y });
+    fireEvent.scroll(window);
+  };
+  const scrollsAwayAndBack = () => {
+    scrolls(300);
+    scrolls(0);
+  };
+  const scrollsWithoutMoving = () => scrolls(0);
   const nothing = () => {};
 
   it.each([
@@ -385,8 +392,8 @@ describe("/settings/team opened with a section in the hash", () => {
     { does: "scrolls", hash: "#api-tokens", act1: scrolledTo300, targets: [] },
     { does: "presses a key", hash: "#api-tokens", act1: pressKey, targets: [] },
     { does: "presses the pointer", hash: "#api-tokens", act1: pressPointer, targets: [] },
-    { does: "turns the wheel", hash: "#api-tokens", act1: turnWheel, targets: [] },
-    { does: "moves a touch", hash: "#api-tokens", act1: moveTouch, targets: [] },
+    { does: "scrolls away and back", hash: "#api-tokens", act1: scrollsAwayAndBack, targets: [] },
+    { does: "sees a scroll event that moves nothing", hash: "#api-tokens", act1: scrollsWithoutMoving, targets: ["api-tokens"] },
     { does: "leaves the page", hash: "#api-tokens", act1: leaves, targets: [] },
     { does: "nothing, no hash", hash: "", act1: nothing, targets: [] },
   ])(
@@ -422,6 +429,60 @@ describe("/settings/team opened with a section in the hash", () => {
       } finally {
         vi.useRealTimers();
         Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+        window.history.replaceState(null, "", "/");
+      }
+    },
+  );
+
+  // The groups that must not anchor the scroll: those before the target's,
+  // only while a list is loading at the jump. They stay excluded until the
+  // browser has had a frame to lay out the list that came in.
+  const excluded = () =>
+    [...document.querySelectorAll<HTMLElement>(".settings-section-group")].map(
+      (group) => group.style.getPropertyValue("overflow-anchor") === "none",
+    );
+
+  it.each([
+    { hash: "#sso", hang: true, then: "arrive", atJump: [true, true, false], after: [false, false, false] },
+    { hash: "#api-tokens", hang: true, then: "arrive", atJump: [true, false, false], after: [false, false, false] },
+    { hash: "#api-tokens", hang: true, then: "leave", atJump: [true, false, false], after: [false, false, false] },
+    { hash: "#sso", hang: false, then: "arrive", atJump: [false, false, false], after: [false, false, false] },
+  ])(
+    "'$hash' (list hanging: $hang), then $then: excludes $atJump at the jump, $after afterwards",
+    async ({ hash, hang, then, atJump, after }) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      try {
+        const scroll = vi.mocked(Element.prototype.scrollIntoView);
+        let seen: boolean[] = [];
+        scroll.mockImplementationOnce(() => void (seen = excluded()));
+        const tokens = deferred<AgentToken[]>();
+        if (hang) mockGetAgentTokens.mockReturnValueOnce(tokens.promise);
+        nav.reset(`/settings/team?teamId=team-a${hash}`);
+        window.history.replaceState(null, "", `/settings/team${hash}`);
+        renderBoth();
+        const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+        // The first pass mounts the sections, which starts the limit.
+        await pass(0);
+        await pass(5000);
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(seen).toEqual(atJump);
+        expect(excluded()).toEqual(atJump);
+
+        // Held on to, so that they can be read after the page is gone.
+        const groups = [...document.querySelectorAll<HTMLElement>(".settings-section-group")];
+        const held = () => groups.map((group) => group.style.getPropertyValue("overflow-anchor") === "none");
+        if (then === "leave") cleanup();
+        else {
+          await act(async () => tokens.resolve([token("tok-team-a", "alpha-bot")]));
+          // In: no frame yet, so nothing is lifted.
+          expect(held()).toEqual(atJump);
+          await pass(100);
+        }
+        expect(held()).toEqual(after);
+      } finally {
+        vi.useRealTimers();
         window.history.replaceState(null, "", "/");
       }
     },

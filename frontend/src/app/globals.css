@@ -7463,13 +7463,6 @@ a.proj-chip:hover {
   scroll-margin-top: calc(var(--app-header-height) + max(80px, 5rem));
 }
 
-/* The member and invite lists can arrive after a jump to a section below them.
-   Scroll anchoring would hold on to their group, still partly in view behind
-   the headers, and let it push the section away: so it is no anchor. */
-.settings-section-group:has(#members) {
-  overflow-anchor: none;
-}
-
 /* Sticky side nav: hidden under 1000px via the responsive block below. */
 .settings-side-nav {
   position: sticky;

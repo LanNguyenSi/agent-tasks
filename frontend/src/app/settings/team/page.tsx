@@ -194,8 +194,11 @@ export default function TeamSettingsPage() {
   // section says it is still loading (role="status"), then scroll, at most
   // once. A list may never answer: after a limit, counted from when the
   // sections are on the page, scroll with what is there. A key or pointer
-  // press, a wheel or a touch move ends the wait for good, as does a scroll:
-  // the person is using the page and must not be pulled away from it.
+  // press ends the wait for good, as does a scroll that moves the page, also
+  // one that comes back: the person is using the page and must not be pulled
+  // away from it. A list that answers after the jump grows above the section;
+  // until no section is loading, the groups before the section's group are no
+  // scroll anchors, so the browser holds on to the section or what follows it.
   const contentRef = useRef<HTMLDivElement>(null);
   const hashScrollRef = useRef<{ startY: number | null; over: boolean }>({ startY: null, over: false });
   useEffect(() => {
@@ -206,37 +209,68 @@ export default function TeamSettingsPage() {
     const content = contentRef.current;
     const observer = new MutationObserver(scrollWhenLoaded);
     let limit: number | undefined;
+    let lift = () => {};
+    const isLoading = () => content?.querySelector('[role="status"]');
     const release = () => {
       observer.disconnect();
       window.clearTimeout(limit);
       window.removeEventListener("keydown", end, true);
       window.removeEventListener("pointerdown", end, true);
-      window.removeEventListener("wheel", end, true);
-      window.removeEventListener("touchmove", end, true);
+      window.removeEventListener("scroll", endIfMoved, true);
     };
     function end() {
       hashScrollRef.current.over = true;
       release();
     }
+    function endIfMoved() {
+      if (window.scrollY !== hashScrollRef.current.startY) end();
+    }
+    function excludeGroupsBefore(target: Element) {
+      const before = [...(content?.querySelectorAll<HTMLElement>(".settings-section-group") ?? [])].filter(
+        (group) => group.compareDocumentPosition(target) === Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      let frame = 0;
+      const loaded = new MutationObserver(() => {
+        if (isLoading()) return;
+        loaded.disconnect();
+        // The browser corrects the scroll position when it next lays out the
+        // page, and only with the groups still excluded: lift a frame later.
+        frame = window.requestAnimationFrame(() => {
+          frame = window.requestAnimationFrame(lift);
+        });
+      });
+      lift = () => {
+        loaded.disconnect();
+        window.cancelAnimationFrame(frame);
+        for (const group of before) group.style.removeProperty("overflow-anchor");
+      };
+      for (const group of before) group.style.setProperty("overflow-anchor", "none");
+      loaded.observe(content as Node, { childList: true, subtree: true });
+    }
     function scrollToSection() {
       end();
+      const target = document.getElementById(id);
+      if (!target || window.scrollY !== hashScrollRef.current.startY) return;
+      if (isLoading()) excludeGroupsBefore(target);
       // The sections' scroll margin (globals.css) keeps the heading clear of
       // the sticky headers.
-      if (window.scrollY === hashScrollRef.current.startY) document.getElementById(id)?.scrollIntoView();
+      target.scrollIntoView();
     }
     function scrollWhenLoaded() {
-      if (!content?.querySelector('[role="status"]')) scrollToSection();
+      if (!isLoading()) scrollToSection();
     }
     window.addEventListener("keydown", end, true);
     window.addEventListener("pointerdown", end, true);
-    window.addEventListener("wheel", end, true);
-    window.addEventListener("touchmove", end, true);
+    window.addEventListener("scroll", endIfMoved, true);
     if (!loading && content) {
       observer.observe(content, { childList: true, subtree: true });
       limit = window.setTimeout(scrollToSection, HASH_SCROLL_LIMIT_MS);
       scrollWhenLoaded();
     }
-    return release;
+    return () => {
+      release();
+      lift();
+    };
   }, [loading]);
 
   // Scroll spy: update active section based on the section currently in view.
