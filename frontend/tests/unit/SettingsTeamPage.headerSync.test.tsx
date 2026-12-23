@@ -504,7 +504,7 @@ describe("/settings/team opened with a section in the hash", () => {
         };
         if (then === "leave") cleanup();
         else if (then === "the person scrolls down") await scrollEvent(590, AT_JUMP - 150);
-        else if (then === "the person scrolls up") await scrollEvent(290, AT_JUMP + 150);
+        else if (then === "the person scrolls up") await scrollEvent(437, AT_JUMP + 3);
         else {
           await browserScrolls();
           if (hang.includes("members")) {
