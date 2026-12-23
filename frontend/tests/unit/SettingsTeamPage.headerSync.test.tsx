@@ -322,6 +322,8 @@ describe("/settings/team opened with a section in the hash", () => {
     Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
   const pressKey = () => fireEvent.keyDown(document.body, { key: "a" });
   const pressPointer = () => fireEvent.pointerDown(document.body);
+  const turnWheel = () => fireEvent.wheel(document.body);
+  const moveTouch = () => fireEvent.touchMove(document.body);
   const nothing = () => {};
 
   it.each([
@@ -383,6 +385,8 @@ describe("/settings/team opened with a section in the hash", () => {
     { does: "scrolls", hash: "#api-tokens", act1: scrolledTo300, targets: [] },
     { does: "presses a key", hash: "#api-tokens", act1: pressKey, targets: [] },
     { does: "presses the pointer", hash: "#api-tokens", act1: pressPointer, targets: [] },
+    { does: "turns the wheel", hash: "#api-tokens", act1: turnWheel, targets: [] },
+    { does: "moves a touch", hash: "#api-tokens", act1: moveTouch, targets: [] },
     { does: "leaves the page", hash: "#api-tokens", act1: leaves, targets: [] },
     { does: "nothing, no hash", hash: "", act1: nothing, targets: [] },
   ])(

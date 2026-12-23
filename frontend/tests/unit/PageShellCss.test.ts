@@ -131,10 +131,15 @@ describe("offsets below the app header", () => {
   it("use the header height token, not a 48px literal", () => {
     expect(rule(".page-header")).toMatch(/top:\s*var\(--app-header-height\)/);
     expect(rule(".settings-side-nav")).toMatch(/top:\s*calc\(var\(--app-header-height\) \+ var\(--space-4\)\)/);
-    // Jump targets clear the page header band too (at most 67px), not only the app header.
+    // Jump targets clear the page header band too, not only the app header; the
+    // rem part keeps them clear at a larger text size.
     expect(rule(".settings-content section[id]")).toMatch(
-      /scroll-margin-top:\s*calc\(var\(--app-header-height\) \+ 80px\)/,
+      /scroll-margin-top:\s*calc\(var\(--app-header-height\) \+ max\(80px, 5rem\)\)/,
     );
+  });
+
+  it("the members group, whose lists can arrive late, is no scroll anchor", () => {
+    expect(rule(".settings-section-group:has(#members)")).toMatch(/overflow-anchor:\s*none/);
   });
 });
 

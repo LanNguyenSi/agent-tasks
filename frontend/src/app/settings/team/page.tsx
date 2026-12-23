@@ -194,8 +194,8 @@ export default function TeamSettingsPage() {
   // section says it is still loading (role="status"), then scroll, at most
   // once. A list may never answer: after a limit, counted from when the
   // sections are on the page, scroll with what is there. A key or pointer
-  // press ends the wait for good, as does a scroll: the person is using the
-  // page and must not be pulled away from it.
+  // press, a wheel or a touch move ends the wait for good, as does a scroll:
+  // the person is using the page and must not be pulled away from it.
   const contentRef = useRef<HTMLDivElement>(null);
   const hashScrollRef = useRef<{ startY: number | null; over: boolean }>({ startY: null, over: false });
   useEffect(() => {
@@ -211,6 +211,8 @@ export default function TeamSettingsPage() {
       window.clearTimeout(limit);
       window.removeEventListener("keydown", end, true);
       window.removeEventListener("pointerdown", end, true);
+      window.removeEventListener("wheel", end, true);
+      window.removeEventListener("touchmove", end, true);
     };
     function end() {
       hashScrollRef.current.over = true;
@@ -227,6 +229,8 @@ export default function TeamSettingsPage() {
     }
     window.addEventListener("keydown", end, true);
     window.addEventListener("pointerdown", end, true);
+    window.addEventListener("wheel", end, true);
+    window.addEventListener("touchmove", end, true);
     if (!loading && content) {
       observer.observe(content, { childList: true, subtree: true });
       limit = window.setTimeout(scrollToSection, HASH_SCROLL_LIMIT_MS);

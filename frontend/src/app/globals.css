@@ -7457,9 +7457,17 @@ a.proj-chip:hover {
 }
 
 /* A jump to a section (side nav, inline link, arriving hash) stops below the
-   app header and the page header band, which is at most 67px high, with a gap. */
+   app header and the page header band, with a gap. The band is at most 67px
+   high at the default text size and grows with it, hence the rem part. */
 .settings-content section[id] {
-  scroll-margin-top: calc(var(--app-header-height) + 80px);
+  scroll-margin-top: calc(var(--app-header-height) + max(80px, 5rem));
+}
+
+/* The member and invite lists can arrive after a jump to a section below them.
+   Scroll anchoring would hold on to their group, still partly in view behind
+   the headers, and let it push the section away: so it is no anchor. */
+.settings-section-group:has(#members) {
+  overflow-anchor: none;
 }
 
 /* Sticky side nav: hidden under 1000px via the responsive block below. */
