@@ -13,7 +13,7 @@
  * Mock/render pattern mirrors HomePage.scopeOrder.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, cleanup, screen, waitFor } from "@testing-library/react";
+import { render, cleanup, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import type {
   User,
   Team,
@@ -26,10 +26,10 @@ import type {
 import { readRecentProjects, recordRecentProject } from "../../src/lib/recentProjects";
 
 const routerMocks = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
-const boardState = vi.hoisted(() => ({ projectId: "p1" }));
+const boardState = vi.hoisted(() => ({ projectId: "p1", query: "" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => routerMocks,
-  useSearchParams: () => new URLSearchParams(""),
+  useSearchParams: () => new URLSearchParams(boardState.query),
   useParams: () => ({ id: boardState.projectId }),
   usePathname: () => `/projects/${boardState.projectId}/board`,
 }));
@@ -51,9 +51,11 @@ vi.mock("../../src/lib/api", async () => {
 
 import HomeDashboardPageRaw from "../../src/app/home/page";
 import { withTeamList } from "./helpers/withTeamList";
+import { waitForCall } from "./helpers/waitForCall";
 const HomeDashboardPage = withTeamList(HomeDashboardPageRaw);
 import ProjectBoardPage from "../../src/app/projects/[id]/board/page";
 import { ToastProvider } from "../../src/components/ui/Toast";
+import { TeamListProvider, useTeamList } from "../../src/lib/teamList";
 import {
   getCurrentUser,
   getProjects,
@@ -152,6 +154,7 @@ async function renderLoaded(response: TeamTasksResponse) {
 beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
+  boardState.query = "";
 });
 
 afterEach(() => {
@@ -366,5 +369,138 @@ describe("board page records a strip visit (AC2)", () => {
     recordRecentProject("team-1", "p8");
     await openBoard();
     expect(readRecentProjects("team-1")).toEqual(["p9", "p8"]);
+  });
+});
+
+describe("board page records a shared project under the header's team", () => {
+  const SHARED = {
+    id: "shared",
+    teamId: "team-9",
+    name: "Shared Project",
+    slug: "shared-project",
+    githubRepo: null,
+    accessRole: "PROJECT_VIEWER",
+    accessSource: "project",
+  } as unknown as Project;
+  const OWN = { ...SHARED, id: "own", teamId: "team-1", accessSource: "team" } as Project;
+  const TEAMS = [makeTeam(), { ...makeTeam(), id: "team-2", name: "Second", slug: "second" }];
+  const key = (teamId: string) => `agent-tasks:recentProjects:${teamId}`;
+  const recorded = () =>
+    Object.fromEntries(
+      ["team-1", "team-2", "team-9"]
+        .map((teamId) => [teamId, readRecentProjects(teamId)] as const)
+        .filter(([, ids]) => ids.length > 0),
+    );
+
+  // Stands for whatever makes the shell load its list again.
+  function ReloadTeams() {
+    const { refreshTeams } = useTeamList();
+    return <button onClick={() => void refreshTeams()}>reload teams</button>;
+  }
+
+  function renderBoard(project: Project) {
+    boardState.projectId = project.id;
+    mockGetProject.mockResolvedValue(project);
+    return render(
+      <TeamListProvider enabled>
+        <ToastProvider>
+          <ReloadTeams />
+          <ProjectBoardPage />
+        </ToastProvider>
+      </TeamListProvider>,
+    );
+  }
+
+  // The board has finished loading and every pending answer has been applied.
+  async function settled() {
+    await waitFor(() => expect(mockGetTasks).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  beforeEach(() => {
+    mockGetCurrentUser.mockResolvedValue(makeUser());
+    mockGetTasks.mockResolvedValue([]);
+    mockGetProjects.mockResolvedValue([]);
+    // A new array per answer, like a real response.
+    mockGetTeams.mockImplementation(async () => [...TEAMS]);
+  });
+
+  it.each([
+    ["the URL's team over the remembered one", SHARED, "teamId=team-2", "team-1", { "team-2": ["shared"] }],
+    ["the remembered team without a URL team", SHARED, "", "team-2", { "team-2": ["shared"] }],
+    ["the first team without either", SHARED, "", null, { "team-1": ["shared"] }],
+    ["an own-team project under its team, not the header's", OWN, "teamId=team-2", "team-2", { "team-1": ["own"] }],
+  ])("records %s", async (_label, project, query, remembered, expected) => {
+    boardState.query = query;
+    if (remembered) window.localStorage.setItem("agent-tasks:lastTeamId", remembered);
+    renderBoard(project);
+    await settled();
+    expect(recorded()).toEqual(expected);
+  });
+
+  it.each([
+    ["the user has no team", () => mockGetTeams.mockResolvedValue([])],
+    ["the team list failed", () => mockGetTeams.mockRejectedValue(new Error("down"))],
+  ])("records nothing and keeps the board when %s", async (_label, arrange) => {
+    arrange();
+    renderBoard(SHARED);
+    await settled();
+    expect(recorded()).toEqual({});
+    expect(document.querySelector(".db-shell")).not.toBeNull();
+    expect(screen.queryByText("down")).toBeNull();
+  });
+
+  it("records once the team list arrives after the project", async () => {
+    let answer: (teams: Team[]) => void = () => {};
+    mockGetTeams.mockReturnValue(new Promise<Team[]>((resolve) => (answer = resolve)));
+    renderBoard(SHARED);
+    await settled();
+    expect(recorded()).toEqual({});
+
+    await act(async () => answer(TEAMS));
+    expect(recorded()).toEqual({ "team-1": ["shared"] });
+  });
+
+  it("records one visit once, past a task refresh and a reloaded team list", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderBoard(SHARED);
+      await settled();
+      expect(recorded()).toEqual({ "team-1": ["shared"] });
+      window.localStorage.removeItem(key("team-1"));
+      window.localStorage.setItem("agent-tasks:lastTeamId", "team-2");
+
+      const taskLoads = (await waitForCall(mockGetTasks)).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await waitForCall(mockGetTasks, { times: taskLoads + 1 });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "reload teams" }));
+      });
+      expect(mockGetTeams).toHaveBeenCalledTimes(2);
+      expect(recorded()).toEqual({});
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("brings the shared project to the front of Home, from past the shown six", async () => {
+    // Stored under the project's own team by an earlier version: stays as it is.
+    window.localStorage.setItem(key("team-9"), JSON.stringify(["shared"]));
+    const board = renderBoard(SHARED);
+    await settled();
+    board.unmount();
+
+    const own = Array.from({ length: 7 }, (_, i) => makeProject(`p${i + 1}`));
+    await renderLoaded({
+      tasks: [],
+      projects: [...own, makeProject("shared", { accessSource: "project" })],
+      counts: makeCounts(),
+    });
+    expect(stripItems()[0]!.getAttribute("href")).toBe("/projects/shared/board");
+    expect(window.localStorage.getItem(key("team-9"))).toBe(JSON.stringify(["shared"]));
   });
 });

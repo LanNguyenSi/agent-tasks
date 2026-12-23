@@ -3,6 +3,11 @@
  * strip (UI/IA stage 1, T05): the board page records a visit when a project is
  * resolved, Home reads the list and orders its strip recents-first.
  *
+ * Which team a visit is recorded for: the project's team when the user reaches
+ * the project through that team; for a project shared from another team, the
+ * team the header shows (none known: nothing is recorded). Home only uses the
+ * ids to order the projects the server lists for its team.
+ *
  * Storage shape: a JSON array of project ids, most recent first, at most
  * `RECENT_PROJECTS_LIMIT` entries, under `agent-tasks:recentProjects:<teamId>`
  * so teams never share a list. Same guarded-storage pattern as
