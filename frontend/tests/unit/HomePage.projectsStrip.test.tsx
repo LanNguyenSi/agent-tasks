@@ -51,6 +51,7 @@ vi.mock("../../src/lib/api", async () => {
 
 import HomeDashboardPageRaw from "../../src/app/home/page";
 import { withTeamList } from "./helpers/withTeamList";
+import { waitForCall } from "./helpers/waitForCall";
 const HomeDashboardPage = withTeamList(HomeDashboardPageRaw);
 import ProjectBoardPage from "../../src/app/projects/[id]/board/page";
 import { ToastProvider } from "../../src/components/ui/Toast";
@@ -471,11 +472,11 @@ describe("board page records a shared project under the header's team", () => {
       window.localStorage.removeItem(key("team-1"));
       window.localStorage.setItem("agent-tasks:lastTeamId", "team-2");
 
-      const taskLoads = mockGetTasks.mock.calls.length;
+      const taskLoads = (await waitForCall(mockGetTasks)).length;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
-      expect(mockGetTasks.mock.calls.length).toBeGreaterThan(taskLoads);
+      await waitForCall(mockGetTasks, { times: taskLoads + 1 });
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "reload teams" }));
       });
