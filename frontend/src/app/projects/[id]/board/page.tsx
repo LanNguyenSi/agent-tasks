@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GLOBAL_DEFAULT_CONFIDENCE_THRESHOLD } from "../../../../lib/confidence";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   getCurrentUser,
   getProject,
@@ -13,6 +13,7 @@ import {
   isProjectWriteRole,
   ApiRequestError,
   getWorkflows,
+  type Team,
   type User,
   type Project,
   type Task,
@@ -48,6 +49,8 @@ import { isOverdue, matchesTaskSearch } from "../../../../lib/taskDisplay";
 import { DEFAULT_CREATE_STATUS } from "../../../../lib/status";
 import { buildBoardColumns } from "../../../../lib/boardColumns";
 import { recordRecentProject } from "../../../../lib/recentProjects";
+import { useOptionalTeamList } from "../../../../lib/teamList";
+import { useResolvedTeam } from "../../../../lib/teamSwitch";
 import { authHref, projectsHref } from "../../../../lib/routes";
 
 // ── Types ────────────────────────────────────────────────────────
@@ -105,12 +108,33 @@ function forgetProjectId(projectId: string): void {
   }
 }
 
+// Records the board visit of a project shared from another team (access
+// through a per-project share) for the team the header shows: Home lists such a
+// project under the team the user is looking at, never under the project's own.
+// The team is resolved by the header's rule (`useResolvedTeam`), and the
+// effect waits for it, so a team list that arrives after the project still
+// records. One record per loaded project: a later change of the team or a
+// reload of the list adds none.
+function SharedProjectVisit({ project, teams }: { project: Project; teams: Team[] | null }) {
+  const urlTeamId = useSearchParams()?.get("teamId") ?? null;
+  const teamId = useResolvedTeam(teams, urlTeamId)?.id ?? null;
+  const recordedRef = useRef<Project | null>(null);
+  useEffect(() => {
+    if (!teamId || recordedRef.current === project) return;
+    recordedRef.current = project;
+    recordRecentProject(teamId, project.id);
+  }, [teamId, project]);
+  return null;
+}
+
 // ── Board page ───────────────────────────────────────────────────
 
 export default function ProjectBoardPage() {
   const router = useRouter();
   const { id: projectId } = useParams<{ id: string }>();
   const { toast } = useToast();
+  // Null outside the app shell's provider: there is no header team then.
+  const teamList = useOptionalTeamList();
 
   const [user, setUser] = useState<User | null>(null);
   // GET /projects/:id for the route's project; set once access is confirmed.
@@ -365,10 +389,13 @@ export default function ProjectBoardPage() {
         }
         setSelectedProject(project);
         storeProjectId(project.teamId, project.id);
-        // Home "Your projects" strip recents (T05): keyed by the project's
-        // team, which is the same id Home's getTeamTasks aggregation is read
-        // under, so the strip and this record always agree on the key.
-        recordRecentProject(project.teamId, project.id);
+        // Home "Your projects" strip recents: a project reached through the
+        // user's own team is recorded under that team. A shared project is
+        // listed on Home of the user's teams, not of its own, so
+        // `SharedProjectVisit` records it under the header's team.
+        if (project.accessSource !== "project") {
+          recordRecentProject(project.teamId, project.id);
+        }
 
         const requestedTaskId = new URLSearchParams(window.location.search).get("taskId");
         const projectTasks = await getTasks(project.id);
@@ -652,6 +679,9 @@ export default function ProjectBoardPage() {
       {toolbar}
       {filterBar}
       {accessBanner}
+      {teamList && selectedProject?.accessSource === "project" && (
+        <SharedProjectVisit project={selectedProject} teams={teamList.teams} />
+      )}
 
       {/* The one target of the hub layout's "Skip to board" link, present in
           every state (loading, error, first run, board, list). */}
