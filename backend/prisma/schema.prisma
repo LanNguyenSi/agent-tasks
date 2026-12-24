@@ -269,7 +269,7 @@ model Project {
   // Respec verb (POST /api/tasks/:id/respec, ADR pending). Agents can
   // correct description/templateData on an OPEN+UNCLAIMED task without
   // delete+recreate, but only the task's own creator by default. Setting
-  // this true relaxes that to any agent with project access and the
+  // this true relaxes that to any agent with project write access and the
   // tasks:update scope. Humans are never restricted by this flag — they
   // already have unrestricted description/templateData writes via
   // PATCH /tasks/:id. See routes/tasks.ts POST /tasks/:id/respec.

@@ -8,7 +8,7 @@ Team roles (`MemberRole`):
 - HumanMember
 - Reviewer
 
-Agents act through team-scoped agent tokens; what a token may do is set by its [scopes](#token-scopes).
+Agents act through team-scoped agent tokens; what a token may do is set by its [scopes](#token-scopes). On a project of another team, the [project role](#project-roles) of the user who created the token also decides whether it may write.
 
 A person joins a team only by consent: a team Admin's "add member" creates an invite, and the invited user (a human, never an agent, and only for their own invite) accepts or declines it through `GET /api/team-invites` and `POST /api/team-invites/:id/accept` or `/decline`. Accepting creates the membership with the invited role; it is refused when the inviter is no longer an Admin of the team. Joining through the team's own SSO connection with `autoProvision` on is the user's own login. See [enterprise-sso.md](enterprise-sso.md) for why this matters for SSO account linking.
 
@@ -44,6 +44,10 @@ A project admin can invite a user to a single project with a share invite. The i
 - `PROJECT_VIEWER`: read-only. Every write-tier route refuses it.
 - `PROJECT_CONTRIBUTOR`: claim, transition, comment and review; passes both the HumanMember and the Reviewer role gates.
 - `PROJECT_ADMIN`: also force transitions, workflow edits, project settings, admin release and reassign of claims, and invites. Only a team Admin can mint a `PROJECT_ADMIN` invite.
+
+An agent token of another team reaches a project only through the per-project role of the user who created it, and that role decides whether the token may write: with `PROJECT_CONTRIBUTOR` or `PROJECT_ADMIN` it writes as far as its scopes allow, with `PROJECT_VIEWER` it reads and every write-tier route answers `403`. A token of the team that owns the project is judged by its scopes alone, whatever role its creator holds. A user who is a member of that team and also holds a `PROJECT_VIEWER` share on the project still writes in person through the team role, while their token of another team is refused.
+
+Two routes need project access only, because they hand back a claim the caller already holds: `POST /api/tasks/:id/release` and `POST /api/tasks/:id/review/release`. A viewer, and the token of a viewer, can still call them. `POST /api/tasks/:id/abandon` needs write access. A caller without it hands a work claim back with `/release` and a review claim with `/review/release`, or a project admin releases it (`POST /api/tasks/:id/admin-release`).
 
 When a route or a workflow edge checks a team role, `PROJECT_ADMIN` satisfies Admin, HumanMember and Reviewer, `PROJECT_CONTRIBUTOR` satisfies HumanMember and Reviewer, and `PROJECT_VIEWER` satisfies none of them. Team roles must match exactly: a team Admin does not satisfy an edge that requires HumanMember or Reviewer. The mapping lives in `hasProjectRole` and `requireProjectWrite` in [`backend/src/services/team-access.ts`](../backend/src/services/team-access.ts).
 

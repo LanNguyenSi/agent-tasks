@@ -6,7 +6,7 @@ import type { AppVariables } from "../types/hono.js";
 import type { Actor } from "../types/auth.js";
 import { prisma } from "../lib/prisma.js";
 import { findDelegationUser } from "../services/github-delegation.js";
-import { hasProjectAccess } from "../services/team-access.js";
+import { hasProjectAccess, requireProjectWrite } from "../services/team-access.js";
 import { logAuditEvent } from "../services/audit.js";
 import { acknowledgeSignalsForTask } from "../services/signal.js";
 import { emitSelfMergeNoticeIfApplicable } from "../services/self-merge-notice.js";
@@ -228,6 +228,9 @@ githubRouter.post(
     // had consented. Now the agent must have legitimate project access.
     if (!(await hasProjectAccess(actor, task.project.id))) {
       return c.json({ error: "forbidden", message: "Access denied to this project" }, 403);
+    }
+    if (!(await requireProjectWrite(actor, task.project.id))) {
+      return c.json({ error: "forbidden", message: "Requires write access (PROJECT_VIEWER is read-only)" }, 403);
     }
 
     // Cross-repo guard (ADR-0010 §5b/§5c), checked BEFORE creating the PR on
@@ -540,6 +543,9 @@ githubRouter.post(
     if (!(await hasProjectAccess(actor, task.project.id))) {
       return c.json({ error: "forbidden", message: "Access denied to this project" }, 403);
     }
+    if (!(await requireProjectWrite(actor, task.project.id))) {
+      return c.json({ error: "forbidden", message: "Requires write access (PROJECT_VIEWER is read-only)" }, 403);
+    }
 
     // Task-status gate. Merging drives the task to `done`, so the same
     // review→done invariants the /transition handler enforces must also
@@ -842,6 +848,9 @@ githubRouter.post(
     // Project-access gate: same defense as in PR-create / merge.
     if (!(await hasProjectAccess(actor, task.project.id))) {
       return c.json({ error: "forbidden", message: "Access denied to this project" }, 403);
+    }
+    if (!(await requireProjectWrite(actor, task.project.id))) {
+      return c.json({ error: "forbidden", message: "Requires write access (PROJECT_VIEWER is read-only)" }, 403);
     }
 
     // Cross-repo guard (ADR-0010 §5b/§5c), same as PR-create: the comment is
