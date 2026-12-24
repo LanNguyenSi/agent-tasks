@@ -48,11 +48,13 @@ Custom workflows can attach any subset of the four rules to any transition. The 
 
 These run on every state-write path (transition, PATCH `{ status }`, `task_finish`, REST merge, `task_merge`). The active set depends on `Project.governanceMode`:
 
-| Tier | Self-review (`review → done` by claimant) | Self-merge (`pull_requests_merge` / `task_merge` / `task_finish` by claimant) | Side effect on success |
+| Tier | Self-review (a move into `done` by someone who worked on the task) | Self-merge (`pull_requests_merge` / `task_merge` / `task_finish` by someone who worked on the task) | Side effect on success |
 |---|---|---|---|
 | `AUTONOMOUS` | allowed | allowed | none |
 | `AWAITS_CONFIRMATION` | allowed | allowed | `self_merge_notice` signal to every human team member |
 | `REQUIRES_DISTINCT_REVIEWER` | rejected with `403 forbidden` (audit `task.review_rejected_self_reviewer`) | rejected with `403 self_merge_blocked` (audit `task.pr_merged.blocked_self_merge`) on a task the legacy handler serves (not enrolled in Grounding and outside the enforced Grounding scope; inside that scope a merge of an unenrolled task answers `409 grounding_enrollment_required`); on a task enrolled in Grounding (any Grounding cohort, including admin-migrated tasks), `403 forbidden` with the message `Self-merge is blocked: a distinct reviewer must merge` (no audit entry) | none |
+
+Under `REQUIRES_DISTINCT_REVIEWER` every unforced move into a terminal state runs the reviewer gate, also from `in_progress`; the edge exists in the workflow, and the gate refuses it without a review lock held by someone who did not work on the task. The `issues.closed` webhook is the one path that ends a task without it. Who counts as having worked on a task: [governance.md](governance.md#who-worked-on-a-task).
 
 `AWAITS_CONFIRMATION` is the async-HITL middle ground: the agent is not blocked, but every human on the team gets a notification they can act on.
 
@@ -71,7 +73,7 @@ Two paths reach the task and they can land it in different states:
 | REST merge | `task_merge` (`POST /api/tasks/:id/merge`) or `pull_requests_merge` (`POST /api/github/pull-requests/:prNumber/merge`) | `done` after a successful merge |
 | Webhook merge | PR merged through the GitHub UI or `gh pr merge` | `pickMergeTargetStatus`: `done` for `AUTONOMOUS`; in any other mode, with or without a custom workflow, a task that is neither review-like nor terminal moves to the first review-like state with a direct edge from its current state (`review` in the built-in workflow; with no such edge the workflow's first review-like state) and a task already in a review-like state stays there; `done` and `backlog` tasks are not matched in any mode |
 
-Only the REST paths run the self-merge gate. The webhook path records a merge that already happened on GitHub; it takes the target from the task's effective workflow (for `AUTONOMOUS` its first terminal state; otherwise the first review-like state with a direct edge from the task's current state, else its first review-like state) and writes it without running the transition's gates (`requires`). Only the review-state pick looks at the workflow's transitions; the `AUTONOMOUS` terminal target and the no-edge fallback are written even when no edge leads from the current state to them. Tooling that wraps both must treat them as separate code paths.
+Only the REST paths run the self-merge gate, also on a task that is already `done`. The webhook path records a merge that already happened on GitHub; it takes the target from the task's effective workflow (for `AUTONOMOUS` its first terminal state; otherwise the first review-like state with a direct edge from the task's current state, else its first review-like state) and writes it without running the transition's gates (`requires`). Only the review-state pick looks at the workflow's transitions; the `AUTONOMOUS` terminal target and the no-edge fallback are written even when no edge leads from the current state to them. Tooling that wraps both must treat them as separate code paths.
 
 ## Confidence gate
 
