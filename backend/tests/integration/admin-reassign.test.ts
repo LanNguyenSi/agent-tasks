@@ -452,12 +452,14 @@ describe("admin-reassign against the review-claim routes on the same task", () =
 
   it.each([
     { name: "the prior holder of a reassigned work claim", chain: () => [memberTwoId], reviewer: () => memberId },
+    { name: "the holder a work claim was reassigned to, once it is cleared", chain: () => [memberTwoId], cleared: true, reviewer: () => memberTwoId },
     { name: "a holder the work claim was reassigned to and away from again", chain: () => [memberTwoId, projectOnlyId], reviewer: () => memberTwoId },
-  ])("refuses the review claim to $name, on every route that gives it", async ({ chain, reviewer }) => {
+  ])("refuses the review claim to $name, on every route that gives it", async ({ chain, cleared, reviewer }) => {
     const taskId = await seedReviewTask();
     for (const id of chain()) {
       expect((await reassign(actorOf(adminId), taskId, { claim: "work", target: { type: "human", id } })).status).toBe(200);
     }
+    if (cleared) await db.task.update({ where: { id: taskId }, data: { claimedByUserId: null, claimedAt: null } });
     expect((await reviewClaim(actorOf(reviewer()), taskId)).status).toBe(403);
     expect((await startTask(actorOf(reviewer()), taskId)).status).toBe(403);
     expect((await reviewClaim(actorOf(adminId), taskId)).status).toBe(200);

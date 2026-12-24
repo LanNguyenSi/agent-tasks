@@ -380,6 +380,14 @@ describe("reviewing a task after having worked on it", () => {
     expect(refused.status).toBe(403);
     expect(((await refused.json()) as { message: string }).message).toContain("nobody is recorded");
     expect(await answers(actorOf(otherId), taskId)).toEqual(REFUSED);
+
+    // The way out without an admin: back to the initial state, and a new start.
+    for (const status of ["in_progress", "open"]) {
+      expect((await request(actorOf(holderId), taskId, "POST", "/transition", { status })).status).toBe(200);
+    }
+    expect((await request(worker, taskId, "POST", "/start")).status).toBe(200);
+    await intoReviewWithoutClaims(taskId);
+    expect(await answers(actorOf(otherId), taskId)).toEqual(ALLOWED);
   });
 
   it.each(["/start", "/claim"])("gives a former worker the work claim again through %s while someone else holds the review claim", async (path) => {
