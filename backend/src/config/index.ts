@@ -61,17 +61,11 @@ const configSchema = z.object({
   // sharing a redis instance don't collide. Unused when REDIS_URL is
   // absent.
   REDIS_KEY_PREFIX: z.string().default("agent-tasks:"),
-  // Comma-separated GitHub logins allowed to provision via the
-  // identity-broker endpoint. Empty/unset = any verified GitHub user
-  // (back-compat). Stop-gap until agent-tasks' existing multi-team model
-  // is hardened for cross-user isolation of new OAuth arrivals.
-  ALLOWED_GITHUB_LOGINS: z.string().default(""),
   // Whether this instance creates new user accounts. Unset or empty = open
-  // (the long-standing behaviour); "false" closes the four account-creating
-  // paths (POST /api/auth/register, the first GitHub sign-in, POST
-  // /api/auth/register-from-project-pilot, and the first SSO login through a
-  // connection with auto-provisioning). Existing users keep signing in on
-  // every path, SSO included. See docs/self-hosting.md.
+  // (the long-standing behaviour); "false" closes the three account-creating
+  // paths (POST /api/auth/register, the first GitHub sign-in, and the first
+  // SSO login through a connection with auto-provisioning). Existing users
+  // keep signing in on every path, SSO included. See docs/self-hosting.md.
   ALLOW_REGISTRATION: registrationSwitch,
   // Number of trusted reverse-proxy hops in front of the backend (e.g. 1
   // for a single Traefik instance). X-Forwarded-For is appended-to by each
@@ -111,13 +105,3 @@ export type Config = typeof config;
 
 export const hasGitHubOAuthConfigured =
   config.GITHUB_CLIENT_ID.length > 0 && config.GITHUB_CLIENT_SECRET.length > 0;
-
-/**
- * Parsed allowlist. Empty array means "no allowlist enforced" — the
- * identity-broker register endpoint treats that as "accept any verified
- * GitHub login".
- */
-export const allowedGitHubLogins: string[] = config.ALLOWED_GITHUB_LOGINS
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);

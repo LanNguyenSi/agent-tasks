@@ -31,16 +31,14 @@ export type AuditAction =
   // NOTE: `token.created` and `token.revoked` above are declared but
   // nothing emits them yet — a pre-existing gap, out of scope here.
   | "token.renamed"
-  | "user.login"
   | "user.logout"
-  | "user.registered"
   // Emitted by the SSO callback when a verified, claimed email matched an
   // existing user who is not a member of the connection's team. Payload
   // { userId, teamId, connectionId }; never the email or the sub.
   | "user.sso_email_link_refused"
-  // Emitted by the GitHub callback and the project-pilot registration route
-  // when a GitHub login with no user of its own reported an e-mail that an
-  // existing user holds. Payload { userId, source }; never the email.
+  // Emitted by the GitHub callback when a GitHub login with no user of its own
+  // reported an e-mail that an existing user holds. Payload { userId, source };
+  // never the email.
   | "user.github_email_link_refused"
   | "github.pr_created"
   | "github.pr_merged"

@@ -6,13 +6,16 @@
  *
  * A cookie captured from login works on protected routes. After
  * `POST /api/auth/logout` with that cookie, the same captured cookie is refused
- * on a protected route, and so is a Bearer copy of the same token (what
- * project-pilot stores and sends). A session minted after the logout works, and
- * a replay of the old cookie to logout again does not end it.
+ * on a protected route, and so is a Bearer copy of the same token (what a
+ * server-to-server caller stores and sends). A session minted after the logout
+ * works, and a replay of the old cookie to logout again does not end it.
  *
  * `GET /api/auth/me` is mounted behind `authMiddleware` in app.ts, so through
  * the app a stale cookie gets the middleware's 401; the `{ user: null }` answer
  * is the handler's own, driven here on the router with the same store.
+ *
+ * The last describe block pins that no route serves the former sign-in path
+ * that took a GitHub access token from the request body.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Hono } from "hono";
@@ -68,7 +71,7 @@ vi.mock("../../src/services/github-oauth.js", () => ({
   buildAuthorizationUrl: vi.fn(),
   exchangeCodeForToken: vi.fn(),
   generateState: vi.fn(),
-  fetchGitHubUser: vi.fn().mockResolvedValue({ id: 7, login: "pilot-user", name: null, avatar_url: "", email: null }),
+  fetchGitHubUser: vi.fn().mockResolvedValue({ id: 7, login: "someone", name: null, avatar_url: "", email: null }),
 }));
 vi.mock("../../src/services/audit.js", () => ({ logAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 
@@ -170,7 +173,7 @@ describe("logout ends the sessions a user captured before it (real createApp)", 
     const handler = await authRouter.request("/me", withCookie(pair));
     expect(handler.status).toBe(200);
     expect(await handler.json()).toEqual({ user: null });
-    // The project-pilot path: the same token as a Bearer header.
+    // A server-to-server caller: the same token as a Bearer header.
     expect((await app().request("/api/teams", withBearer(token))).status).toBe(401);
   });
 
@@ -208,45 +211,20 @@ describe("logout ends the sessions a user captured before it (real createApp)", 
     expect((await app().request("/api/teams", withCookie(`session=${encodeURIComponent(legacy)}`))).status).toBe(401);
   });
 
-  it("project-pilot: the token it stored from register-from-project-pilot carries the user's epoch and ends with a browser logout", async () => {
-    store.users.set("pilot-1", {
-      id: "pilot-1",
-      login: "pilot-user",
-      name: null,
-      avatarUrl: null,
-      email: null,
-      githubId: "7",
-      passwordHash: null,
-      githubConnectedAt: null,
-      githubAccessToken: null,
-      allowAgentPrCreate: false,
-      allowAgentPrMerge: false,
-      allowAgentPrComment: false,
-      sessionEpoch: 2,
-    });
-    const register = await app().request("/api/auth/register-from-project-pilot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ githubAccessToken: "gho_pilot" }),
-    });
-    expect(register.status).toBe(200);
-    const { apiToken } = (await register.json()) as { apiToken: string };
-    expect((await app().request("/api/teams", withBearer(apiToken))).status).toBe(200);
+  it("a stored Bearer copy of a login token carries the user's epoch and ends with a later browser logout", async () => {
+    store.users.get("user-1")!.sessionEpoch = 2;
+    const stored = (await login()).token;
+    expect((await app().request("/api/teams", withBearer(stored))).status).toBe(200);
 
     // The same user logs out in the browser (any session token on the current epoch).
     const { createSessionToken } = await import("../../src/services/session.js");
-    const browser = await createSessionToken("pilot-1", 2, SESSION_SECRET);
+    const browser = await createSessionToken("user-1", 2, SESSION_SECRET);
     expect((await logout(withCookie(`session=${encodeURIComponent(browser)}`))).status).toBe(200);
 
-    expect(store.users.get("pilot-1")!.sessionEpoch).toBe(3);
-    expect((await app().request("/api/teams", withBearer(apiToken))).status).toBe(401);
-    // Signing in to project-pilot again stores a token on the new epoch.
-    const again = await app().request("/api/auth/register-from-project-pilot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ githubAccessToken: "gho_pilot" }),
-    });
-    const next = ((await again.json()) as { apiToken: string }).apiToken;
+    expect(store.users.get("user-1")!.sessionEpoch).toBe(3);
+    expect((await app().request("/api/teams", withBearer(stored))).status).toBe(401);
+    // Signing in again gives a token on the new epoch.
+    const next = (await login()).token;
     expect((await app().request("/api/teams", withBearer(next))).status).toBe(200);
   });
 });
@@ -289,3 +267,32 @@ describe("logout and the Origin header (real createApp, CORS_ORIGINS http://loca
   });
 });
 
+
+describe("POST /api/auth/register-from-project-pilot (removed, real createApp)", () => {
+  it.each<[string, RequestInit]>([
+    [
+      "a GitHub access token in the body",
+      { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ githubAccessToken: "gho_caller" }) },
+    ],
+    ["no body", {}],
+  ])("with %s it is answered like an unknown sibling path, with no session and no user write", async (_name, init) => {
+    // The GitHub account the mocked token check reports is this user's.
+    store.users.get("user-1")!.githubId = "7";
+    const before = structuredClone(store.users);
+    const answer = async (path: string) => {
+      const res = await app().request(path, { method: "POST", ...init });
+      return {
+        status: res.status,
+        body: await res.text(),
+        contentType: res.headers.get("content-type"),
+        cookies: res.headers.getSetCookie(),
+      };
+    };
+
+    const removed = await answer("/api/auth/register-from-project-pilot");
+
+    expect(removed).toEqual(await answer("/api/auth/no-such-route"));
+    expect(removed.cookies).toEqual([]);
+    expect(store.users).toEqual(before);
+  });
+});

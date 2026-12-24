@@ -204,10 +204,10 @@ the database content may have leaked as well).
 
 By default anyone who can reach the instance can create an account:
 `POST /api/auth/register` (the "Create one" link on the sign-in page), the
-first GitHub sign-in, the identity-broker endpoint
-`POST /api/auth/register-from-project-pilot` and the first SSO login through
-a connection with `autoProvision` on each create a user when none exists. A
-self-hosted instance that should only serve people it already knows turns this off with `ALLOW_REGISTRATION=false`.
+first GitHub sign-in and the first SSO login through a connection with
+`autoProvision` on each create a user when none exists. A self-hosted instance
+that should only serve people it already knows turns this off with
+`ALLOW_REGISTRATION=false`.
 
 **Values.** Unset or empty means open, the behaviour of every earlier
 version, so an existing instance changes only when you set the variable.
@@ -252,19 +252,16 @@ Adding a person to the team does not need it once they have an account.
   password, so a known and an unknown address get the same answer.
 - A GitHub sign-in of a person who has no user yet ends on the error page
   (`/auth/error?reason=registration_closed`) and creates nothing.
-- `POST /api/auth/register-from-project-pilot` answers `403
-  registration_closed` for a GitHub login that has no user yet, including a
-  login on `ALLOWED_GITHUB_LOGINS`.
 - A first SSO login that would create a user ends on the same error page and
   creates nothing, see below.
 - People who already have an account sign in as before on every path.
   "Connect GitHub" in the settings is unchanged. A GitHub sign-in never links
   to an account by e-mail, on a closed instance or an open one: a GitHub login
   with no user of its own whose e-mail an account holds ends on
-  `/auth/error?reason=github_not_linked` (the broker route answers `409
-  github_not_linked`), and nothing is created or changed. "Connect GitHub" in
-  the settings with a GitHub account that another user here already holds ends
-  on `/auth/error?reason=github_linked_elsewhere` and stores nothing.
+  `/auth/error?reason=github_not_linked`, and nothing is created or changed.
+  "Connect GitHub" in the settings with a GitHub account that another user here
+  already holds ends on `/auth/error?reason=github_linked_elsewhere` and stores
+  nothing.
 - The sign-in page asks `GET /api/auth/registration` (public; the answer is
   `{ "open": true|false }` and nothing else) and hides "No account yet? Create
   one" when it says closed. If that request fails, the page behaves as on an

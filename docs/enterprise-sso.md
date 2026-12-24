@@ -231,8 +231,7 @@ whoever owns that address. A GitHub sign-in no longer adopts such a row: a
 GitHub login that no user is tied to never links to a user by e-mail, whether
 the row came from SSO or from a password registration and whether registration is
 open (`backend/src/services/user.ts`). It creates nothing, changes nothing and
-issues no session; the callback ends on `/auth/error?reason=github_not_linked`
-and `POST /api/auth/register-from-project-pilot` answers `409 github_not_linked`.
+issues no session; the callback ends on `/auth/error?reason=github_not_linked`.
 Each refusal writes a `user.github_email_link_refused` audit event with the
 holder's user id and no address. A user links GitHub to an account from a
 signed-in session (`GET /api/auth/github/connect`), and a user whose GitHub id
