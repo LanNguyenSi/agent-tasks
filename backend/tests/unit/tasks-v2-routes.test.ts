@@ -2160,11 +2160,16 @@ describe("PATCH /tasks/:id — foreign-deliverable skip evaluates the PENDING de
       workflow: workflowRequiringCiGreen,
     });
 
+    // A new deliverableRepo is stored only when the admin's GitHub token reads it.
+    prismaMocks.userFindUnique.mockResolvedValueOnce({ githubAccessToken: "gho_tokenOfTheAdmin" });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status: 200 }));
+
     const res = await makeApp(HUMAN).request("/tasks/task-1", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ deliverableRepo: FOREIGN_REPO, status: "review" }),
     });
+    fetchMock.mockRestore();
 
     // Pre-fix: isForeignDeliverable/effectiveDeliverableRepo read the stale
     // task.deliverableRepo (null → falls back to project.githubRepo → NOT

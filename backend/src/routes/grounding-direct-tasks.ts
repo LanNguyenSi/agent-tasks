@@ -18,7 +18,8 @@ import type { GroundingRouteTransport, OperationInput } from "../services/ground
 import { clearDisposition } from "../services/confidence-telemetry.js";
 import { advanceConfiguredGatesMessage, advanceGateRefusalMessage, advanceIdempotencyKeySchema, advanceTaskSchema, decideAdvance, GroundingAdvanceRefused } from "../services/task-advance.js";
 import { GroundingDecisionError } from "../services/grounding-transaction.js";
-import { hasProjectAccess } from "../services/team-access.js";
+import { hasProjectAccess, hasProjectRole } from "../services/team-access.js";
+import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { forbidden, notFound } from "../middleware/error.js";
 
 function routeError(error: unknown, c: Context<{ Variables: AppVariables }>, descriptor?: GroundingDirectDescriptor) {
@@ -102,6 +103,17 @@ export function createGroundingDirectTaskRouter(deps: GroundingTaskCompletionDep
             if (history.state !== "COMPLETED") throw new GroundingAccessError("grounding_finalization_pending", 409);
             return c.json(z.object({ route: z.record(z.string(), z.unknown()) }).parse(history.result).route);
           }
+        }
+        // A new deliverableRepo needs the human admin's own GitHub connection
+        // to read it, as on the REST PATCH. Both writes below can store it.
+        // The role check comes first so a non-admin triggers no request, and
+        // the request runs here, outside the write transaction. A restore of an
+        // abandoned task is checked by the REST handler it is handed to.
+        const repo = endpoint === "patch" && !restoresAbandoned ? (body as { deliverableRepo?: string | null }).deliverableRepo : undefined;
+        if (actor.type === "human" && typeof repo === "string" && repo !== task.deliverableRepo) {
+          if (!await hasProjectRole(actor, task.projectId, "ADMIN", deps.db)) throw new GroundingAccessError("forbidden", 403);
+          const refusal = await githubRepoRefusal(c, actor.userId, repo, "deliverableRepo");
+          if (refusal) return refusal;
         }
         // No-op status and result/commentary writes do not create a completion attempt.
         if (endpoint === "patch" && (!("status" in body) || body.status === undefined || body.status === task.status)) return c.json(await mutateDirectTask(deps.db, task, actor, "patch", body));

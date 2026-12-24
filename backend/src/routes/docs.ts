@@ -1416,6 +1416,18 @@ export const openApiSpec = {
           },
         },
         responses: {
+          "400": {
+            description: "Invalid request, or github_repo_invalid: the new deliverableRepo is not a GitHub owner/repo name.",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+          },
+          "422": {
+            description: "github_repo_unreadable: the acting admin's GitHub account cannot read the new deliverableRepo. Or precondition_failed: the preconditions of a status write are not met.",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+          },
+          "502": {
+            description: "github_unavailable: GitHub could not be reached to check access to the new deliverableRepo.",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+          },
           "200": {
             description: "Task updated",
             content: {
@@ -1429,7 +1441,7 @@ export const openApiSpec = {
             },
           },
           "403": {
-            description: "Missing scope or forbidden fields",
+            description: "Missing scope or forbidden fields, or github_not_connected: a new deliverableRepo needs the acting admin's own GitHub connection.",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
