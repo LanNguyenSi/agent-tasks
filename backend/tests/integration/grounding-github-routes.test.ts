@@ -1072,7 +1072,7 @@ it.each([
   { write: "with a status change", status: "backlog", github: 200, role: "ADMIN", value: "acme/other", answer: 200, error: undefined, requests: 1, stored: "acme/other" },
   { write: "without a status change", status: undefined, github: 200, role: "HUMAN_MEMBER", value: "acme/other", answer: 403, error: "forbidden", requests: 0, stored: null },
   { write: "with a status change", status: "backlog", github: 200, role: "HUMAN_MEMBER", value: "acme/other", answer: 403, error: "forbidden", requests: 0, stored: null },
-  { write: "clearing", status: undefined, github: 404, role: "ADMIN", value: null, answer: 200, error: undefined, requests: 0, stored: null },
+  { write: "clearing", status: undefined, github: 404, role: "ADMIN", value: null, before: "acme/kept", answer: 200, error: undefined, requests: 0, stored: null },
   { write: "repeating the stored value", status: undefined, github: 404, role: "ADMIN", value: "acme/kept", before: "acme/kept", answer: 200, error: undefined, requests: 0, stored: "acme/kept" },
 ] as const)("direct PATCH deliverableRepo $write as $role with GitHub $github answers $answer", async row => {
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, prUrl: null, prNumber: null, deliverableRepo: "before" in row ? row.before : null } });
