@@ -120,6 +120,21 @@ const DIRECT_CLOSE = {
   transitions: [{ from: "open", to: "in_progress" }, { from: "open", to: "done" }, ...BRANCH_GATED_START.transitions.slice(1)],
 };
 
+/** The start edge needs green checks, or a role no agent token has. */
+const CI_GATED_START = {
+  ...BRANCH_GATED_START,
+  transitions: [{ from: "open", to: "in_progress", requires: ["ciGreen"] }, ...BRANCH_GATED_START.transitions.slice(1)],
+};
+const ADMIN_START = {
+  ...BRANCH_GATED_START,
+  transitions: [{ from: "open", to: "in_progress", requiredRole: "ADMIN" }, ...BRANCH_GATED_START.transitions.slice(1)],
+};
+/** Edges that stay on the initial state and that lead from review back to it. */
+const LOOPED = {
+  ...BRANCH_GATED_START,
+  transitions: [{ from: "open", to: "open" }, { from: "review", to: "open" }, ...BRANCH_GATED_START.transitions],
+};
+
 /** Who holds a claim: the calling agent, another agent, or the human admin. */
 type Holder = "caller" | "other" | "admin" | null;
 
@@ -140,6 +155,8 @@ interface Outcome {
   code: number;
   /** The `error` of a refusal. */
   error?: string;
+  /** The rules named in `skippedGates` of a success. */
+  skipped?: string[];
   /** The task row afterwards; without it the row must be as it was seeded. */
   after?: { status: string; work: Holder; review?: Holder; debugFlavor?: boolean };
 }
@@ -228,8 +245,12 @@ async function expectOutcome(seed: Seed, by: "caller" | "admin", path: string, b
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  const { error } = (await res.json()) as { error?: string };
-  expect({ code: res.status, error }).toEqual({ code: expected.code, error: expected.error });
+  const { error, skippedGates } = (await res.json()) as { error?: string; skippedGates?: { rule: string }[] };
+  expect({ code: res.status, error, skipped: skippedGates?.map((gate) => gate.rule) }).toEqual({
+    code: expected.code,
+    error: expected.error,
+    skipped: expected.skipped,
+  });
   expect(await world.read()).toEqual(
     expected.after ? { review: null, debugFlavor: before.debugFlavor, ...expected.after } : before,
   );
@@ -263,12 +284,14 @@ const PARITY: ParityRow[] = [
     blocked: true, code: 409, error: "blocked" },
   { name: "open -> in_progress by an agent with another work claim", to: "in_progress", verb: "start",
     busy: true, code: 409, error: "already_claimed" },
-  { name: "open -> in_progress on a task another agent has claimed", to: "in_progress", verb: "start",
-    work: "other", code: 409, error: "conflict" },
+  { name: "open -> in_progress on a blocked task another agent has claimed", to: "in_progress", verb: "start",
+    work: "other", blocked: true, code: 409, error: "conflict" },
   { name: "open -> in_progress by the review holder under a distinct reviewer", to: "in_progress", verb: "start",
     project: DISTINCT_REVIEWER, review: "caller", code: 409, error: "bad_state" },
   { name: "open -> in_progress with an unmet workflow gate", to: "in_progress", verb: "start",
     workflow: BRANCH_GATED_START, code: 422, error: "precondition_failed" },
+  { name: "open -> in_progress over an edge that asks for a role", to: "in_progress", verb: "start",
+    workflow: ADMIN_START, code: 403, error: "forbidden" },
   { name: "open -> in_progress without the claim scope", to: "in_progress", verb: "start",
     scopes: ["tasks:read", "tasks:transition"], code: 403, error: "forbidden" },
   { name: "backlog -> in_progress", to: "in_progress", verb: "start",
@@ -305,6 +328,8 @@ const PARITY: ParityRow[] = [
     task: inProgress, work: "caller", code: 200, after: { status: "open", work: null } },
   { name: "in_progress -> open without the work claim", to: "open", verb: "abandon",
     task: inProgress, work: "other", code: 403, error: "forbidden" },
+  { name: "in_progress -> open by the work claimant without the claim scope", to: "open", verb: "abandon",
+    scopes: ["tasks:read", "tasks:transition"], task: inProgress, work: "caller", code: 403, error: "forbidden" },
 
   // Out of review.
   { name: "review -> done by the reviewer with the lock", to: "done", verb: "finish", body: APPROVE,
@@ -322,6 +347,12 @@ const PARITY: ParityRow[] = [
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
   { name: "review -> done by the work claimant while a reviewer holds the lock", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "caller", review: "other", code: 409, error: "reviewer_conflict" },
+  { name: "review -> done by an agent with both claims where self-review is allowed", to: "done", verb: "finish", body: APPROVE,
+    task: inReview, work: "caller", review: "caller", code: 200, after: { status: "done", work: null } },
+  { name: "review -> in_progress by the work claimant under a distinct reviewer", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
+    project: DISTINCT_REVIEWER, task: inReview, work: "caller", code: 403, error: "forbidden" },
+  { name: "review -> in_progress by the work claimant under a distinct reviewer that holds the lock", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
+    project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
   { name: "review -> done without any claim", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "other", code: 403, error: "forbidden" },
   { name: "review -> in_progress without any claim", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
@@ -329,12 +360,12 @@ const PARITY: ParityRow[] = [
 ];
 
 describe("a status change by an agent: /transition answers like the v2 verb", () => {
-  describe.each(PARITY)("$name", ({ name: _name, to, verb, body, code, error, after, ...seed }) => {
+  describe.each(PARITY)("$name", ({ name: _name, to, verb, body, code, error, skipped, after, ...seed }) => {
     it.each([
       ["transition", { status: to }],
       [verb, body ?? {}],
     ])("/%s", async (path, payload) => {
-      await expectOutcome(seed, "caller", path, payload, { code, error, after });
+      await expectOutcome(seed, "caller", path, payload, { code, error, skipped, after });
     });
   });
 });
@@ -357,6 +388,15 @@ const TRANSITION_ONLY: TransitionRow[] = [
     workflow: DIRECT_CLOSE, code: 200, after: { status: "done", work: null } },
   { name: "an agent's open -> done is held to the start decision", by: "caller", body: { status: "done" },
     workflow: DIRECT_CLOSE, blocked: true, code: 409, error: "blocked" },
+  { name: "an agent's start names the gates it skipped for a deliverable in another repository", by: "caller", body: { status: "in_progress" },
+    project: { githubRepo: "acme/thing" }, workflow: CI_GATED_START, task: { ...PR, deliverableRepo: "acme/other" },
+    code: 200, skipped: ["ciGreen"], after: { status: "in_progress", work: "caller" } },
+  { name: "an agent's edge from the initial state to itself takes no claim", by: "caller", body: { status: "open" },
+    workflow: LOOPED, code: 200, after: { status: "open", work: null } },
+  { name: "an agent's edge from the initial state to itself keeps the claim it holds", by: "caller", body: { status: "open" },
+    workflow: LOOPED, work: "caller", code: 200, after: { status: "open", work: "caller" } },
+  { name: "a reviewer's move from review to the initial state keeps the author's claim", by: "caller", body: { status: "open" },
+    workflow: LOOPED, task: inReview, work: "other", review: "caller", code: 200, after: { status: "open", work: "other" } },
   { name: "an agent cannot force", by: "caller", body: { status: "review", force: true, forceReason: "no pull request" },
     task: { status: "in_progress" }, work: "caller", code: 403, error: "forbidden" },
 
@@ -377,8 +417,8 @@ const TRANSITION_ONLY: TransitionRow[] = [
 ];
 
 describe("POST /tasks/:id/transition beyond the v2 verbs", () => {
-  it.each(TRANSITION_ONLY)("$name", async ({ name: _name, by, body, code, error, after, ...seed }) => {
-    await expectOutcome(seed, by, "transition", body, { code, error, after });
+  it.each(TRANSITION_ONLY)("$name", async ({ name: _name, by, body, code, error, skipped, after, ...seed }) => {
+    await expectOutcome(seed, by, "transition", body, { code, error, skipped, after });
   });
 });
 
@@ -394,5 +434,13 @@ describe("the audit trail of an agent's /transition", () => {
     await expectOutcome(seed, "caller", "transition", { status: to }, { code: 200, after });
     expect(events()).toContainEqual({ action: claim, payload: expect.objectContaining({ actorType: "agent", via: "task_transition" }) });
     expect(events()).toContainEqual({ action: "task.transitioned", payload: expect.objectContaining({ to, actorType: "agent" }) });
+  });
+
+  it("a work claimant's approval under a distinct reviewer records the refusal", async () => {
+    await expectOutcome({ project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other" }, "caller", "transition",
+      { status: "done" }, { code: 403, error: "forbidden" });
+    expect(events()).toEqual([
+      { action: "task.review_rejected_self_reviewer", payload: expect.objectContaining({ reason: "self_review", endpoint: "transition" }) },
+    ]);
   });
 });

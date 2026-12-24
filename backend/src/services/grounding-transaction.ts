@@ -83,8 +83,8 @@ export function claimWriteConflictResponse(c: Context): Response {
 
 /**
  * Wraps the handler of a claim or review-lock write (`/claim`, `/release`,
- * `/review/claim`, `/review/release`, `/start`, and the admin release and
- * reassign). Under many parallel writers the database can resolve a
+ * `/review/claim`, `/review/release`, `/start`, `/transition`, and the admin
+ * release and reassign). Under many parallel writers the database can resolve a
  * serialization failure or a deadlock against the write's transaction more
  * often than `groundingTransaction` retries it. The write then did not
  * happen, so the answer is `409 claim_write_conflict` with a `Retry-After`,

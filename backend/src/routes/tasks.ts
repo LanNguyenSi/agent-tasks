@@ -2624,20 +2624,26 @@ function finishClaimRefusal(
 }
 
 /**
- * The 409 for a work claimant that decides the review of its own task while
- * someone else holds the review lock, in a project that allows self-review:
- * the reviewer's lock must not be cleared under them. Under a required
- * distinct reviewer the claimant is refused for a different reason, by the
- * distinct-reviewer checks. The task must be in a review-like state.
+ * The refusal for a work claimant without the review lock that moves its own
+ * task out of review. Under a required distinct reviewer that is a 403, with or
+ * without a reviewer on the task. In a project that allows self-review it is a
+ * 409 while someone else holds the lock, which must not be cleared under them.
+ * The task must be in a review-like state.
  */
-function reviewerConflictRefusal(
+function reviewExitRefusal(
   c: Context,
   task: GateTask & { project: GateProject },
   held: { work: boolean; review: boolean },
 ): Response | null {
   if (!held.work || held.review) return null;
+  if (resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER) {
+    return forbidden(
+      c,
+      "This task is in review state and the project requires a distinct reviewer. " +
+        "A separate agent or user must claim the review (task_start) and approve it.",
+    );
+  }
   if (!task.reviewClaimedByUserId && !task.reviewClaimedByAgentId) return null;
-  if (resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER) return null;
   return c.json(
     {
       error: "reviewer_conflict",
@@ -3896,26 +3902,14 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     });
   }
 
-  // Guard: work-claim holder on a non-DR review-state task, but a distinct
-  // reviewer already holds the review claim. The self-approve branch above was
-  // skipped because !task.reviewClaimedByUserId && !task.reviewClaimedByAgentId
-  // did not hold. Clobbering an in-flight reviewer's claim silently would be
-  // wrong; surface a 409 so the caller knows to wait or coordinate.
+  // Guard: work-claim holder on a review-state task that the self-approve branch
+  // above skipped, because the project requires a distinct reviewer (403) or a
+  // reviewer already holds the review claim (409). Rejected here with a clear
+  // message, before the work-finish guard, which would produce a misleading
+  // "bad_state" 409.
   if (isReviewState(effectiveDefinition, task.status)) {
-    const reviewerConflict = reviewerConflictRefusal(c, task, held);
-    if (reviewerConflict) return reviewerConflict;
-  }
-
-  // Guard: work-claim holder on a review-state REQUIRES_DISTINCT_REVIEWER
-  // project. The self-approve branch above was skipped because DR is enforced;
-  // we must reject here with a clear message before falling into the work-finish
-  // guard, which would produce a misleading "bad_state" 409.
-  if (holdsWorkClaim && isReviewState(effectiveDefinition, task.status)) {
-    return forbidden(
-      c,
-      "This task is in review state and the project requires a distinct reviewer. " +
-        "A separate agent or user must claim the review (task_start) and approve it.",
-    );
+    const refusal = reviewExitRefusal(c, task, held);
+    if (refusal) return refusal;
   }
 
   // ── Branch: work finish ───────────────────────────────────────────────────
@@ -8048,9 +8042,18 @@ taskRouter.post(
         const refusal = await workStartRefusal();
         if (refusal) return refusal;
       } else if (isWorkState(effectiveDef, previousStatus)) {
+        // The return to the initial state is an abandon and needs its scope.
+        if (isInitialState(effectiveDef, status) && !actor.scopes.includes("tasks:claim")) {
+          return forbidden(c, "Missing scope: tasks:claim");
+        }
+        // An approval under a required distinct reviewer is left to the
+        // distinct-reviewer gate below, which also records the refusal.
+        const isGatedApproval =
+          isTerminalState(effectiveDef, status) &&
+          resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER;
         const refusal =
           finishClaimRefusal(c, held, { workClaimOnly: !fromReview }) ??
-          (fromReview ? reviewerConflictRefusal(c, task, held) : null);
+          (fromReview && !isGatedApproval ? reviewExitRefusal(c, task, held) : null);
         if (refusal) return refusal;
       }
     }
