@@ -264,12 +264,11 @@ describe("findDelegationUser", () => {
     expect(await rawToken(userId)).toBe(raw);
   });
 
-  it("rewrites a legacy plaintext row picked through the team pool", async () => {
+  it("returns null without a preferred user and leaves a consenting member's legacy row as it is", async () => {
     const userId = await seedUser(TOKEN);
     const teamId = await seedTeam([{ userId }]);
-    const result = await findDelegationUser(teamId, "allowAgentPrCreate");
-    expect(result?.githubAccessToken).toBe(TOKEN);
-    expect(isEncryptedGithubToken((await rawToken(userId))!)).toBe(true);
+    expect(await findDelegationUser(teamId, "allowAgentPrCreate")).toBeNull();
+    expect(await rawToken(userId)).toBe(TOKEN);
   });
 
   it("does not rewrite when the caller reads inside its own transaction", async () => {
@@ -296,13 +295,11 @@ describe("findDelegationUser", () => {
     expect(await rawToken(userId)).toBe(tampered);
   });
 
-  it("falls through to a teammate with a readable token when the preferred user's is unreadable", async () => {
+  it("returns null when the preferred user's token is unreadable, although a teammate's is readable", async () => {
     const broken = await seedUser("v1:not:a:token");
-    const goodToken = "gho_teammate";
-    const good = await seedUser(encryptGithubToken(goodToken));
+    const good = await seedUser(encryptGithubToken("gho_teammate"));
     const teamId = await seedTeam([{ userId: broken }, { userId: good }]);
-    const result = await findDelegationUser(teamId, "allowAgentPrCreate", { preferUserId: broken });
-    expect(result).toMatchObject({ userId: good, githubAccessToken: goodToken });
+    expect(await findDelegationUser(teamId, "allowAgentPrCreate", { preferUserId: broken })).toBeNull();
   });
 });
 

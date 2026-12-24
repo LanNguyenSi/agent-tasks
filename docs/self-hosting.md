@@ -181,8 +181,8 @@ users reconnect GitHub after such a rollback.
 
 **Rotation and loss of the key.** There is no re-encryption tool. When the
 key in effect changes, every stored token becomes unreadable: the backend
-ignores those tokens (a delegated call falls back to a teammate with a
-readable token or is refused, repo sync asks the user to connect), logs
+ignores those tokens (a delegated call of that user is refused,
+repo sync asks the user to connect), logs
 nothing about the values, and reports GitHub as not connected for them
 (the Settings page and the projects page offer "Connect GitHub", the health
 check answers `not_connected`); each user connects GitHub again there (new

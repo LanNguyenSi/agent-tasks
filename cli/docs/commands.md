@@ -89,7 +89,7 @@ agent-tasks tasks abandon <task-id>
 | `--result <text>` | both | Result summary |
 | `--pr-url <url>` | work-claim only | Must be a github.com PR |
 | `--outcome <approve\|request_changes>` | review-claim only | Mutually exclusive with `--pr-url` |
-| `--auto-merge` | work claim, or `--outcome approve` | Rejected with `request_changes`. On a work claim the project must be in AUTONOMOUS governance mode. Needs the `github:pr_merge` token scope and a team member with merge consent |
+| `--auto-merge` | work claim, or `--outcome approve` | Rejected with `request_changes`. On a work claim the project must be in AUTONOMOUS governance mode. Needs the `github:pr_merge` token scope, and the user who created the token must be a team member with GitHub connected and merge consent (`allowAgentPrMerge`) |
 | `--merge-method <merge\|squash\|rebase>` | with `--auto-merge` | Default: squash |
 | `--operation-key <key>` | both | Idempotency key for this finish; see [Idempotency keys](#idempotency-keys) below |
 
@@ -207,7 +207,7 @@ agent-tasks projects effective-gates my-project
 
 ## GitHub delegation
 
-These commands drive the agent-tasks server's GitHub delegation endpoints, a team member with `allowAgentPr*` consent acts on the agent's behalf, so the agent itself does not need a GitHub token. The agent token also needs the matching scopes: `github pr create` needs `tasks:update` and `github:pr_create`, `github pr merge` needs `tasks:transition` and `github:pr_merge`, and `github pr comment` needs `tasks:comment` (plus the `allowAgentPrComment` consent). Without them the server answers 403. Existing tokens do not gain the github scopes; mint a new token with them.
+These commands drive the agent-tasks server's GitHub delegation endpoints: the server acts with the GitHub connection of the user who created the agent token, so the agent itself does not need a GitHub token. That user must be a team member with GitHub connected and the matching `allowAgentPr*` consent. The agent token also needs the matching scopes: `github pr create` needs `tasks:update` and `github:pr_create`, `github pr merge` needs `tasks:transition` and `github:pr_merge`, and `github pr comment` needs `tasks:comment` (plus the `allowAgentPrComment` consent). Without them the server answers 403. Existing tokens do not gain the github scopes; mint a new token with them.
 
 ```bash
 # Create a PR linked to a task

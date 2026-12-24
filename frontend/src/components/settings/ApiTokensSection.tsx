@@ -42,8 +42,8 @@ const FALLBACK_SCOPES = [
   { id: "tasks:update", label: "Update task fields (branch, PR, result)" },
   { id: "projects:read", label: "Read projects" },
   { id: "boards:read", label: "Read boards" },
-  { id: "github:pr_create", label: "Open pull requests on behalf of a team member (server-side)" },
-  { id: "github:pr_merge", label: "Merge pull requests on behalf of a team member (server-side)" },
+  { id: "github:pr_create", label: "Open pull requests on behalf of the token creator (server-side)" },
+  { id: "github:pr_merge", label: "Merge pull requests on behalf of the token creator (server-side)" },
   { id: "sso:admin", label: "Manage SSO connection (team-scoped, sensitive)" },
 ];
 

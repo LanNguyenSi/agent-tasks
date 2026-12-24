@@ -153,12 +153,17 @@ transition independently.
 
 `ciGreen` is the first **async** rule — it queries the GitHub Check
 Runs API for the task's PR head commit. It uses the same GitHub
-delegation path as `POST /api/github/pull-requests`: the backend picks
-the first team member with a valid `githubAccessToken` and
-`allowAgentPrCreate` consent. Fail-closed behavior:
+delegation path as `POST /api/github/pull-requests`: the backend uses
+only the acting user's own connection (the caller for a session, for an
+agent token the user who created it), which takes team membership, a
+valid `githubAccessToken` and `allowAgentPrCreate` consent. No other
+member's token stands in: for an actor without own create consent the
+rule fails, also when a teammate has consented. A project-only member (a
+project share role without team membership) gets no delegation.
+Fail-closed behavior:
 
 - If the project has no `githubRepo` → fails (cannot query CI)
-- If no team member has a valid delegation token → fails
+- If the acting user has no usable delegation of their own → fails
 - If the task has no `prNumber` → fails
 - If the GitHub API returns an error (network, 401, 404, 429) → fails,
   error surfaced in the 422 response as `{rule: "ciGreen", error: "…"}`
@@ -212,7 +217,9 @@ same GitHub delegation path and shares the PR cache: when both
 
 - Task has no `prNumber` → fails
 - Project has no `githubRepo` or it's malformed → fails
-- No team member has a valid delegation token → fails
+- The acting user has no usable delegation of their own → fails
+  (`allowAgentPrCreate`; the checks after an auto-merge and the standalone
+  task merge of an enrolled task use `allowAgentPrMerge`)
 - GitHub API returns a non-2xx → fails, error surfaced in the 422
   response as `{rule: "prMerged", error: "…"}`
 - PR is still `open` → fails (pending, not rejected)
@@ -537,7 +544,7 @@ creation):
 All six reject a mismatch with the same `400 cross_repo_pr_rejected` shape.
 
 **No effective repo (PR create and PR comment fail closed).** The two server-side
-routes act with a team member's delegated GitHub token on a body-supplied
+routes act with the acting user's delegated GitHub token on a body-supplied
 `owner`/`repo`, so they need something to compare it against. When the
 effective deliverable repo is not usable (the project's `githubRepo` and the
 task's `deliverableRepo` are both unset, empty or blank, or the effective

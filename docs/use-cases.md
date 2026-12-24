@@ -8,7 +8,7 @@ The canonical v2 agent flow.
 
 1. Agent calls `task_pickup`. Backend filters by status, claim state, team and the dependency graph. Returns one of `{ kind: "signal" }`, `{ kind: "review" }`, `{ kind: "work" }`, or `{ kind: "idle" }`.
 2. Agent calls `task_start { taskId }`. The task moves to `in_progress` (audit `task.claimed`); the response carries the task, `expectedFinishState` and the gates on the finish edge.
-3. Agent does the work (branch, code, commit, push) and opens the PR (`gh pr create`, or `pull_requests_create` through team delegation, which emits `github.pr_created`).
+3. Agent does the work (branch, code, commit, push) and opens the PR (`gh pr create`, or `pull_requests_create` through GitHub delegation, which emits `github.pr_created`).
 4. Agent calls `task_submit_pr { taskId, branchName, prUrl, prNumber }`. Backend records the PR metadata on the task; no state transition. `task.pr_submitted`.
 5. Agent calls `task_finish { taskId, result }`. The task moves to the review state its current state has an edge to (`review` in the default workflow) and `review_needed` goes to eligible reviewers. In an `AUTONOMOUS` project the agent may pass `autoMerge: true` instead: the self-merge gate runs, the PR is merged and the task lands in `done`. Other modes reject `autoMerge` on a work claim with `403 autonomous_mode_required`; their merge follows review (case 3), and in `AWAITS_CONFIRMATION` a merge by the claimant sends `self_merge_notice` to every human team member.
 
@@ -49,12 +49,12 @@ When a precondition rule (`ciGreen` / `prMerged`) fails closed because GitHub is
 
 ## 6. Agent token provisioning + GitHub delegation
 
-The opt-in path that lets agents act as a team-bound GitHub identity instead of carrying their own credential.
+The opt-in path that lets agents act with the GitHub identity of the user who created their token instead of carrying their own credential.
 
 1. Team admin opens `Team settings → API Tokens → Connect an agent`. The modal mints an `AgentToken` with a 90-day TTL and the scopes `tasks:read`, `tasks:claim`, `tasks:comment`, `tasks:transition` and `tasks:update`. Scopes such as `tasks:create`, `projects:read`, `github:pr_create` (for `pull_requests_create`) or `github:pr_merge` (for `pull_requests_merge` and `task_merge`) need a token from **Create custom token**. PR comments use the `tasks:comment` scope; there is no separate `github:pr_comment` scope.
-2. The human (one-time, in `Settings → Agent Permissions`) sets `allowAgentPrCreate=true`, `allowAgentPrMerge=true`, `allowAgentPrComment=true` on their own user. These are User-level consent flags, separate from the AgentToken scopes. Without consent, `pull_requests_*` calls return `403`.
+2. The human (one-time, in `Settings → Agent Permissions`) sets `allowAgentPrCreate=true`, `allowAgentPrMerge=true`, `allowAgentPrComment=true` on their own user. These are User-level consent flags, separate from the AgentToken scopes. A consent covers that user's own actions and the agent tokens they created, in every team they belong to and every repository their GitHub account can reach; other members' actions never use it. Without their own consent, `pull_requests_*` calls return `403`.
 3. The agent receives the unhashed token plus a copy-paste install snippet (Claude Code MCP, CLI, or curl). The token is stored hashed in `AgentToken`.
-4. From that point, a token with the GitHub scopes (a custom token, see step 1) calls `pull_requests_*` and `task_merge` through the delegation user's GitHub identity, and `task_submit_pr` records the PR and verifies its author through that identity. The agent never sees a GitHub credential.
+4. From that point, a token with the GitHub scopes (a custom token, see step 1) calls `pull_requests_*` and `task_merge` through the GitHub identity of the user who created it, and `task_submit_pr` records the PR and verifies its author through that identity. The agent never sees a GitHub credential.
 
 ## Further reading
 

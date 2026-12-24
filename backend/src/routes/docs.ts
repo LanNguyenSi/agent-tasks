@@ -1928,7 +1928,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Create a pull request",
-        description: "Creates a GitHub PR via delegation. Requires agent token with scope: tasks:update. A team member must have GitHub connected and 'Allow agents to create PRs' enabled.",
+        description: "Creates a GitHub PR via delegation. Requires agent token with scope: tasks:update. The user who created the token must be a team member with GitHub connected and 'Allow agents to create PRs' enabled.",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1998,7 +1998,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Merge a pull request",
-        description: "Merges a GitHub PR and transitions the task to done. Requires agent token with scope: tasks:transition. A team member must have 'Allow agents to merge PRs' enabled.",
+        description: "Merges a GitHub PR and transitions the task to done. Requires agent token with scope: tasks:transition. The user who created the token must be a team member with GitHub connected and 'Allow agents to merge PRs' enabled.",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "prNumber", in: "path", required: true, schema: { type: "integer" } },
@@ -2064,7 +2064,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Comment on a pull request",
-        description: "Posts a comment on a GitHub PR. Requires agent token with scope: tasks:comment. A team member must have 'Allow agents to comment on PRs' enabled.",
+        description: "Posts a comment on a GitHub PR. Requires agent token with scope: tasks:comment. The user who created the token must be a team member with GitHub connected and 'Allow agents to comment on PRs' enabled.",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "prNumber", in: "path", required: true, schema: { type: "integer" } },

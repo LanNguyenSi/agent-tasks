@@ -228,12 +228,14 @@ table above for their v2 equivalents.
 
 The `pull_requests_*` tools (`pull_requests_create` and
 `pull_requests_merge` by default, `pull_requests_comment` only with
-`AGENT_TASKS_MCP_LEGACY=1`) dispatch through a team member's GitHub
-token (the "delegation user"), not through the agent token itself. Before
-these tools can succeed:
+`AGENT_TASKS_MCP_LEGACY=1`) dispatch through the GitHub connection of the
+user who created the agent token (the "delegation user"), not through the
+agent token itself. No other team member's connection or consent stands in.
+Before these tools can succeed:
 
-1. A team member must connect their GitHub account (**Settings → GitHub**)
-2. The same member must enable the relevant consent flag(s) in
+1. The user who created the agent token must be a member of the project's
+   team and connect their GitHub account (**Settings → GitHub**)
+2. That same user must enable the relevant consent flag(s) in
    **Settings → Agent Permissions** (`allowAgentPrCreate`,
    `allowAgentPrMerge`, `allowAgentPrComment`)
 3. The agent token must carry the matching scopes: `pull_requests_create`
