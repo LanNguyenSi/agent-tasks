@@ -262,34 +262,34 @@ export async function isProjectAdmin(actor: Actor, projectId: string): Promise<b
  * The only read-only tier in the access model is the per-project
  * PROJECT_VIEWER role: a user invited to a shared project as a viewer can
  * see tasks but must not edit, delete, comment-author, attach, or wire
- * dependencies. Every other principal that already cleared project access
- * is write-capable:
+ * dependencies. Who may write, after `hasProjectAccess` passed:
  *
- *   - Agents: their write authority is gated per-endpoint by token scopes
- *     (tasks:update / tasks:comment / ...) and the agent model has no
- *     read-only tier; once `hasProjectAccess` passes they may write.
- *   - Team members (ADMIN / HUMAN_MEMBER / REVIEWER): all team roles are
- *     write-capable on tasks; the read-only restriction is project-scoped.
- *   - Per-project PROJECT_ADMIN / PROJECT_CONTRIBUTOR: write tiers.
+ *   - The owning team: an agent token of that team (its writes are gated
+ *     per endpoint by token scopes), and a human holding any team role in
+ *     it (ADMIN / HUMAN_MEMBER / REVIEWER).
+ *   - Everyone else comes in through a per-project grant, and that project
+ *     role decides: a human by their own, an agent token of another team by
+ *     the one of the user who created it. PROJECT_ADMIN and
+ *     PROJECT_CONTRIBUTOR write, PROJECT_VIEWER does not.
  *
- * Fails closed: any principal without access, and any human whose only
- * grant is a PROJECT_VIEWER per-project membership, returns false.
+ * Fails closed: a principal without access, and one whose grant is a
+ * PROJECT_VIEWER per-project membership, returns false.
  */
 export async function requireProjectWrite(actor: Actor, projectId: string, db: ProjectAccessDatabase = prisma): Promise<boolean> {
   // Must hold at least baseline access first (fail closed on no access).
   if (!(await hasProjectAccess(actor, projectId, db))) return false;
 
-  // Agents that cleared access are write-capable (scope-gated elsewhere).
-  if (actor.type !== "human") return true;
-
   const teamId = await getProjectTeamId(projectId, db);
   if (!teamId) return false;
 
-  // Any concrete team role is write-capable.
-  if ((await getUserRoleInTeam(teamId, actor.userId, db)) !== null) return true;
+  // The owning team writes: its own agent tokens, and a human with any team role.
+  const ownTeam = actor.type === "agent"
+    ? actor.teamId === teamId
+    : (await getUserRoleInTeam(teamId, actor.userId, db)) !== null;
+  if (ownTeam) return true;
 
-  // Otherwise the access came via a per-project grant. PROJECT_VIEWER is
-  // read-only; only the write tiers may mutate.
+  // Otherwise the access came via a per-project grant (for an agent token, its
+  // creator's). PROJECT_VIEWER is read-only; only the write tiers may mutate.
   const projectRole = await getUserRoleInProject(projectId, actor.userId, db);
   return projectRole === "PROJECT_ADMIN" || projectRole === "PROJECT_CONTRIBUTOR";
 }

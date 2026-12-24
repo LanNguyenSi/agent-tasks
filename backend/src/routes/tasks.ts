@@ -3096,6 +3096,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   // Determine which claim the actor holds. A missing claim is a 403 — the
   // caller must hold a claim to finish a task.
@@ -4353,6 +4356,9 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   // Work-claim required. Review-claim holders cannot submit; they review.
   const holdsWorkClaim =
@@ -4800,6 +4806,9 @@ taskRouter.post("/tasks/:id/creator-abandon", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   if (task.createdByAgentId !== actor.tokenId) {
     return forbidden(c, "Only the task's creator can creator-abandon it");
@@ -4829,7 +4838,7 @@ taskRouter.post("/tasks/:id/creator-abandon", async (c) => {
   const abandonMutation = await mutateGroundingRouteContext(prisma, {
     taskId: task.id, projectId: task.projectId, actor, reason: "creator_abandon",
     revalidate: async (db, lockedTask) => {
-      if (!(await hasProjectAccess(actor, lockedTask.projectId, db)) || lockedTask.createdByAgentId !== actor.tokenId)
+      if (!(await requireProjectWrite(actor, lockedTask.projectId, db)) || lockedTask.createdByAgentId !== actor.tokenId)
         throw new GroundingAccessError("forbidden", 403);
       if ((lockedTask.status !== "open" && lockedTask.status !== "backlog") || lockedTask.claimedByUserId || lockedTask.claimedByAgentId || lockedTask.reviewClaimedByUserId || lockedTask.reviewClaimedByAgentId)
         throw new GroundingAccessError("bad_state", 409);
@@ -6923,9 +6932,9 @@ taskRouter.post("/tasks/:id/artifacts", zValidate("json", createArtifactSchema),
     return forbidden(c, "Access denied to this project");
   }
 
-  // Write-tier gate for humans: PROJECT_VIEWER is read-only. Agents are
-  // already scope-gated above (tasks:update) and have no read-only tier.
-  if (actor.type === "human" && !(await requireProjectWrite(actor, task.projectId))) {
+  // Write-tier gate: PROJECT_VIEWER is read-only. Agents are also
+  // scope-gated above (tasks:update).
+  if (!(await requireProjectWrite(actor, task.projectId))) {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
@@ -7027,6 +7036,9 @@ taskRouter.delete("/tasks/:id/artifacts/:artifactId", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   const artifact = await prisma.taskArtifact.findUnique({
     where: { id: c.req.param("artifactId") },
@@ -7074,9 +7086,9 @@ taskRouter.post("/tasks/:id/comments", zValidate("json", createCommentSchema), a
     return forbidden(c, "Access denied to this project");
   }
 
-  // Write-tier gate for humans: PROJECT_VIEWER is read-only and may not
-  // author comments. Agents are scope-gated above (tasks:comment).
-  if (actor.type === "human" && !(await requireProjectWrite(actor, task.projectId))) {
+  // Write-tier gate: PROJECT_VIEWER is read-only and may not author
+  // comments. Agents are also scope-gated above (tasks:comment).
+  if (!(await requireProjectWrite(actor, task.projectId))) {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
@@ -7133,6 +7145,9 @@ taskRouter.delete("/tasks/:id/comments/:commentId", async (c) => {
 
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
+  }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
   const comment = await prisma.comment.findUnique({ where: { id: c.req.param("commentId") } });
