@@ -439,14 +439,37 @@ describe("admin-reassign against the review-claim routes on the same task", () =
   it("still lets a distinct actor start a review on a reassigned work claim", async () => {
     const taskId = await seedReviewTask();
     expect((await reassign(actorOf(adminId), taskId, { claim: "work", target: { type: "human", id: memberTwoId } })).status).toBe(200);
-    expect((await startTask(actorOf(memberId), taskId)).status).toBe(200);
-    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).reviewClaimedByUserId).toBe(memberId);
+    expect((await startTask(actorOf(adminId), taskId)).status).toBe(200);
+    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).reviewClaimedByUserId).toBe(adminId);
   });
 
   it("still lets a distinct actor review-claim a reassigned work claim", async () => {
     const taskId = await seedReviewTask();
     expect((await reassign(actorOf(adminId), taskId, { claim: "work", target: { type: "human", id: memberTwoId } })).status).toBe(200);
-    expect((await reviewClaim(actorOf(memberId), taskId)).status).toBe(200);
-    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).reviewClaimedByUserId).toBe(memberId);
+    expect((await reviewClaim(actorOf(adminId), taskId)).status).toBe(200);
+    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).reviewClaimedByUserId).toBe(adminId);
+  });
+
+  it.each([
+    { name: "the prior holder of a reassigned work claim", chain: () => [memberTwoId], reviewer: () => memberId },
+    { name: "a holder the work claim was reassigned to and away from again", chain: () => [memberTwoId, projectOnlyId], reviewer: () => memberTwoId },
+  ])("refuses the review claim to $name, on every route that gives it", async ({ chain, reviewer }) => {
+    const taskId = await seedReviewTask();
+    for (const id of chain()) {
+      expect((await reassign(actorOf(adminId), taskId, { claim: "work", target: { type: "human", id } })).status).toBe(200);
+    }
+    expect((await reviewClaim(actorOf(reviewer()), taskId)).status).toBe(403);
+    expect((await startTask(actorOf(reviewer()), taskId)).status).toBe(403);
+    expect((await reviewClaim(actorOf(adminId), taskId)).status).toBe(200);
+    expect((await reassign(actorOf(adminId), taskId, { claim: "review", target: { type: "human", id: reviewer() } })).status).toBe(409);
+    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).reviewClaimedByUserId).toBe(adminId);
+  });
+
+  it("hands the work claim back to someone who worked on the task before", async () => {
+    const taskId = await seedReviewTask();
+    for (const id of [memberTwoId, memberId]) {
+      expect((await reassign(actorOf(adminId), taskId, { claim: "work", target: { type: "human", id } })).status).toBe(200);
+    }
+    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).claimedByUserId).toBe(memberId);
   });
 });

@@ -350,12 +350,12 @@ export const openApiSpec = {
             example: GateCode.DistinctReviewer,
             description: "Stable wire identifier — part of the public API (services/gates/types.ts); renaming requires a deprecation cycle.",
           },
-          name: { type: "string", example: "Distinct reviewer required for review→done" },
+          name: { type: "string", example: "Distinct reviewer required to end a task" },
           active: { type: "boolean", example: true },
           because: {
             type: "string",
             example:
-              "governanceMode=REQUIRES_DISTINCT_REVIEWER; the work-claimant cannot approve their own task (a different actor must hold the review lock).",
+              "governanceMode=REQUIRES_DISTINCT_REVIEWER; a task ends only through a review, and nobody who worked on it can approve it (a different actor must hold the review lock).",
             description: "Human-readable reason, safe to surface to an agent or the UI.",
           },
           appliesTo: {
@@ -1002,7 +1002,7 @@ export const openApiSpec = {
                     effectiveGates: {
                       distinct_reviewer: {
                         code: "distinct_reviewer",
-                        name: "Distinct reviewer required for review→done",
+                        name: "Distinct reviewer required to end a task",
                         active: false,
                         because:
                           "governanceMode=AUTONOMOUS (legacy soloMode=true) — single-actor project, no distinct reviewer needed.",
@@ -1010,7 +1010,7 @@ export const openApiSpec = {
                       },
                       self_merge: {
                         code: "self_merge",
-                        name: "Work-claimant cannot merge their own PR",
+                        name: "Nobody who worked on a task can merge its PR",
                         active: false,
                         because: "governanceMode=AUTONOMOUS — single-actor project, self-merge permitted by design.",
                         appliesTo: ["pull_requests_merge", "task_merge", "task_finish"],

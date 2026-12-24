@@ -210,7 +210,8 @@ type ReviewRow = {
 };
 
 // The caller is `holder`, the other agent `other`. The review pool excludes a
-// task with a live merge reservation and nothing else of its own. A caller that
+// task with a live merge reservation and one whose review claim task_start
+// refuses the caller under the distinct-reviewer rule. A caller that
 // holds the work claim of a task in review has an active claim, so task_pickup
 // answers 409 already_claimed before any pool is read, in every governance mode.
 // task_start excludes the task itself from that
@@ -254,9 +255,37 @@ const REVIEW_ROWS: ReviewRow[] = [
     start: 200,
   },
   {
-    name: "nobody holds the claim",
+    name: "nobody holds the claim and nobody is recorded as having worked on it",
     mode: "REQUIRES_DISTINCT_REVIEWER",
     task: () => ({}),
+    pickup: "idle",
+    start: 403,
+  },
+  {
+    name: "nobody holds the claim or is recorded, project allows self-review",
+    mode: "AUTONOMOUS",
+    task: () => ({}),
+    pickup: "offered",
+    start: 200,
+  },
+  {
+    name: "nobody holds the claim, another agent is recorded",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (_caller, worker) => ({ workActors: [`agent:${agentId(worker)}`] }),
+    pickup: "offered",
+    start: 200,
+  },
+  {
+    name: "the caller worked on it before another agent claimed it",
+    mode: "REQUIRES_DISTINCT_REVIEWER",
+    task: (caller, worker) => ({ workActors: [`agent:${agentId(caller)}`], claimedByAgentId: agentId(worker) }),
+    pickup: "idle",
+    start: 403,
+  },
+  {
+    name: "the caller worked on it, project allows self-review",
+    mode: "AUTONOMOUS",
+    task: (caller) => ({ workActors: [`agent:${agentId(caller)}`] }),
     pickup: "offered",
     start: 200,
   },
@@ -302,8 +331,9 @@ describe("POST /tasks/pickup review pool against Postgres", () => {
   });
 
   it("offers the task the caller created ahead of an older, lower-ranked one (priority, then age)", async () => {
-    await seedTask({ status: "review", priority: "LOW", createdAt: new Date("2026-01-01T00:00:00Z") });
-    const ownHigh = await seedTask({ status: "review", priority: "HIGH", createdAt: new Date("2026-01-02T00:00:00Z"), createdByAgentId: agentId(holder) });
+    const worker = { claimedByAgentId: agentId(other) };
+    await seedTask({ status: "review", ...worker, priority: "LOW", createdAt: new Date("2026-01-01T00:00:00Z") });
+    const ownHigh = await seedTask({ status: "review", ...worker, priority: "HIGH", createdAt: new Date("2026-01-02T00:00:00Z"), createdByAgentId: agentId(holder) });
     const body = await (await pickup(holder)).json();
     expect(body.kind).toBe("review");
     expect(body.task.id).toBe(ownHigh);

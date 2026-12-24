@@ -9,6 +9,7 @@ import { groundingRouteTaskInclude } from "./grounding-route-effects.js";
 import { groundingTransaction, lockGroundingTask, assertNoGroundingReservation } from "./grounding-transaction.js";
 import { templateDataSchema, calculateConfidence, resolveEffectiveThreshold, resolveTriggeredRiskModifiers, combineEffectiveThreshold, type TemplateData, type TemplateFields } from "../lib/confidence.js";
 import { deriveNextActions } from "./confidence-gate.js";
+import { recordWorkActors } from "./review-gate.js";
 import { resolveEnforcementMode } from "../lib/enforcement-mode.js";
 
 export const directRespecSchema = z.object({ description: z.string().trim().min(1).max(50000).optional(), templateData: templateDataSchema.refine(v => Object.keys(v).length > 0).optional() }).strict().refine(v => v.description !== undefined || v.templateData !== undefined);
@@ -58,7 +59,9 @@ export async function mutateDirectTask(client: PrismaClient, task: GroundingTask
         const before = previous instanceof Date ? previous.toISOString() : previous;
         if (canonicalGroundingJson(key === "labels" ? [...value as string[]].sort() : value) !== canonicalGroundingJson(key === "labels" ? [...before as string[]].sort() : before)) Object.assign(data, { [key]: key === "templateData" && value === null ? Prisma.JsonNull : value });
       }
-      const updated = Object.keys(data).length ? await db.task.update({ where: { id: task.id }, data, include: groundingRouteTaskInclude }) : await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });
+      // Setting the PR fields is work on the task: a submission always counts, an agent's PATCH when it names one.
+      const setsPr = kind === "submit-pr" || (kind === "patch" && actor.type === "agent" && ["branchName", "prUrl", "prNumber"].some(key => body[key as "branchName"] !== undefined));
+      const updated = Object.keys(data).length || setsPr ? await db.task.update({ where: { id: task.id }, data: { ...data, ...(setsPr ? recordWorkActors(actor) : {}) }, include: groundingRouteTaskInclude }) : await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });
       if (Object.keys(data).length) {
         const audit = async (action: string, payload: Prisma.InputJsonObject) => db.auditLog.create({ data: { taskId: task.id, projectId: fresh.projectId, actorId: actor.type === "human" ? actor.userId : null, action, payload } });
         if (kind !== "patch") await audit(kind === "respec" ? "task.respec" : "task.pr_submitted", { actorType: actor.type, actorId: actor.type === "human" ? actor.userId : actor.tokenId, changes: Object.fromEntries(Object.keys(data).map(key => [key, { from: fresh[key as keyof GroundingTask], to: body[key as keyof typeof body] }])) as Prisma.InputJsonObject });

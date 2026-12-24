@@ -19,7 +19,7 @@ export { checkSelfMergeGate, selfMergeRejectionMessage };
 
 export const selfMergeGate: Gate = {
   code: GateCode.SelfMerge,
-  name: "Work-claimant cannot merge their own PR",
+  name: "Nobody who worked on a task can merge its PR",
   appliesTo: ["pull_requests_merge", "task_merge", "task_finish"],
   describe(project) {
     const mode = resolveGovernanceMode(project);
@@ -27,7 +27,7 @@ export const selfMergeGate: Gate = {
       return {
         active: true,
         because:
-          "governanceMode=REQUIRES_DISTINCT_REVIEWER; the agent or human who holds the work claim cannot be the one invoking merge.",
+          "governanceMode=REQUIRES_DISTINCT_REVIEWER; an agent or human who claimed or worked on the task cannot be the one invoking merge.",
       };
     }
     return {

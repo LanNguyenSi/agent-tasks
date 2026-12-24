@@ -118,6 +118,8 @@ const baseTask = {
   statusVersion: 3,
   claimedByUserId: null,
   claimedByAgentId: "agent-claimant",
+  workActors: [] as string[],
+  autoMergeSha: null as string | null,
   reviewClaimedByUserId: null,
   reviewClaimedByAgentId: "agent-reviewer",
   prNumber: 42,
@@ -266,15 +268,30 @@ describe("POST /tasks/:id/merge", () => {
     expect(mergeMock).not.toHaveBeenCalled();
   });
 
-  it("idempotent on done: still runs self-merge gate on retry", async () => {
-    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, status: "done" });
-    const res = await makeApp(AGENT_CLAIMANT).request("/tasks/task-1/merge", {
+  it.each([
+    { name: "someone who worked on it", caller: AGENT_CLAIMANT, workActors: ["agent:agent-claimant"], autoMergeSha: "deadbeef", refused: "self_merge_blocked" },
+    { name: "someone else", caller: AGENT_WITH_SCOPE, workActors: ["agent:agent-claimant"], autoMergeSha: null, refused: null },
+    { name: "a caller nobody can tell from the author", caller: AGENT_WITH_SCOPE, workActors: [], autoMergeSha: null, refused: "no_work_actor" },
+    { name: "a caller that replays the recorded merge", caller: AGENT_WITH_SCOPE, workActors: [], autoMergeSha: "deadbeef", refused: null },
+  ])("a finished task without claims, merged by $name", async ({ caller, workActors, autoMergeSha, refused }) => {
+    prismaMocks.taskFindUnique.mockResolvedValue({
+      ...baseTask, status: "done", claimedByAgentId: null, reviewClaimedByAgentId: null, workActors, autoMergeSha,
+    });
+    const res = await makeApp(caller).request("/tasks/task-1/merge", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
-    expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: string }).error).toBe("self_merge_blocked");
+    expect(res.status).toBe(refused ? 403 : 200);
+    expect(mergeMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+    if (refused) {
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe("self_merge_blocked");
+      expect(body.message.includes("Nobody is recorded")).toBe(refused === "no_work_actor");
+      expect(logAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "task.pr_merged.blocked_self_merge", payload: expect.objectContaining({ reason: refused }) }),
+      );
+    }
   });
 
   it("surfaces performPrMerge failure with its own status code", async () => {

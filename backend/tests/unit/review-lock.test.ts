@@ -31,6 +31,7 @@ import type { Actor as BackendActor } from "../../src/types/auth.js";
 
 interface TaskReviewState {
   status: string;
+  workActors: string[];
   claimedByUserId: string | null;
   claimedByAgentId: string | null;
   reviewClaimedByUserId: string | null;
@@ -102,6 +103,7 @@ function canTransitionReviewToDone(
 
 const baseTask: TaskReviewState = {
   status: "review",
+  workActors: [],
   claimedByUserId: null,
   claimedByAgentId: "agent-worker",
   reviewClaimedByUserId: null,

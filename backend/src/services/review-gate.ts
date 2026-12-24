@@ -24,12 +24,18 @@ import {
 
 export type DistinctReviewerRejection =
   | "self_review"
+  | "no_work_actor"
   | "no_review_lock"
   | "review_lock_held_by_claimant";
 
-export interface GateTask {
+/** The columns that say who worked on a task: the recorded list and the live work claim. */
+export interface WorkActorsTask {
+  workActors: readonly string[];
   claimedByUserId: string | null;
   claimedByAgentId: string | null;
+}
+
+export interface GateTask extends WorkActorsTask {
   reviewClaimedByUserId: string | null;
   reviewClaimedByAgentId: string | null;
 }
@@ -43,13 +49,46 @@ export interface GateResult {
   reason?: DistinctReviewerRejection;
 }
 
+// ── Work actors ────────────────────────────────────────────────────────────
+//
+// `Task.workActors` lists everyone who worked on the task: whoever took the
+// work claim, set the PR fields, or moved the task out of the initial state or
+// a work state. The list is append-only and outlives the claim, so releasing or
+// clearing a claim does not make a worker eligible to review or merge. A
+// reviewer who requests changes and an admin who forces a move are not workers.
+
+/** An actor as it is written in `Task.workActors`. */
+export function workActorEntry(actor: Actor): string {
+  return actor.type === "human" ? `user:${actor.userId}` : `agent:${actor.tokenId}`;
+}
+
+/** Everyone who worked on the task: the recorded actors and the live work claimant. */
+function workActorsOf(task: WorkActorsTask): Set<string> {
+  const actors = new Set(task.workActors);
+  if (task.claimedByUserId !== null) actors.add(`user:${task.claimedByUserId}`);
+  if (task.claimedByAgentId !== null) actors.add(`agent:${task.claimedByAgentId}`);
+  return actors;
+}
+
 /**
- * Pure-identity distinct-reviewer check: rejects the work-claimant from
- * acting as their own reviewer at ANY phase (claim or approval). Returns
- * `allowed: true` when the project has the feature off
- * (backwards-compatible), and `allowed: false, reason: "self_review"`
- * otherwise. Callers handle the `force: true` escape hatch — this function
- * is flag-only.
+ * The part of a task write that records workers. Spread it into the `data` of
+ * the write that does the work, so both land together. The gates compare by
+ * membership, so an actor may be on the list more than once. The work side of
+ * /finish and /advance adds no entry: only the holder of the work claim can
+ * call them, and taking the claim recorded the holder.
+ */
+export function recordWorkActors(...actors: Actor[]): { workActors: { push: string[] } } {
+  return { workActors: { push: actors.map(workActorEntry) } };
+}
+
+/**
+ * Identity half of the distinct-reviewer rule: rejects everyone who worked on
+ * the task from acting as its reviewer at ANY phase (claim or approval) with
+ * reason `self_review`, and rejects every actor with reason `no_work_actor`
+ * when nobody is known to have worked on it, because then nothing shows that
+ * the actor did not. Returns `allowed: true` when the project has the feature
+ * off. Callers handle the `force: true` escape hatch — this function is
+ * flag-only.
  *
  * `soloMode` (AUTONOMOUS) is always allowed — by definition there is no
  * second actor to protect against, so a self-review block has no
@@ -75,31 +114,29 @@ export function checkDistinctReviewerGate(
     return { allowed: true };
   }
 
-  const claimantIsActor =
-    (actor.type === "human" && task.claimedByUserId === actor.userId) ||
-    (actor.type === "agent" && task.claimedByAgentId === actor.tokenId);
-  if (claimantIsActor) {
-    return { allowed: false, reason: "self_review" };
-  }
+  const workers = workActorsOf(task);
+  if (workers.size === 0) return { allowed: false, reason: "no_work_actor" };
+  if (workers.has(workActorEntry(actor))) return { allowed: false, reason: "self_review" };
 
   return { allowed: true };
 }
 
 /**
  * Approval-time gate composing the identity check above with two
- * structural invariants that only make sense at `review → done` (or
- * `review → merged`):
+ * structural invariants that only make sense when a task ends. Every write
+ * into a terminal state that an admin does not force is an approval, whatever
+ * state it starts from:
  *
  *   - A review lock MUST already exist. Approvals without a prior
  *     `/review/claim` are blocked so the audit trail always records who
  *     took the review role.
- *   - The review lock MUST NOT be held by the work-claimant.
+ *   - The review lock MUST NOT be held by someone who worked on the task.
  *     Belt-and-suspenders against schema-level edits or admin UI paths
- *     that could leave the lock pointing at the same actor who owns the
- *     work claim.
+ *     that could leave the lock pointing at one of the workers, and against
+ *     a reviewer who sets the PR fields while holding the lock.
  *
- * Use this at every site that decides whether to flip a task from
- * `review` to `done` (or to call `performPrMerge` on a `review` task).
+ * Use this at every site that decides whether to move a task into a
+ * terminal state (or to call `performPrMerge` on a `review` task).
  * For claim-time sites (POST `/tasks/:id/start` review-branch, POST
  * `/tasks/:id/review/claim`), call `checkDistinctReviewerGate` directly
  * — the lock-related checks below would always reject at claim time.
@@ -127,25 +164,39 @@ export function checkReviewApprovalGate(
     return { allowed: false, reason: "no_review_lock" };
   }
 
-  const reviewerIsClaimant =
-    (task.reviewClaimedByUserId !== null &&
-      task.reviewClaimedByUserId === task.claimedByUserId) ||
-    (task.reviewClaimedByAgentId !== null &&
-      task.reviewClaimedByAgentId === task.claimedByAgentId);
-  if (reviewerIsClaimant) {
+  const workers = workActorsOf(task);
+  const reviewerIsWorker =
+    (task.reviewClaimedByUserId !== null && workers.has(`user:${task.reviewClaimedByUserId}`)) ||
+    (task.reviewClaimedByAgentId !== null && workers.has(`agent:${task.reviewClaimedByAgentId}`));
+  if (reviewerIsWorker) {
     return { allowed: false, reason: "review_lock_held_by_claimant" };
   }
 
   return { allowed: true };
 }
 
-export function distinctReviewerRejectionMessage(): string {
-  return "This project requires a distinct reviewer. The task's claimant cannot approve their own work. Use POST /tasks/:id/review/claim from a different account or agent, then POST /tasks/:id/review to approve.";
+const NO_WORK_ACTOR_MESSAGE =
+  "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
+
+/** Message of a refused approval of a task in a review state. */
+export function distinctReviewerRejectionMessage(reason?: DistinctReviewerRejection): string {
+  if (reason === "no_work_actor") return NO_WORK_ACTOR_MESSAGE;
+  return "This project requires a distinct reviewer. The task's claimant and everyone else who worked on it cannot approve that work. Use POST /tasks/:id/review/claim from a different account or agent, then POST /tasks/:id/review to approve.";
+}
+
+/** Message of a refused move into a terminal state from a state that is not a review state. */
+export function terminalWithoutReviewMessage(): string {
+  return "This project requires a distinct reviewer, so a task ends only through a review: move it to a review state and have a different account or agent claim the review and approve it. Without a review state in the workflow, a project admin can force the move (POST /tasks/:id/transition with force: true) or add a review state to the workflow.";
+}
+
+/** Message of a refused review claim. */
+export function reviewClaimRejectionMessage(reason?: DistinctReviewerRejection): string {
+  return reason === "no_work_actor" ? NO_WORK_ACTOR_MESSAGE : "Cannot review your own task";
 }
 
 // ── Self-merge gate ────────────────────────────────────────────────────────
 //
-// Prevents the agent (or human) who claimed the work from being the one who
+// Prevents everyone who worked on the task from being the one who
 // merges the PR, when the project opts into `requireDistinctReviewer`. This
 // is a narrower check than `checkDistinctReviewerGate` above: that one fires
 // on the review→done transition (which may involve zero GitHub interaction),
@@ -159,14 +210,17 @@ export function distinctReviewerRejectionMessage(): string {
 // GitHub side. For now we tie both to the same project flag — separate
 // function mainly exists so we can evolve the policy independently without
 // churning existing review-gate call sites.
+//
+// A task without any known worker (it ended before the list existed, or an
+// admin forced it to the end) only lets a recorded merge be replayed: nothing
+// shows that the caller did not do the work.
 
-export type SelfMergeRejection = "self_merge_blocked";
+export type SelfMergeRejection = "self_merge_blocked" | "no_work_actor";
 
 export type SelfMergeGateProject = GovernanceFlagsLike;
 
-export interface SelfMergeGateTask {
-  claimedByUserId: string | null;
-  claimedByAgentId: string | null;
+export interface SelfMergeGateTask extends WorkActorsTask {
+  autoMergeSha: string | null;
 }
 
 export interface SelfMergeGateResult {
@@ -188,15 +242,19 @@ export function checkSelfMergeGate(
     return { allowed: true };
   }
 
-  const actorIsClaimant =
-    (actor.type === "human" && task.claimedByUserId === actor.userId) ||
-    (actor.type === "agent" && task.claimedByAgentId === actor.tokenId);
-  if (actorIsClaimant) {
+  const workers = workActorsOf(task);
+  if (workers.has(workActorEntry(actor))) {
     return { allowed: false, reason: "self_merge_blocked" };
+  }
+  if (workers.size === 0 && !task.autoMergeSha) {
+    return { allowed: false, reason: "no_work_actor" };
   }
   return { allowed: true };
 }
 
-export function selfMergeRejectionMessage(): string {
-  return "The agent (or user) that claimed this task cannot merge its own PR while governanceMode=REQUIRES_DISTINCT_REVIEWER (legacy: requireDistinctReviewer=true). Hand the review claim to a different account or agent and call POST /tasks/:id/merge from there. Projects with governanceMode=AUTONOMOUS (legacy: soloMode=true) or AWAITS_CONFIRMATION are exempt by design.";
+export function selfMergeRejectionMessage(reason?: SelfMergeRejection): string {
+  if (reason === "no_work_actor") {
+    return "Nobody is recorded as having worked on this task and no merge is recorded for it, so nobody can be shown to be distinct from its author while governanceMode=REQUIRES_DISTINCT_REVIEWER. Ways out: merge the pull request on GitHub, or, while the task is in review, a human moves it back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
+  }
+  return "An agent (or user) that claimed or worked on this task cannot merge its own PR while governanceMode=REQUIRES_DISTINCT_REVIEWER (legacy: requireDistinctReviewer=true). Hand the review claim to a different account or agent and call POST /tasks/:id/merge from there. Projects with governanceMode=AUTONOMOUS (legacy: soloMode=true) or AWAITS_CONFIRMATION are exempt by design.";
 }

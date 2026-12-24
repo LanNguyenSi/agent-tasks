@@ -26,6 +26,7 @@ import {
   effectiveDeliverableRepo,
   isForeignDeliverable,
 } from "../services/gates/index.js";
+import { recordWorkActors } from "../services/review-gate.js";
 import {
   isKnownState,
   isReviewState,
@@ -418,6 +419,7 @@ githubRouter.post(
             branchName: body.head,
             prUrl: pr.html_url,
             prNumber: pr.number,
+            ...recordWorkActors(actor),
           },
         });
 
@@ -621,7 +623,7 @@ githubRouter.post(
           },
         });
         return c.json(
-          { error: "forbidden", message: distinctReviewerRejectionMessage() },
+          { error: "forbidden", message: distinctReviewerRejectionMessage(gate.reason) },
           403,
         );
       }
@@ -629,9 +631,11 @@ githubRouter.post(
 
     // Self-merge gate. Fires on both the review→done and the done→done
     // (idempotent retry) paths: if the project opts into distinct-review and
-    // isn't in soloMode, the work-claim holder cannot be the one calling
+    // isn't in soloMode, nobody who worked on the task can be the one calling
     // merge. Narrower than the DR gate above — catches the retry case the
-    // DR gate deliberately skips.
+    // DR gate deliberately skips. The claims are cleared there, so it decides
+    // from the recorded work actors; without any it lets only a recorded merge
+    // be replayed.
     const selfMerge = checkSelfMergeGate(task, actor, task.project);
     if (!selfMerge.allowed) {
       void logAuditEvent({
@@ -639,6 +643,7 @@ githubRouter.post(
         projectId: task.project.id,
         taskId: task.id,
         payload: {
+          reason: selfMerge.reason,
           via: "github_pr_merge",
           actorType: actor.type,
           agentTokenId: actor.tokenId,
@@ -647,7 +652,7 @@ githubRouter.post(
         },
       });
       return c.json(
-        { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+        { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
         403,
       );
     }
@@ -744,7 +749,7 @@ githubRouter.post(
             prisma,
             actor,
             { ...task, projectId: task.project.id },
-            { status: mergedStatus, ...clearAllClaims },
+            { status: mergedStatus, ...clearAllClaims, autoMergeSha: mergeResult.sha },
             mergedStatus,
             {},
             { sha: mergeResult.sha, via: "github_pr_merge" },

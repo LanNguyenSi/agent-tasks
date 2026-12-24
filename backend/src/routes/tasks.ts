@@ -134,7 +134,14 @@ import {
 } from "../services/task-merge-reservation.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
 import { emitForceTransitionedSignal } from "../services/force-transition-signal.js";
-import type { GateProject, GateTask } from "../services/review-gate.js";
+import {
+  recordWorkActors,
+  reviewClaimRejectionMessage,
+  terminalWithoutReviewMessage,
+  workActorEntry,
+  type GateProject,
+  type GateTask,
+} from "../services/review-gate.js";
 import {
   checkDistinctReviewerGate,
   checkReviewApprovalGate,
@@ -2187,16 +2194,42 @@ taskRouter.post("/tasks/pickup", async (c) => {
 
   // ── 2. Review pickup ──────────────────────────────────────────────────────
   // Excludes a task with a live merge reservation (the review claim of task_start
-  // answers 409 on it), none on who created the task: the distinct-reviewer rule
-  // bars the work claimant, and a caller holding a work claim never gets here.
-  // task_start applies `checkDistinctReviewerGate` when the offered task is claimed.
-  const reviewStatusFilter = buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" });
+  // answers 409 on it), none on who created the task. Also excluded is a task
+  // whose review claim task_start refuses the caller under the project's
+  // distinct-reviewer rule: one the caller worked on, or one without any known
+  // worker. Offering it would loop pickup -> 403. As in the work pool below, the
+  // query narrows to the candidates and the shared gate decides per project.
+  const reviewPool: Prisma.TaskWhereInput = {
+    AND: [buildTaskStatusFilter(workflowRows, { kind: "review", match: "in" })],
+    reviewClaimedByAgentId: null,
+    reviewClaimedByUserId: null,
+    ...teamFilter,
+  };
+  const reviewCandidates = await prisma.task.findMany({
+    where: {
+      ...reviewPool,
+      OR: [
+        { workActors: { has: workActorEntry(actor) } },
+        { workActors: { isEmpty: true }, claimedByAgentId: null, claimedByUserId: null },
+      ],
+    },
+    select: {
+      id: true,
+      workActors: true,
+      claimedByUserId: true,
+      claimedByAgentId: true,
+      reviewClaimedByUserId: true,
+      reviewClaimedByAgentId: true,
+      project: { select: { governanceMode: true, soloMode: true, requireDistinctReviewer: true } },
+    },
+  });
+  const unreviewableIds = reviewCandidates
+    .filter((t) => !checkDistinctReviewerGate(t, actor, t.project).allowed)
+    .map((t) => t.id);
   const reviewTask = await prisma.task.findFirst({
     where: withNoLiveMergeReservation({
-      AND: [reviewStatusFilter],
-      reviewClaimedByAgentId: null,
-      reviewClaimedByUserId: null,
-      ...teamFilter,
+      ...(unreviewableIds.length > 0 ? { id: { notIn: unreviewableIds } } : {}),
+      ...reviewPool,
       ...noUnresolvedBlocker,
     }),
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
@@ -2237,6 +2270,7 @@ taskRouter.post("/tasks/pickup", async (c) => {
     },
     select: {
       id: true,
+      workActors: true,
       claimedByUserId: true,
       claimedByAgentId: true,
       reviewClaimedByUserId: true,
@@ -2547,6 +2581,7 @@ async function claimAndStart(
           claimedByUserId: actor.type === "human" ? actor.userId : null,
           claimedByAgentId: actor.type === "agent" ? actor.tokenId : null,
           claimedAt: new Date(), status: target, ...STATUS_VERSION_BUMP,
+          ...recordWorkActors(actor),
           ...(foldedBranchName !== undefined ? { branchName: foldedBranchName } : {}),
           ...(flavor.isFresh || reclassify ? { metadata: flavor.mergedMetadata as Prisma.InputJsonValue } : {}),
         },
@@ -2592,6 +2627,15 @@ async function claimAndStart(
     });
   }
   return { ok: true as const, task: updated, flavor };
+}
+
+/**
+ * Whether an actor's move of a task out of `from` is work on it: the state is
+ * the initial one or a work state. Leaving a review state is a review decision,
+ * and leaving a terminal state reopens the task.
+ */
+function isWorkMove(definition: WorkflowDefinitionShape, from: string): boolean {
+  return !isReviewState(definition, from) && !isTerminalState(definition, from);
 }
 
 /** Which of the task's two claims `actor` holds. */
@@ -2893,7 +2937,7 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
     // and PATCH paths use, so policy stays consistent across endpoints.
     const gate = checkDistinctReviewerGate(task, actor, task.project);
     if (!gate.allowed) {
-      return forbidden(c, "Cannot review your own task");
+      return forbidden(c, reviewClaimRejectionMessage(gate.reason));
     }
 
     const isCurrentReviewer =
@@ -3371,7 +3415,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
             reviewClaimedByAgentId: task.reviewClaimedByAgentId,
           },
         });
-        return forbidden(c, distinctReviewerRejectionMessage());
+        return forbidden(c, distinctReviewerRejectionMessage(gate.reason));
       }
     }
 
@@ -3932,7 +3976,13 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     }
     // Mid-flight recovery: task still in a work state + autoMergeSha set →
     // check if the merge actually succeeded on GitHub and skip re-merging.
-    if (isWorkState(effectiveDefinition, task.status) && task.autoMergeSha) {
+    // It ends the task, so it has to pass the approval gate; a caller who does
+    // not is answered by the mode check below.
+    if (
+      isWorkState(effectiveDefinition, task.status) &&
+      task.autoMergeSha &&
+      checkReviewApprovalGate(task, actor, task.project).allowed
+    ) {
       // The state the merge ends the task in, from where it stands now.
       const recoveredStatus = terminalTargetFrom(effectiveDefinition, task.status);
       // The merge succeeded in a prior call but the transition didn't complete.
@@ -4031,6 +4081,32 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     targetStatus = terminalTargetFrom(effectiveDefinition, task.status);
   } else {
     targetStatus = finishTargetFrom(effectiveDefinition, task.status);
+  }
+
+  // A workflow without a review state sends the work finish straight to a
+  // terminal state. Under a required distinct reviewer that is an approval by
+  // the worker, so the gate refuses it.
+  if (isTerminalState(effectiveDefinition, targetStatus)) {
+    const gate = checkReviewApprovalGate(task, actor, task.project);
+    if (!gate.allowed) {
+      void logAuditEvent({
+        action: "task.review_rejected_self_reviewer",
+        actorId: actor.type === "human" ? actor.userId : undefined,
+        projectId: task.projectId,
+        taskId: task.id,
+        payload: {
+          reason: gate.reason,
+          actorType: actor.type,
+          agentTokenId: actor.type === "agent" ? actor.tokenId : null,
+          endpoint: "task_finish",
+          claimedByUserId: task.claimedByUserId,
+          claimedByAgentId: task.claimedByAgentId,
+          reviewClaimedByUserId: task.reviewClaimedByUserId,
+          reviewClaimedByAgentId: task.reviewClaimedByAgentId,
+        },
+      });
+      return forbidden(c, terminalWithoutReviewMessage());
+    }
   }
 
   // Cross-repo validation on prUrl payload (ADR-0010 §5b/§5c). Shared gate —
@@ -4670,7 +4746,7 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
 
   const updated = await prisma.task.update({
     where: { id: task.id },
-    data: { branchName, prUrl, prNumber },
+    data: { branchName, prUrl, prNumber, ...recordWorkActors(actor) },
     include: taskInclude,
   });
 
@@ -5064,6 +5140,7 @@ taskRouter.post(
             githubRepo: true,
             requireDistinctReviewer: true,
             soloMode: true,
+            governanceMode: true,
           },
         },
       },
@@ -5113,14 +5190,16 @@ taskRouter.post(
     }
 
     // Self-merge gate runs BEFORE the distinct-reviewer gate. Both would
-    // reject an actor==claimant attempt, but the self-merge gate emits the
+    // reject an attempt by someone who worked on the task, but the self-merge gate emits the
     // narrower `self_merge_blocked` error code which is the signal callers
     // are expected to key off. The DR gate, if we left it first, would
     // return the broader `forbidden` / "distinct reviewer required" message
     // and the API consumer would have to re-infer the real cause.
     //
     // The self-merge gate also fires on the `done` idempotent-retry path
-    // where the DR gate is intentionally skipped — see below.
+    // where the DR gate is intentionally skipped — see below. The claims are
+    // cleared there, so it decides from the recorded work actors; without any
+    // it lets only a recorded merge be replayed.
     const selfMerge = checkSelfMergeGate(task, actor, task.project);
     if (!selfMerge.allowed) {
       void logAuditEvent({
@@ -5128,6 +5207,7 @@ taskRouter.post(
         projectId: task.projectId,
         taskId: task.id,
         payload: {
+          reason: selfMerge.reason,
           via: "task_merge",
           actorType: actor.type,
           agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
@@ -5137,7 +5217,7 @@ taskRouter.post(
         },
       });
       return c.json(
-        { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+        { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
         403,
       );
     }
@@ -5165,7 +5245,7 @@ taskRouter.post(
           },
         });
         return c.json(
-          { error: "forbidden", message: distinctReviewerRejectionMessage() },
+          { error: "forbidden", message: distinctReviewerRejectionMessage(gate.reason) },
           403,
         );
       }
@@ -5631,6 +5711,9 @@ taskRouter.patch("/tasks/:id", async (c) => {
         ...(body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
         ...(body.prNumber !== undefined ? { prNumber: body.prNumber } : {}),
         ...(body.result !== undefined ? { result: body.result } : {}),
+        ...(body.branchName !== undefined || body.prUrl !== undefined || body.prNumber !== undefined
+          ? recordWorkActors(actor)
+          : {}),
         updatedAt: new Date(),
       },
       include: taskInclude,
@@ -5944,9 +6027,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
       // already enforced above for the whole PATCH (requireProjectWrite).
 
       // Distinct-reviewer gate: same structural backstop /transition applies
-      // on review → done, now driven by the shared pipeline instead of the
-      // narrower inline special case this replaces.
-      if (isReviewState(effectiveDef, previousStatus) && isTerminalState(effectiveDef, targetStatus)) {
+      // to every move into a terminal state.
+      if (isTerminalState(effectiveDef, targetStatus)) {
         const gate = checkReviewApprovalGate(task, actor, task.project);
         if (!gate.allowed) {
           void logAuditEvent({
@@ -5964,7 +6046,12 @@ taskRouter.patch("/tasks/:id", async (c) => {
               reviewClaimedByAgentId: task.reviewClaimedByAgentId,
             },
           });
-          return forbidden(c, distinctReviewerRejectionMessage());
+          return forbidden(
+            c,
+            isReviewState(effectiveDef, previousStatus)
+              ? distinctReviewerRejectionMessage(gate.reason)
+              : terminalWithoutReviewMessage(),
+          );
         }
       }
 
@@ -6045,6 +6132,9 @@ taskRouter.patch("/tasks/:id", async (c) => {
               reviewClaimedAt: null,
             }
           : {};
+      if (isWorkMove(effectiveDef, previousStatus)) {
+        statusClaimPatch = { ...statusClaimPatch, ...recordWorkActors(actor) };
+      }
     }
   }
 
@@ -7528,7 +7618,7 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
     mutate: async (db, lockedTask) => {
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
-        data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: decision.target, ...STATUS_VERSION_BUMP },
+        data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: decision.target, ...STATUS_VERSION_BUMP, ...recordWorkActors(actor) },
       });
       return { value, changed: value.count === 1 };
     },
@@ -7774,8 +7864,8 @@ taskRouter.post(
 // project's eligible-actors set (services/eligible-actors.ts). The agent
 // single-active-claim rule is mirrored for an agent target (humans are
 // exempt, as on /tasks/pickup and /tasks/:id/start), and when the project
-// requires a distinct reviewer the review claim may not be handed to the work
-// claimant nor the work claim to the review holder (the same
+// requires a distinct reviewer the review claim may not be handed to anyone who
+// worked on the task nor the work claim to the review holder (the same
 // checkDistinctReviewerGate the review-claim routes use).
 //
 // Response: { task: <standard taskInclude row>, reassigned: { claim,
@@ -7841,14 +7931,14 @@ taskRouter.post(
       );
     }
 
-    // Distinct reviewer: the review claim may not go to the work claimant,
-    // and the work claim may not go to the current review holder.
+    // Distinct reviewer: the review claim may not go to anyone who worked on
+    // the task, and the work claim may not go to the current review holder.
     if (reassignBreaksDistinctReviewer(isWork, task, target)) {
       return conflict(
         c,
         isWork
           ? "This project requires a distinct reviewer: the work claim cannot be reassigned to the task's current reviewer"
-          : "This project requires a distinct reviewer: the review claim cannot be reassigned to the task's work claimant",
+          : "This project requires a distinct reviewer: the review claim cannot be reassigned to the task's work claimant or anyone else who worked on it",
       );
     }
 
@@ -7897,7 +7987,7 @@ taskRouter.post(
         const result = await db.task.updateMany({
           where: withNoLiveMergeReservation({ id: task.id, ...pinnedHolder }),
           data: isWork
-            ? { claimedByUserId: holderColumns.human, claimedByAgentId: holderColumns.agent, claimedAt: now }
+            ? { claimedByUserId: holderColumns.human, claimedByAgentId: holderColumns.agent, claimedAt: now, ...recordWorkActors(targetAsGateActor(priorHolder), targetAsGateActor(target)) }
             : { reviewClaimedByUserId: holderColumns.human, reviewClaimedByAgentId: holderColumns.agent, reviewClaimedAt: now },
         });
         return result.count === 1
@@ -7956,12 +8046,14 @@ const REVIEW_HOLDER_WORK_CLAIM_MESSAGE =
  * claim-time distinct-reviewer gate reads the claimant columns, so running it
  * on this view asks "may this actor take the work claim next to the current
  * review holder?" and keeps the gate the single place that knows when the rule
- * applies. Shared by POST /tasks/:id/claim, the /start work branch and the
- * admin reassign path.
+ * applies. The recorded work actors are left out: having worked on the task
+ * before does not bar anyone from its work claim. Shared by POST
+ * /tasks/:id/claim, the /start work branch and the admin reassign path.
  */
 function reviewHolderAsClaimant<T extends GateTask>(task: T): T {
   return {
     ...task,
+    workActors: [],
     claimedByUserId: task.reviewClaimedByUserId,
     claimedByAgentId: task.reviewClaimedByAgentId,
   };
@@ -7972,18 +8064,21 @@ function reviewHolderAsClaimant<T extends GateTask>(task: T): T {
  * distinct-reviewer rule therefore bars them from the work claim. The one
  * predicate behind the work-claim 409s on /claim and /start and the
  * task_pickup work pool, which skips such a task so an agent is not offered
- * what task_start would refuse.
+ * what task_start would refuse. Without a review holder the view has no work
+ * actor at all, which bars nobody from the work claim.
  */
 function reviewHolderBlockedFromWorkClaim(task: GateTask, actor: Actor, project: GateProject): boolean {
-  return !checkDistinctReviewerGate(reviewHolderAsClaimant(task), actor, project).allowed;
+  return checkDistinctReviewerGate(reviewHolderAsClaimant(task), actor, project).reason === "self_review";
 }
 
 /**
  * True when handing `claim` to `target` would break the project's distinct
- * reviewer rule: the review claim to the work claimant, or the work claim to
- * the current review holder. Both directions run the claim-time gate; for the
- * work claim the review holder stands in as the gate's claimant, so the gate
- * stays the single place that knows when the rule applies.
+ * reviewer rule: the review claim to anyone who worked on the task, or the
+ * work claim to the current review holder. Both directions run the claim-time
+ * gate; for the work claim the review holder stands in as the gate's claimant,
+ * so the gate stays the single place that knows when the rule applies. A task
+ * without any known worker does not hold the reassignment back: the approval
+ * gate refuses to end it until someone has worked on it.
  */
 function reassignBreaksDistinctReviewer(
   isWork: boolean,
@@ -7991,10 +8086,10 @@ function reassignBreaksDistinctReviewer(
   target: ReassignHolder,
 ): boolean {
   const gateTask: GateTask = isWork ? reviewHolderAsClaimant(task) : task;
-  return !checkDistinctReviewerGate(gateTask, targetAsGateActor(target), task.project).allowed;
+  return checkDistinctReviewerGate(gateTask, targetAsGateActor(target), task.project).reason === "self_review";
 }
 
-/** The target as the Actor shape the distinct-reviewer gate reads (type and id only). */
+/** A claim holder as the Actor shape the distinct-reviewer gate reads (type and id only). */
 function targetAsGateActor(target: ReassignHolder): Actor {
   return target.type === "human"
     ? { type: "human", userId: target.id }
@@ -8186,12 +8281,12 @@ taskRouter.post(
       return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
     }
 
-    // Distinct-reviewer gate. Opt-in per project (default off for backward
-    // compatibility). Evaluated BEFORE the precondition rules so that a
+    // Distinct-reviewer gate, for every move into a terminal state. Opt-in per
+    // project (default off for backward compatibility). Evaluated BEFORE the precondition rules so that a
     // rejected self-review does not trigger a GitHub round-trip (ciGreen /
     // prMerged checks). force=true is an admin-only escape hatch and is
     // already verified at the top of the handler.
-    if (isReviewState(effectiveDef, previousStatus) && isTerminalState(effectiveDef, status) && !force) {
+    if (isTerminalState(effectiveDef, status) && !force) {
       const gate = checkReviewApprovalGate(task, actor, task.project);
       if (!gate.allowed) {
         void logAuditEvent({
@@ -8210,7 +8305,10 @@ taskRouter.post(
             reviewClaimedByAgentId: task.reviewClaimedByAgentId,
           },
         });
-        return forbidden(c, distinctReviewerRejectionMessage());
+        return forbidden(
+          c,
+          fromReview ? distinctReviewerRejectionMessage(gate.reason) : terminalWithoutReviewMessage(),
+        );
       }
     }
 
@@ -8339,6 +8437,7 @@ taskRouter.post(
               }
             : {}),
         ...(isReturnByAgent ? clearWork : {}),
+        ...(!force && isWorkMove(effectiveDef, previousStatus) ? recordWorkActors(actor) : {}),
       },
     });
     if (written.count === 0) return conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE);
@@ -8448,7 +8547,7 @@ taskRouter.post(
     const task = await prisma.task.findUnique({
       where: { id: c.req.param("id") },
       include: {
-        project: { select: { requireDistinctReviewer: true, soloMode: true } },
+        project: { select: { requireDistinctReviewer: true, soloMode: true, governanceMode: true } },
       },
     });
     if (!task) return notFound(c);
@@ -8468,14 +8567,14 @@ taskRouter.post(
       return c.json({ error: "bad_request", message: "Task must be in review status" }, 400);
     }
 
-    // Reviewer must not be the same as the claimant (no self-review),
+    // Reviewer must not have worked on the task (no self-review),
     // and a review lock must already exist (no skipping `/review/claim`).
     // soloMode and !requireDistinctReviewer projects bypass this — see
     // checkReviewApprovalGate in services/review-gate.ts.
     {
       const gate = checkReviewApprovalGate(task, actor, task.project);
       if (!gate.allowed) {
-        return forbidden(c, "Cannot review your own task");
+        return forbidden(c, reviewClaimRejectionMessage(gate.reason));
       }
     }
 
@@ -8584,7 +8683,7 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
   const task = await prisma.task.findUnique({
     where: { id: c.req.param("id") },
     include: {
-      project: { select: { requireDistinctReviewer: true, soloMode: true } },
+      project: { select: { requireDistinctReviewer: true, soloMode: true, governanceMode: true } },
     },
   });
   if (!task) return notFound(c);
@@ -8608,7 +8707,7 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
   {
     const gate = checkDistinctReviewerGate(task, actor, task.project);
     if (!gate.allowed) {
-      return forbidden(c, "Cannot review your own task");
+      return forbidden(c, reviewClaimRejectionMessage(gate.reason));
     }
   }
 
