@@ -306,7 +306,8 @@ delivery's repo case-insensitively, `taskPrRepoScope`, the same rule as the echo
 then `prUrl` (not repo-scoped: a full PR URL is repo-specific), then a `branchName` equal to the PR
 head branch (handed in by the handlers only for a head in the delivery's own repository,
 `ownRepoHeadBranch`), then a title containing `[PR #<n>]` (both repo-scoped with `taskPrRepoScope`, because
-a branch name or title can be reused across repos), deduplicated in that
+a branch name or title can be reused across repos; a title that starts with `[GH #`, as the issue
+handler builds it, is never matched by this pattern), deduplicated in that
 order. The legacy handler never looks across projects: a task whose `deliverableRepo` differs
 from its project's repo is moved by neither repo's deliveries here (the project's repo is
 matched by `deliverableRepo: null` or an equal value only) and is closed through the API; only

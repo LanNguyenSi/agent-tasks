@@ -248,16 +248,19 @@ describe("handlePullRequestReviewEvent: whose changes-requested review moves a t
   });
 
   it.each([
-    ["OWNER", true],
-    ["MEMBER", true],
-    ["COLLABORATOR", true],
-    ["CONTRIBUTOR", false],
-    ["FIRST_TIME_CONTRIBUTOR", false],
-    ["FIRST_TIMER", false],
-    ["MANNEQUIN", false],
-    ["NONE", false],
-    [undefined, false],
-  ])("author_association %s counts: %s", async (association, counted) => {
+    ["OWNER", true, "review"],
+    ["MEMBER", true, "review"],
+    ["COLLABORATOR", true, "review"],
+    ["CONTRIBUTOR", false, "review"],
+    ["FIRST_TIME_CONTRIBUTOR", false, "review"],
+    ["FIRST_TIMER", false, "review"],
+    ["MANNEQUIN", false, "review"],
+    ["NONE", false, "review"],
+    [undefined, false, "review"],
+    ["NONE", false, "in_progress"],
+  ])("author_association %s counts: %s (task in %s)", async (association, counted, status) => {
+    mockTaskFindMany.mockResolvedValue([makeTask({ status })]);
+
     await handlePullRequestReviewEvent(review({ author_association: association }));
 
     if (!counted) return expectNotCounted();

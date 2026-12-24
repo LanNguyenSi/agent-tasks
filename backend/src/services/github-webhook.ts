@@ -127,7 +127,8 @@ async function isTrustedReviewer(review: GitHubPullRequestReviewPayload["review"
  *      for tasks whose PR is in the delivery's repo (`taskPrRepoScope`)
  *   2. prUrl field     — set by agents or webhook
  *   3. branchName      — matches head branch from PR payload
- *   4. title pattern   — legacy fallback ([PR #N])
+ *   4. title pattern   — legacy fallback ([PR #N]); never a task the issue
+ *      handler titled (`[GH #N] ...`)
  *
  * Results are deduplicated and ordered by match strength.
  * Only non-done, non-backlog tasks are returned (idempotency, and — v1
@@ -196,11 +197,14 @@ export async function findTasksByPr(projectId: string, hint: PrBindingHint, repo
           where: { projectId, branchName: headBranch, ...taskPrRepoScope(repoFullName), ...open },
         })
       : Promise.resolve([]),
-    // 4. title pattern (legacy fallback), repo-scoped for the same reason
+    // 4. title pattern (legacy fallback), repo-scoped for the same reason. A
+    // title the issue handler built carries the issue's own text, which never
+    // binds a task to a pull request.
     prisma.task.findMany({
       where: {
         projectId,
         title: { contains: `[PR #${prNumber}]` },
+        NOT: { title: { startsWith: "[GH #" } },
         ...taskPrRepoScope(repoFullName),
         ...open,
       },
