@@ -3,7 +3,7 @@ type: overview
 title: "agent-tasks system architecture"
 description: "Four independently-deployable components around one PostgreSQL store, with a stdio MCP surface as the agent entry point."
 tags: [architecture, backend, frontend, mcp, monorepo]
-timestamp: 2026-12-24T13:37:26Z
+timestamp: 2026-12-24T20:35:57Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -100,7 +100,7 @@ before the GitHub merge call (`services/github-merge.ts:143`, shared by the
 GitHub merge route, task merge and the review, self-approve and work
 finishes; the merge reservation of `workflow-gates.md` is taken right after
 that check), and the legacy PR creator and commenter check the repository (and
-PR) they post to (`routes/github.ts:301`, `routes/github.ts:922`). The check
+PR) they post to (`routes/github.ts:304`, `routes/github.ts:931`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (`grounding-scope.ts:60`), an
 enforced repository, or a protected/`EXTERNAL_V1`/bound/held task's PR,
@@ -117,11 +117,11 @@ requesting task stores included, since an agent can set a task's PR number and
 repository. Everything is read in one statement
 driven by the enrollment and hold tables (`grounding-scope.ts:71`). With
 configuration enabled the three legacy writes are sent with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:316`,
-`backend/src/routes/github.ts:932`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:319`,
+`backend/src/routes/github.ts:941`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
 followed (`grounding-scope.ts:151`, `services/github-merge.ts:195`,
-`routes/github.ts:331`, `routes/github.ts:945`); the unconfigured app keeps
+`routes/github.ts:334`, `routes/github.ts:954`); the unconfigured app keeps
 fetch's default redirect handling.
 `createApp` hands the check to every request (`backend/src/app.ts:50`,
 `backend/src/app.ts:62`); the unconfigured app hands none, so its handlers run

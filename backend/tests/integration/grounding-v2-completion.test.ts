@@ -607,7 +607,7 @@ const standaloneRefusals: Record<string, { status: 403 | 409; body: unknown }> =
   project: { status: 403, body: { error: "forbidden", message: "No write access to this project" } },
   "review-lock": { status: 403, body: { error: "forbidden", message: "Review approval is blocked: no review lock is held on this task" } },
   "self-merge": { status: 403, body: { error: "forbidden", message: "Self-merge is blocked: a distinct reviewer must merge" } },
-  consent: { status: 403, body: { error: "forbidden", message: "No team member allows agent PR merges (allowAgentPrMerge)" } },
+  consent: { status: 403, body: { error: "forbidden", message: "The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)" } },
   open: { status: 409, body: { error: "bad_state" } },
   in_progress: { status: 409, body: { error: "bad_state" } },
   done: { status: 409, body: { error: "bad_state" } },

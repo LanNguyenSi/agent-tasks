@@ -139,6 +139,13 @@ never matches. Finish/approve and
 generic attempt reads use the existing `allowAgentPrCreate` delegation consent.
 The REST standalone task-merge route uses `allowAgentPrMerge` for its head and
 CI reads, matching its merge authority; create consent is not a substitute.
+Every delegation in this contract is looked up for the acting user only (the
+session's user, or for an agent token the user who created it), as a member of
+the task's team with a connected GitHub account and the named consent; no other
+member's consent stands in. The refusals read `The acting user (for an agent
+token, its creator) is not a team member with a connected GitHub account who
+allows agent PR merges (allowAgentPrMerge)` and the same sentence ending in
+`agent PR creation (allowAgentPrCreate)`.
 Each read uses the fixed GitHub API destination with caching disabled, redirects
 rejected, a five-second abort deadline, and a 256-KiB response ceiling. The
 returned PR number, repository identity, URL and 40-character lowercase
@@ -527,7 +534,8 @@ does not activate a product lane.
 
 `GroundingGithubCreateService.createOrResume(taskId, actor, key, request)`
 requires an agent with `tasks:update`, `github:pr_create`, current project
-access and eligible creation delegation. It normalizes repository identity
+access and eligible creation delegation of the acting user, which is recorded
+with the intent and used again by later calls. It normalizes repository identity
 and request defaults, then persists the original actor, key, request
 fingerprint and task-bound PR_CREATE intent before remote dispatch. A changed
 actor or request conflicts; a repeated request revalidates current authority.

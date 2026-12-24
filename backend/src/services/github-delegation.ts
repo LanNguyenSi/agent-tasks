@@ -4,19 +4,11 @@
  * Resolves which user's GitHub access token is used when an agent (or
  * a route acting on behalf of an agent) needs to call the GitHub API.
  *
- * Resolution order:
- *   1. `opts.preferUserId` if that user is a team member with the
- *      required consent and a connected GitHub. The actor-aware path:
- *      pass the actor's user (token-owner for agents, the human
- *      themselves for sessions) so GitHub operations attribute to the
- *      person who triggered them.
- *   2. Team-wide pool fallback: any team member with the required
- *      consent and a connected GitHub. Admins are preferred over regular
- *      members. This preserves the legacy behavior so workflows where
- *      the token owner has not connected GitHub still succeed via a
- *      consenting teammate.
- *
- * Returns null when neither path produces a candidate.
+ * Only the acting user's own connection is used: `opts.preferUserId`, the
+ * token-owner for agents and the human themselves for sessions, if that user
+ * is a team member with the required consent and a connected GitHub. Another
+ * member's consent does not count. Returns null otherwise, and without
+ * `opts.preferUserId`.
  *
  * The token in the result is decrypted. A legacy plaintext row is rewritten
  * encrypted on its first use, on the global Prisma client (a separate
@@ -108,26 +100,12 @@ export async function findDelegationUser(
   permission: DelegationPermission,
   opts: DelegationOptions = {},
 ): Promise<DelegationUser | null> {
+  if (!opts.preferUserId) return null;
   const db = opts.db ?? prisma;
-  if (opts.preferUserId) {
-    const preferred = await db.teamMember.findUnique({
-      where: { teamId_userId: { teamId, userId: opts.preferUserId } },
-      include: { user: { select: userSelect } },
-    });
-    const eligible = pickIfEligible(preferred?.user, permission);
-    if (eligible) return finish(eligible, opts);
-  }
-
-  const members = await db.teamMember.findMany({
-    where: { teamId },
+  const member = await db.teamMember.findUnique({
+    where: { teamId_userId: { teamId, userId: opts.preferUserId } },
     include: { user: { select: userSelect } },
-    orderBy: { role: "asc" }, // ADMIN first
   });
-
-  for (const member of members) {
-    const eligible = pickIfEligible(member.user, permission);
-    if (eligible) return finish(eligible, opts);
-  }
-
-  return null;
+  const eligible = pickIfEligible(member?.user, permission);
+  return eligible ? finish(eligible, opts) : null;
 }

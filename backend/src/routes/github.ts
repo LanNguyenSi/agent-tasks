@@ -6,7 +6,7 @@ import type { AppVariables } from "../types/hono.js";
 import type { Actor } from "../types/auth.js";
 import { prisma } from "../lib/prisma.js";
 import { findDelegationUser } from "../services/github-delegation.js";
-import { hasProjectAccess } from "../services/team-access.js";
+import { hasProjectAccess, requireProjectWrite } from "../services/team-access.js";
 import { logAuditEvent } from "../services/audit.js";
 import { acknowledgeSignalsForTask } from "../services/signal.js";
 import { emitSelfMergeNoticeIfApplicable } from "../services/self-merge-notice.js";
@@ -229,6 +229,9 @@ githubRouter.post(
     if (!(await hasProjectAccess(actor, task.project.id))) {
       return c.json({ error: "forbidden", message: "Access denied to this project" }, 403);
     }
+    if (!(await requireProjectWrite(actor, task.project.id))) {
+      return c.json({ error: "forbidden", message: "Requires write access (PROJECT_VIEWER is read-only)" }, 403);
+    }
 
     // Cross-repo guard (ADR-0010 §5b/§5c), checked BEFORE creating the PR on
     // GitHub. Without this, the requested owner/repo was written to
@@ -277,7 +280,7 @@ githubRouter.post(
 
     if (!delegationUser) {
       return c.json(
-        { error: "forbidden", message: "No authorized user for GitHub delegation. A team member must connect GitHub and enable 'Allow agents to create PRs' in Settings." },
+        { error: "forbidden", message: "No authorized user for GitHub delegation. The user who created this agent token must be a team member with GitHub connected and 'Allow agents to create PRs' enabled in Settings." },
         403,
       );
     }
@@ -539,6 +542,9 @@ githubRouter.post(
     // own the project OR the token-owner holds a per-project grant.
     if (!(await hasProjectAccess(actor, task.project.id))) {
       return c.json({ error: "forbidden", message: "Access denied to this project" }, 403);
+    }
+    if (!(await requireProjectWrite(actor, task.project.id))) {
+      return c.json({ error: "forbidden", message: "Requires write access (PROJECT_VIEWER is read-only)" }, 403);
     }
 
     // Task-status gate. Merging drives the task to `done`, so the same
@@ -843,6 +849,9 @@ githubRouter.post(
     if (!(await hasProjectAccess(actor, task.project.id))) {
       return c.json({ error: "forbidden", message: "Access denied to this project" }, 403);
     }
+    if (!(await requireProjectWrite(actor, task.project.id))) {
+      return c.json({ error: "forbidden", message: "Requires write access (PROJECT_VIEWER is read-only)" }, 403);
+    }
 
     // Cross-repo guard (ADR-0010 §5b/§5c), same as PR-create: the comment is
     // posted with a team member's delegated token to a body-supplied
@@ -899,7 +908,7 @@ githubRouter.post(
 
     if (!delegationUser) {
       return c.json(
-        { error: "forbidden", message: "No authorized user for GitHub delegation. A team member must connect GitHub and enable 'Allow agents to comment on PRs' in Settings." },
+        { error: "forbidden", message: "No authorized user for GitHub delegation. The user who created this agent token must be a team member with GitHub connected and 'Allow agents to comment on PRs' enabled in Settings." },
         403,
       );
     }

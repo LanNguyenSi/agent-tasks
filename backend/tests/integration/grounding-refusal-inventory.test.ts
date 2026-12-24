@@ -208,7 +208,7 @@ const rows: Row[] = [
     expected: refused("The transition to done requires the HUMAN_MEMBER project role") },
   { id: "I08", label: "TM names the missing merge consent",
     run: async () => { await mergerOfReview(); await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrMerge: false } }); return app().fetch(request({}, task("merge"))); },
-    expected: refused("No team member allows agent PR merges (allowAgentPrMerge)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)") },
   { id: "I09", label: "TM names the self-merge gate",
     run: async () => { await mergerOfReview("REQUIRES_DISTINCT_REVIEWER"); await data({ claimedByUserId: null, claimedByAgentId: ids.agent }); return app().fetch(request({}, task("merge"))); },
     expected: refused("Self-merge is blocked: a distinct reviewer must merge") },
@@ -275,10 +275,10 @@ const rows: Row[] = [
       await f.evidence("approve"); await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrMerge: false } });
       return app().fetch(request({ outcome: "approve", autoMerge: true }, task("finish")));
     },
-    expected: refused("No team member allows agent PR merges (allowAgentPrMerge)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)") },
   { id: "I21", label: "PRC names the missing create consent",
     run: async () => { await unenroll(); await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrCreate: false } }); return app(createFixture()).fetch(request(createBody(), "/api/github/pull-requests")); },
-    expected: refused("No team member with a connected GitHub account allows agent PR creation (allowAgentPrCreate)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR creation (allowAgentPrCreate)") },
   { id: "I22", label: "PRC replay after the delegating member withdrew consent",
     run: async () => {
       await unenroll(); const a = app(createFixture());
@@ -286,7 +286,7 @@ const rows: Row[] = [
       await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrCreate: false } });
       return a.fetch(request(createBody(), "/api/github/pull-requests"));
     },
-    expected: refused("No team member with a connected GitHub account allows agent PR creation (allowAgentPrCreate)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR creation (allowAgentPrCreate)") },
   { id: "I23", label: "PRC replay of a key another caller created",
     run: async () => {
       await unenroll(); const a = app(createFixture());
@@ -303,7 +303,7 @@ const rows: Row[] = [
     expected: refused("You hold neither the work claim nor the review claim on this task") },
   { id: "I26", label: "TGA intent merge by the review claimant surfaces the missing merge consent of the merge eligibility check",
     run: async () => { await mergerOfReview(); await data({ reviewClaimedByAgentId: ids.agent }); await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrMerge: false } }); return app().fetch(request({ intent: "merge" }, task("grounding-attempts"), null)); },
-    expected: refused("No team member allows agent PR merges (allowAgentPrMerge)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)") },
   { id: "I27", label: "TGA stays one bare 403 for a caller without project access",
     run: async () => app().fetch(request({ intent: "finish" }, task("grounding-attempts"), null, foreign.token)),
     expected: { status: 403, body: { error: "forbidden" } } },
@@ -331,7 +331,7 @@ const rows: Row[] = [
   // Merge-only token (github:pr_merge, no tasks:transition, no claim): the gate merge eligibility refused with, whatever the intent.
   { id: "RI", label: "TGA by a merge-only non-claimant without merge consent: the consent, not the tasks:transition scope",
     run: async () => { await mergerOfReview(); await scopes(["github:pr_merge"]); await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrMerge: false } }); return app().fetch(request({ intent: "merge" }, task("grounding-attempts"), null)); },
-    expected: refused("No team member allows agent PR merges (allowAgentPrMerge)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)") },
   { id: "RJ", label: "TGA by a merge-only non-claimant under REQUIRES_DISTINCT_REVIEWER without a review lock: the review lock, not the tasks:transition scope",
     run: async () => { await mergerOfReview("REQUIRES_DISTINCT_REVIEWER"); await scopes(["github:pr_merge"]); return app().fetch(request({ intent: "merge" }, task("grounding-attempts"), null)); },
     expected: refused("Review approval is blocked: no review lock is held on this task") },
@@ -358,7 +358,7 @@ const rows: Row[] = [
     expected: { status: 409, body: { error: "bad_state" } } },
   { id: "RS", label: "TGA intent finish by a merge-only non-claimant on a review task without merge consent: the consent, the intent does not matter",
     run: async () => { await mergerOfReview(); await scopes(["github:pr_merge"]); await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrMerge: false } }); return app().fetch(request({ intent: "finish" }, task("grounding-attempts"), null)); },
-    expected: refused("No team member allows agent PR merges (allowAgentPrMerge)") },
+    expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)") },
   { id: "RT", label: "TGA by a merge-only token of another team: one bare 403 without a message, whatever the task's state",
     run: async () => {
       await mergerOfReview();

@@ -54,7 +54,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 | `task.review_rejected_self_reviewer` | Self-review rejected by `REQUIRES_DISTINCT_REVIEWER` gate |
 | `task.merge_rejected_bad_status` | Merge attempt against a task in `open` or `in_progress` |
 | `task.workflow_id_rejected_cross_project` | Create-time `workflowId` that does not resolve under the target project (foreign or non-existent); no `taskId`, since no task row is created |
-| `task.pr_submitted` | PR metadata recorded via `task_submit_pr` (or REST equivalent) |
+| `task.pr_submitted` | PR metadata recorded via `task_submit_pr` (or REST equivalent), or filled in by the legacy GitHub webhook on a `pull_request` `opened` delivery (payload `source: github_webhook`, with the previous and new values) |
 | `task.respec` | `task_respec` changed the description or `templateData` of an unclaimed `open` or `backlog` task; payload carries `{from, to}` per changed field and the confidence score before and after. Not written when nothing changed |
 | `task.creator_abandoned` | The creating agent retired its own unclaimed `open` or `backlog` task via `POST /tasks/:id/creator-abandon` |
 | `task.unabandoned` | A project admin moved an `abandoned` task back to the workflow's initial state (`PATCH /tasks/:id`) |
@@ -91,7 +91,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 
 | Action | Emitted on |
 |---|---|
-| `github.pr_created` | Server-side PR open through team delegation |
+| `github.pr_created` | Server-side PR open through GitHub delegation |
 | `github.pr_merged` | Server-side PR merge |
 | `github.pr_merge_failed` | Merge call returned an error from GitHub |
 | `github.pr_commented` | Server-side PR comment |

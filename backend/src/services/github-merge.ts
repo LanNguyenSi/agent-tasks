@@ -132,7 +132,7 @@ export async function performPrMerge(
       ok: false,
       error: "no_delegation",
       message:
-        "No authorized user for GitHub delegation. A team member must connect GitHub and enable 'Allow agents to merge PRs' in Settings.",
+        "No authorized user for GitHub delegation. You, or for an agent token the user who created it, must be a team member with GitHub connected and 'Allow agents to merge PRs' enabled in Settings.",
     };
   }
 

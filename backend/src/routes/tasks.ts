@@ -3311,6 +3311,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   // Determine which claim the actor holds. A missing claim is a 403 — the
   // caller must hold a claim to finish a task.
@@ -4481,6 +4484,9 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   // Work-claim required. Review-claim holders cannot submit; they review.
   const holdsWorkClaim =
@@ -4724,6 +4730,9 @@ taskRouter.post("/tasks/:id/abandon", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   const holdsWorkClaim =
     (actor.type === "human" && task.claimedByUserId === actor.userId) ||
@@ -4928,6 +4937,9 @@ taskRouter.post("/tasks/:id/creator-abandon", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   if (task.createdByAgentId !== actor.tokenId) {
     return forbidden(c, "Only the task's creator can creator-abandon it");
@@ -4957,7 +4969,7 @@ taskRouter.post("/tasks/:id/creator-abandon", async (c) => {
   const abandonMutation = await mutateGroundingRouteContext(prisma, {
     taskId: task.id, projectId: task.projectId, actor, reason: "creator_abandon",
     revalidate: async (db, lockedTask) => {
-      if (!(await hasProjectAccess(actor, lockedTask.projectId, db)) || lockedTask.createdByAgentId !== actor.tokenId)
+      if (!(await requireProjectWrite(actor, lockedTask.projectId, db)) || lockedTask.createdByAgentId !== actor.tokenId)
         throw new GroundingAccessError("forbidden", 403);
       if ((lockedTask.status !== "open" && lockedTask.status !== "backlog") || lockedTask.claimedByUserId || lockedTask.claimedByAgentId || lockedTask.reviewClaimedByUserId || lockedTask.reviewClaimedByAgentId)
         throw new GroundingAccessError("bad_state", 409);
@@ -5571,6 +5583,9 @@ taskRouter.patch("/tasks/:id", async (c) => {
   if (actor.type === "agent") {
     if (!actor.scopes.includes("tasks:update")) {
       return forbidden(c, "Missing scope: tasks:update");
+    }
+    if (!(await requireProjectWrite(actor, task.projectId))) {
+      return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
     }
 
     // deliverableRepo is human-project-admin-only (ADR-0010 §5c): an agent
@@ -6273,7 +6288,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
 // templateData was delete+recreate — losing the audit trail, comments, and
 // (for externalRef-idempotent producers) the create-time dedupe key. This
 // dedicated verb lets the task's own creator (or, with the project's
-// `allowNonCreatorRespec` flag, any agent with project access and
+// `allowNonCreatorRespec` flag, any agent with project write access and
 // tasks:update) correct EXACTLY those two fields while the task is still
 // open and unclaimed. It intentionally does NOT loosen the PATCH
 // /tasks/:id agent-lane blacklist (title/description/templateData/etc.
@@ -6363,10 +6378,15 @@ taskRouter.post("/tasks/:id/respec", zValidate("json", respecTaskValidator), asy
     return forbidden(c, "Access denied to this project");
   }
 
+  // Write-tier gate: PROJECT_VIEWER is read-only.
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
+
   if (actor.type === "agent") {
     // T-002/D6: while the task is still in "backlog" (unpromoted draft
     // space), the creator-only restriction is skipped entirely — any agent
-    // with project access and tasks:update may respec it, same as if
+    // with project write access and tasks:update may respec it, same as if
     // allowNonCreatorRespec were set, regardless of the project's actual
     // flag. Once promoted to "open" the ordinary creator-only /
     // allowNonCreatorRespec rule below applies unchanged.
@@ -6376,13 +6396,6 @@ taskRouter.post("/tasks/:id/respec", zValidate("json", respecTaskValidator), asy
         c,
         "Only the task's creator can respec it (a project admin can set allowNonCreatorRespec to relax this)",
       );
-    }
-  } else {
-    // Write-tier gate: PROJECT_VIEWER is read-only. Unlike the agent lane,
-    // write access alone is sufficient here — no creator check (see the
-    // block comment above this route).
-    if (!(await requireProjectWrite(actor, task.projectId))) {
-      return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
     }
   }
 
@@ -7051,9 +7064,9 @@ taskRouter.post("/tasks/:id/artifacts", zValidate("json", createArtifactSchema),
     return forbidden(c, "Access denied to this project");
   }
 
-  // Write-tier gate for humans: PROJECT_VIEWER is read-only. Agents are
-  // already scope-gated above (tasks:update) and have no read-only tier.
-  if (actor.type === "human" && !(await requireProjectWrite(actor, task.projectId))) {
+  // Write-tier gate: PROJECT_VIEWER is read-only. Agents are also
+  // scope-gated above (tasks:update).
+  if (!(await requireProjectWrite(actor, task.projectId))) {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
@@ -7155,6 +7168,9 @@ taskRouter.delete("/tasks/:id/artifacts/:artifactId", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   const artifact = await prisma.taskArtifact.findUnique({
     where: { id: c.req.param("artifactId") },
@@ -7202,9 +7218,9 @@ taskRouter.post("/tasks/:id/comments", zValidate("json", createCommentSchema), a
     return forbidden(c, "Access denied to this project");
   }
 
-  // Write-tier gate for humans: PROJECT_VIEWER is read-only and may not
-  // author comments. Agents are scope-gated above (tasks:comment).
-  if (actor.type === "human" && !(await requireProjectWrite(actor, task.projectId))) {
+  // Write-tier gate: PROJECT_VIEWER is read-only and may not author
+  // comments. Agents are also scope-gated above (tasks:comment).
+  if (!(await requireProjectWrite(actor, task.projectId))) {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
@@ -7261,6 +7277,9 @@ taskRouter.delete("/tasks/:id/comments/:commentId", async (c) => {
 
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
+  }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
   const comment = await prisma.comment.findUnique({ where: { id: c.req.param("commentId") } });

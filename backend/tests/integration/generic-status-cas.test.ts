@@ -1712,7 +1712,7 @@ describe("legacy GitHub webhook status writers do not write over a concurrent ch
       action: "submitted",
       repository: PR_EVENT_BASE.repository,
       pull_request: { number: 1, title: "Fix", html_url: MERGE_PR.prUrl, head: { ref: MERGE_PR.branchName } },
-      review: { state: "changes_requested", user: { login: "bob" }, html_url: "https://review" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
     } as never);
 
     const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });

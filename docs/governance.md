@@ -33,7 +33,7 @@ While a task sits in `backlog`:
 
 - it is **invisible to `task_pickup`** and to the default `GET /api/tasks/claimable` pool,
 - `task_start` and the legacy claim route reject it with `403 backlog_not_promoted`,
-- it is an unreviewed **draft space**: `task_respec` is open to any caller (the creating agent can sharpen its own proposal, a human can edit before promoting), instead of the creator-only rule that applies from `open` onward,
+- it is an unreviewed **draft space**: `task_respec` is open to any caller with project write access (the creating agent can sharpen its own proposal, a human can edit before promoting), instead of the creator-only rule that applies from `open` onward,
 - a task that depends on it stays blocked; a `backlog` blocker counts as unresolved until promoted.
 
 Only a human moves a task out of `backlog`: **promote** to `open` (board affordance or `PATCH /api/tasks/:id { status: "open" }`, audited as `task.backlog_promoted`) when it is ready for the claimable pool, or **discard** to `abandoned` (audited as `task.backlog_discarded`). No implicit promotion happens on any other event. The creating agent may also retire its own unpromoted draft via `task_creator_abandon`.

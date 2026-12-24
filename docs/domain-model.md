@@ -6,7 +6,7 @@ Authoritative source: [`backend/prisma/schema.prisma`](../backend/prisma/schema.
 
 | Model | Purpose |
 |---|---|
-| `User` | Human identity. Carries the GitHub linkage (`githubId`, `githubAccessToken`, `githubTokenHealthy`) and the per-user delegation consent flags (`allowAgentPrCreate`, `allowAgentPrMerge`, `allowAgentPrComment`) that control whether agents may act in this user's name on GitHub. |
+| `User` | Human identity. Carries the GitHub linkage (`githubId`, `githubAccessToken`, `githubTokenHealthy`) and the per-user delegation consent flags (`allowAgentPrCreate`, `allowAgentPrMerge`, `allowAgentPrComment`) that control whether actions this user initiates, in person or through agent tokens they created, may be performed with their GitHub connection, in every team they belong to and every repository their GitHub account can reach. |
 | `UserIdentity` | Federated provider link (`provider`, `providerUserId`). Used for OIDC/SSO. |
 | `Team` | Top-level tenant. Owns projects, agent tokens, members, and an optional `SsoConnection`. |
 | `SsoConnection` | Per-team OIDC config. Encrypted `clientSecretEnc`, email-domain routing. |
@@ -32,7 +32,7 @@ These fields on `Project` shape every state-write path:
 - `taskTypeThresholds` (nullable JSON map, M2). Optional per-task-type override of `confidenceThreshold`, keyed on the six `TaskType` values. Resolution order: `taskTypeThresholds[EXPLICIT templateData.taskType]` -> `confidenceThreshold` -> the global default (`60`). See [`scorer-v2-enforcement.md`](scorer-v2-enforcement.md).
 - `enforcementMode` (`OFF \| WARN \| BLOCK`, nullable; null means `WARN`). Only `BLOCK` makes the confidence gate reject claims; `WARN` records a would-block claim and lets it through, `OFF` skips scoring. See [`scorer-v2-enforcement.md`](scorer-v2-enforcement.md).
 - `riskModifiers` (nullable JSON). Points added to the base threshold when a task touches auth, the database, personal data or production; a modifier applies only when the project sets its point value.
-- `allowNonCreatorRespec` (`Boolean`, default `false`). Lets any agent with project access and the `tasks:update` scope respec an open, unclaimed task, not only its creator.
+- `allowNonCreatorRespec` (`Boolean`, default `false`). Lets any agent with project write access and the `tasks:update` scope respec an open, unclaimed task, not only its creator.
 - `aiHelpersEnabled` (`Boolean`, default `false`). Enables the suggest-rewrite endpoint for the project (see [`llm-rewrite-helper.md`](llm-rewrite-helper.md)).
 - `governanceMode` (`AUTONOMOUS \| AWAITS_CONFIRMATION \| REQUIRES_DISTINCT_REVIEWER`, nullable). Source of truth for new code. See [`state-machines.md`](state-machines.md) for what each tier gates.
 - `soloMode` (`Boolean`, **deprecated**). Kept readable for one release. Server derives `governanceMode` from this when the new field is null. Writes go through `governanceMode` and sync-write the legacy flag via `legacyFlagsFromGovernanceMode`.

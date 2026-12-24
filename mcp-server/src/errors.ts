@@ -615,8 +615,8 @@ function alreadyClaimedError(body: BackendErrorBody, message: string): TeachingE
 export const KNOWN_RULE_CORRECTIVES: Record<string, string> = {
   branchPresent: "record the branch via task_submit_pr",
   prPresent: "create the PR then task_submit_pr",
-  ciGreen: "wait for CI to pass on the PR",
-  prMerged: "merge the PR first",
+  ciGreen: "wait for CI to pass; the check needs the token creator's GitHub delegation (Settings)",
+  prMerged: "merge the PR first; the check needs the token creator's GitHub delegation (Settings)",
 };
 
 function preconditionFailedError(body: BackendErrorBody, verbContext: string | undefined): TeachingError {
@@ -1016,7 +1016,7 @@ function groundedAdvancePreconditionError(body: BackendErrorBody): TeachingError
     // than the generic "request failed with status 409".
     message: typeof body.message === "string" && body.message.length > 0 ? body.message : "a workflow gate on this edge is not yet satisfied",
     recipe:
-      "a gate on this edge is not met: for branchPresent or prPresent, push a commit, open a draft PR (`gh pr create --draft`) and call task_submit_pr, then retry task_advance; for ciGreen or prMerged wait for CI or the merge",
+      "a gate on this edge is not met: for branchPresent or prPresent, push a commit, open a draft PR (`gh pr create --draft`) and call task_submit_pr, then retry task_advance; for ciGreen or prMerged wait for CI or merge (token creator's consent)",
     allowedNext: ["task_submit_pr", "task_advance", "tasks_get"],
   });
 }
@@ -1084,7 +1084,7 @@ const GROUNDING_FORBIDDEN_PRECONDITIONS: Record<string, string> = {
   task_abandon:
     "a missing tasks:claim scope, project write access, or holding neither the work claim nor the review claim",
   pull_requests_create:
-    "a missing tasks:update or github:pr_create scope, project access, or no allowAgentPrCreate consent from a team member with a connected GitHub account",
+    "a missing tasks:update or github:pr_create scope, project access, or no allowAgentPrCreate consent from the token's creator (a team member with a connected GitHub account)",
   task_grounding_attempt_create:
     "a missing tasks:transition scope, project write access, neither work nor review claim held, or (intent merge) the merge gates",
   task_advance:

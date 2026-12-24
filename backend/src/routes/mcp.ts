@@ -795,7 +795,7 @@ function buildServer(token: string): McpServer {
     "pull_requests_create",
     {
       description:
-        "Create a GitHub pull request bound to a task via delegation. The backend dispatches the create call through a team member who has connected GitHub and enabled 'Allow agents to create PRs'; on success the task's branchName, prUrl, and prNumber are patched server-side. Requires token scope tasks:update. base defaults to 'main' — pass the repo's actual default branch (e.g. 'master') explicitly if it differs." + CREATE_KEY_HINT,
+        "Create a GitHub pull request bound to a task via delegation. The backend dispatches the create call with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to create PRs'; on success the task's branchName, prUrl, and prNumber are patched server-side. Requires token scope tasks:update. base defaults to 'main' — pass the repo's actual default branch (e.g. 'master') explicitly if it differs." + CREATE_KEY_HINT,
       inputSchema: {
         taskId: uuid(),
         owner: z.string().min(1),
@@ -826,7 +826,7 @@ function buildServer(token: string): McpServer {
     "pull_requests_merge",
     {
       description:
-        "Merge a GitHub pull request via delegation and auto-transition the linked task to 'done'. Dispatched through a team member with 'Allow agents to merge PRs' consent. Idempotent on PRs that are already merged. Requires token scope tasks:transition. mergeMethod defaults to 'squash'. REQUIRES the task to be in 'review' state (or already 'done' for re-entry) — tasks in 'open' / 'in_progress' are rejected with 403. If the project has `requireDistinctReviewer` enabled, the merge caller must not be the task's claimant and must have already taken the review lock via tasks_transition→review plus the review-claim flow. Agent tokens cannot force-transition (force is rejected with 403 for an agent caller); to bypass these gates a human project admin (team ADMIN or a per-project PROJECT_ADMIN) must force-transition the task to 'done' first." + MERGE_IDEMPOTENCY_KEY_HINT,
+        "Merge a GitHub pull request via delegation and auto-transition the linked task to 'done'. Dispatched with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to merge PRs'. Idempotent on PRs that are already merged. Requires token scope tasks:transition. mergeMethod defaults to 'squash'. REQUIRES the task to be in 'review' state (or already 'done' for re-entry) — tasks in 'open' / 'in_progress' are rejected with 403. If the project has `requireDistinctReviewer` enabled, the merge caller must not be the task's claimant and must have already taken the review lock via tasks_transition→review plus the review-claim flow. Agent tokens cannot force-transition (force is rejected with 403 for an agent caller); to bypass these gates a human project admin (team ADMIN or a per-project PROJECT_ADMIN) must force-transition the task to 'done' first." + MERGE_IDEMPOTENCY_KEY_HINT,
       inputSchema: {
         taskId: uuid(),
         owner: z.string().min(1),
@@ -861,7 +861,7 @@ function buildServer(token: string): McpServer {
     "pull_requests_comment",
     {
       description:
-        "Post a comment on a GitHub pull request via delegation. Dispatched through a team member with 'Allow agents to comment on PRs' consent. Requires token scope tasks:comment.",
+        "Post a comment on a GitHub pull request via delegation. Dispatched with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to comment on PRs'. Requires token scope tasks:comment.",
       inputSchema: {
         taskId: uuid(),
         owner: z.string().min(1),

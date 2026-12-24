@@ -1571,7 +1571,7 @@ export const openApiSpec = {
         tags: ["Tasks"],
         summary: "Correct description/templateData on an open or backlog, unclaimed task",
         description:
-          "Updates ONLY description and/or templateData — no other field (title included) is respec-able. The task must be unclaimed (work and review), with status=open or status=backlog, or this returns 409. Agents: requires scope tasks:update and project access. In backlog, any such agent may respec, regardless of who created the task or the project's allowNonCreatorRespec flag. In open, only the task's creator may respec by default; allowNonCreatorRespec relaxes that to any agent with project access. Humans: project write access is sufficient in either status, with no creator restriction. Every actually-changed field is audited with its full before/after value (capped per field beyond 8KB serialized). The response's `confidence` is re-scored on the new values and is purely informational — it never blocks the respec.",
+          "Updates ONLY description and/or templateData — no other field (title included) is respec-able. The task must be unclaimed (work and review), with status=open or status=backlog, or this returns 409. Agents: requires scope tasks:update and project write access. In backlog, any such agent may respec, regardless of who created the task or the project's allowNonCreatorRespec flag. In open, only the task's creator may respec by default; allowNonCreatorRespec relaxes that to any agent with project write access. Humans: project write access is sufficient in either status, with no creator restriction. Every actually-changed field is audited with its full before/after value (capped per field beyond 8KB serialized). The response's `confidence` is re-scored on the new values and is purely informational — it never blocks the respec.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1606,7 +1606,7 @@ export const openApiSpec = {
             },
           },
           "403": {
-            description: "Missing scope, no project access, or not the task's creator (and allowNonCreatorRespec is not set)",
+            description: "Missing scope, no project write access, or not the task's creator (and allowNonCreatorRespec is not set)",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
@@ -1928,7 +1928,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Create a pull request",
-        description: "Creates a GitHub PR via delegation. Requires agent token with scope: tasks:update. A team member must have GitHub connected and 'Allow agents to create PRs' enabled.",
+        description: "Creates a GitHub PR via delegation. Requires agent token with scope: tasks:update. The user who created the token must be a team member with GitHub connected and 'Allow agents to create PRs' enabled.",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1998,7 +1998,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Merge a pull request",
-        description: "Merges a GitHub PR and transitions the task to done. Requires agent token with scope: tasks:transition. A team member must have 'Allow agents to merge PRs' enabled.",
+        description: "Merges a GitHub PR and transitions the task to done. Requires agent token with scope: tasks:transition. The user who created the token must be a team member with GitHub connected and 'Allow agents to merge PRs' enabled.",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "prNumber", in: "path", required: true, schema: { type: "integer" } },
@@ -2064,7 +2064,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Comment on a pull request",
-        description: "Posts a comment on a GitHub PR. Requires agent token with scope: tasks:comment. A team member must have 'Allow agents to comment on PRs' enabled.",
+        description: "Posts a comment on a GitHub PR. Requires agent token with scope: tasks:comment. The user who created the token must be a team member with GitHub connected and 'Allow agents to comment on PRs' enabled.",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "prNumber", in: "path", required: true, schema: { type: "integer" } },

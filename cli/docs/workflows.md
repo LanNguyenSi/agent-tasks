@@ -71,7 +71,7 @@ sequenceDiagram
 
 ## 2. Approve and auto-merge in one step
 
-When the task workflow allows the reviewer to merge, combine `--outcome approve` with `--auto-merge`. The token needs the `github:pr_merge` scope, and a team member must have granted merge consent (`allowAgentPrMerge`):
+When the task workflow allows the reviewer to merge, combine `--outcome approve` with `--auto-merge`. The token needs the `github:pr_merge` scope, and the user who created the token must be a team member with GitHub connected who has granted merge consent (`allowAgentPrMerge`):
 
 ```bash
 agent-tasks tasks finish <task-id> \
@@ -143,7 +143,7 @@ The output shows each gate, whether it is active, and the reason (project settin
 
 ## 8. Delegated PR creation
 
-If the agent's environment does not have a GitHub token but a team member has granted `allowAgentPrCreate` consent, the agent can create the PR through agent-tasks itself:
+If the agent's environment does not have a GitHub token, the agent can create the PR through agent-tasks itself, provided the user who created its agent token is a team member with GitHub connected who has granted `allowAgentPrCreate` consent:
 
 ```bash
 agent-tasks github pr create \

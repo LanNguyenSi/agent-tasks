@@ -811,14 +811,14 @@ export function buildTools(
     // ── PR lifecycle (v2) ────────────────────────────────────────────────
     //
     // Server-side PR create + merge. Pairs with the existing GitHub
-    // delegation (a team member connects GitHub once and opts in per
-    // capability). Self-merge is explicitly blocked when the project's
+    // delegation (each user connects GitHub once and opts in per capability,
+    // for their own actions and agent tokens). Self-merge is explicitly blocked when the project's
     // governance mode resolves to REQUIRES_DISTINCT_REVIEWER (an explicit
     // `governanceMode` overrides the legacy `requireDistinctReviewer` flag); see task_merge.
     def({
       name: "task_merge",
       description:
-        "Merge the PR attached to a task. Task-scoped verb (not a GitHub-identifier verb): derives owner/repo/PR number from the task/project metadata and uses the team's GitHub delegation. Requires `github:pr_merge` scope for agent callers, and, when the project's governance mode resolves to REQUIRES_DISTINCT_REVIEWER (legacy `requireDistinctReviewer=true` while `governanceMode` is unset and `soloMode` is not set, since `soloMode=true` takes precedence; an explicit `governanceMode` overrides the legacy flag, and AWAITS_CONFIRMATION is exempt), refuses with 403 if the caller also holds the work claim: `forbidden` with the message `Self-merge is blocked: a distinct reviewer must merge` on a task enrolled in Grounding (any Grounding cohort, including admin-migrated tasks), `self_merge_blocked` on a task the legacy handler serves (not enrolled in Grounding and outside the enforced Grounding scope; inside that scope a merge of an unenrolled task is refused with a 409 asking for Grounding enrollment). Idempotent on an already-merged PR (task stays at `done`).\n\nReturns a receipt by default ({ ok, task: { id, status } }), no `transition` field: the route accepts both `review` and an idempotent `done` retry as valid starting states, and the backend's `alreadyMerged` flag describes the GitHub PR's own merge state, not whether a DB transition happened on this call, so the receipt reports the outcome via `task.status` alone. Pass include:[\"task\"] for the full { task, merged, sha, alreadyMerged } object.",
+        "Merge the PR attached to a task. Task-scoped verb (not a GitHub-identifier verb): derives owner/repo/PR number from the task/project metadata and uses the acting user's GitHub delegation (for an agent token, its creator's). Requires `github:pr_merge` scope for agent callers, and, when the project's governance mode resolves to REQUIRES_DISTINCT_REVIEWER (legacy `requireDistinctReviewer=true` while `governanceMode` is unset and `soloMode` is not set, since `soloMode=true` takes precedence; an explicit `governanceMode` overrides the legacy flag, and AWAITS_CONFIRMATION is exempt), refuses with 403 if the caller also holds the work claim: `forbidden` with the message `Self-merge is blocked: a distinct reviewer must merge` on a task enrolled in Grounding (any Grounding cohort, including admin-migrated tasks), `self_merge_blocked` on a task the legacy handler serves (not enrolled in Grounding and outside the enforced Grounding scope; inside that scope a merge of an unenrolled task is refused with a 409 asking for Grounding enrollment). Idempotent on an already-merged PR (task stays at `done`).\n\nReturns a receipt by default ({ ok, task: { id, status } }), no `transition` field: the route accepts both `review` and an idempotent `done` retry as valid starting states, and the backend's `alreadyMerged` flag describes the GitHub PR's own merge state, not whether a DB transition happened on this call, so the receipt reports the outcome via `task.status` alone. Pass include:[\"task\"] for the full { task, merged, sha, alreadyMerged } object.",
       inputShape: {
         taskId: uuid(),
         mergeMethod: z.enum(["squash", "merge", "rebase"]).optional(),
@@ -1172,7 +1172,7 @@ export function buildTools(
     def({
       name: "pull_requests_create",
       description:
-        "Create a pull request on behalf of a team member with GitHub connected. Requires `github:pr_create` scope for agent callers plus an operator who has opted in via 'Allow agents to create PRs' in Settings. The task is updated with `branchName`, `prUrl`, `prNumber` on success. The historic alternative — agents running `gh pr create` themselves and passing the URL into `task_finish { prUrl }` — still works and remains a supported fallback for orgs that prefer not to share a GitHub identity with agent-tasks." + CREATE_KEY_HINT,
+        "Create a pull request with the GitHub connection of the user who created the agent token. Requires `github:pr_create` scope for agent callers, and that user must have opted in via 'Allow agents to create PRs' in Settings. The task is updated with `branchName`, `prUrl`, `prNumber` on success. The historic alternative — agents running `gh pr create` themselves and passing the URL into `task_finish { prUrl }` — still works and remains a supported fallback for orgs that prefer not to share a GitHub identity with agent-tasks." + CREATE_KEY_HINT,
       inputShape: {
         taskId: uuid(),
         owner: z.string().min(1),

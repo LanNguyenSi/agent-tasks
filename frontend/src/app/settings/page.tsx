@@ -385,8 +385,10 @@ export default function SettingsPage() {
               <section id="delegation">
                 <h2 className="settings-section-heading">Agent Permissions</h2>
                 <p className="settings-section-desc">
-                  Allow agents to perform GitHub actions on your behalf. Without explicit
-                  consent, agent requests are rejected.
+                  Allow GitHub actions with your account. A permission covers your own actions
+                  and the agent tokens you created, in every team you belong to and every
+                  repository your GitHub account can reach. Without explicit consent, those
+                  requests are rejected.
                 </p>
                 {!user?.githubConnected && (
                   <AlertBanner tone="warning">

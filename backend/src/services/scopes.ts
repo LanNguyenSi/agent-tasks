@@ -60,8 +60,8 @@ export const SCOPE_LABELS: Record<Scope, string> = {
   "tasks:update": "Update task fields (branch, PR, result)",
   "projects:read": "Read projects",
   "boards:read": "Read boards",
-  "github:pr_create": "Open pull requests on behalf of a team member (server-side)",
-  "github:pr_merge": "Merge pull requests on behalf of a team member (server-side)",
+  "github:pr_create": "Open pull requests on behalf of the token creator (server-side)",
+  "github:pr_merge": "Merge pull requests on behalf of the token creator (server-side)",
   "sso:admin": "Manage SSO connection (team-scoped, sensitive)",
   "confidence:override": "Override the confidence gate (force-claim a low-readiness task) — operator only",
 };
