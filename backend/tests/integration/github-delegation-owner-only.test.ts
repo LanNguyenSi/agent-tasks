@@ -155,9 +155,9 @@ async function fixture(memberConsent: boolean, who: Who) {
 
 type Action = "PR create" | "PR comment" | "task merge" | "PR merge";
 
-async function run(action: Action, taskId: string) {
-  if (action === "PR create") return post("/github/pull-requests", { taskId, ...REPO, head: "feat/x", title: "t" });
-  if (action === "PR comment") return post(`/github/pull-requests/${PR_NUMBER}/comments`, { taskId, ...REPO, body: "b" });
+async function run(action: Action, taskId: string, repo = REPO) {
+  if (action === "PR create") return post("/github/pull-requests", { taskId, ...repo, head: "feat/x", title: "t" });
+  if (action === "PR comment") return post(`/github/pull-requests/${PR_NUMBER}/comments`, { taskId, ...repo, body: "b" });
   await db.task.update({ where: { id: taskId }, data: { status: "review", prNumber: PR_NUMBER } });
   if (action === "task merge") return post(`/tasks/${taskId}/merge`, {});
   return post(`/github/pull-requests/${PR_NUMBER}/merge`, { taskId, ...REPO });
@@ -178,6 +178,17 @@ describe("a member without own consent", () => {
     const sentWith = sent.map((s) => s.authorization);
     expect({ status: res.status, error: res.body.error, sentWith }).toEqual({ status: 403, error, sentWith: [] });
   });
+
+  it.each<[Action]>([["PR create"], ["PR comment"]])(
+    "is refused: own agent token, %s on a deliverable repository other than the project's",
+    async (action) => {
+      const { taskId, sent } = await fixture(false, "own agent token");
+      await db.task.update({ where: { id: taskId }, data: { deliverableRepo: "acme/elsewhere" } });
+      const res = await run(action, taskId, { owner: "acme", repo: "elsewhere" });
+      const sentWith = sent.map((s) => s.authorization);
+      expect({ status: res.status, error: res.body.error, sentWith }).toEqual({ status: 403, error: "forbidden", sentWith: [] });
+    },
+  );
 });
 
 describe("a consenting actor", () => {
