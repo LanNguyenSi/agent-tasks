@@ -103,7 +103,7 @@ import {
   isStatusOfKind,
   loadWorkflowRows,
 } from "../services/workflow-status-filter.js";
-import { clearAllClaims, clearReview } from "../services/task-claim-fields.js";
+import { clearAllClaims, clearReview, clearWork } from "../services/task-claim-fields.js";
 import {
   createInitialStatus,
   createStatusVocabulary,
@@ -2318,6 +2318,399 @@ taskRouter.post("/tasks/pickup", async (c) => {
   return c.json({ kind: "idle" });
 });
 
+// ── Shared decisions of a status change ──────────────────────────────────────
+//
+// Leaving the initial state and finishing a work stage are each decided in one
+// place, so an agent gets the same answer from a v2 verb and from /transition:
+//
+//   - work start: `refuseAgentStart`, `decideWorkStart` and the claim write
+//     `claimAndStart`, called by /start and, for agents, /transition. The
+//     deprecated /claim calls `decideWorkStart` and keeps its own claim write;
+//     it does not apply the single-active-claim limit.
+//   - finish: `finishClaimRefusal`, `reviewerConflictRefusal` and
+//     `groundingFinishRefusal`, called by /finish and, for agents, /transition.
+
+/**
+ * The two refusals an agent gets before the task's workflow is looked at. An
+ * agent holds at most one active claim (humans may manage several tasks
+ * through the web UI), and it cannot start a task an operator has not promoted
+ * out of `backlog`.
+ */
+async function refuseAgentStart(c: Context, task: { id: string; status: string }, actor: Actor): Promise<Response | null> {
+  if (actor.type !== "agent") return null;
+  const existing = await findActiveAgentClaim(prisma, actor.tokenId, { excludeTaskId: task.id });
+  if (existing) {
+    const role = existing.reviewClaimedByAgentId === actor.tokenId ? "reviewer" : "author";
+    return c.json(
+      {
+        error: "already_claimed",
+        message:
+          "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
+        activeClaim: { taskId: existing.id, title: existing.title, role },
+      },
+      409,
+    );
+  }
+  if (task.status === "backlog") {
+    return c.json(
+      {
+        error: "backlog_not_promoted",
+        message: "This task is in backlog status and awaits operator promotion before an agent can start it.",
+      },
+      403,
+    );
+  }
+  return null;
+}
+
+/** What the work-start decision and its claim write read from the task row. */
+type WorkStartTask = GateTask &
+  Parameters<typeof evaluateConfidenceGate>[1] &
+  Parameters<typeof evaluateV2TransitionGates>[0] &
+  Parameters<typeof taskStatusVersionWhere>[0] & {
+    branchName: string | null;
+    prUrl: string | null;
+    prNumber: number | null;
+    project: GateProject;
+  };
+
+/**
+ * Decides whether `actor` may take the work claim on `task`, which sits in the
+ * initial state, and move it to `target`. Refusals in order: already claimed,
+ * review holder, unresolved blockers, confidence, transition-rule gates.
+ */
+async function decideWorkStart(
+  c: Context,
+  input: {
+    task: WorkStartTask;
+    actor: Actor;
+    definition: WorkflowDefinitionShape;
+    target: string | undefined;
+    /** The branch the gates see: the task's own, or one the same call records. */
+    branchName: string | null;
+    route: "start" | "claim";
+  },
+): Promise<
+  | { ok: true; target: string; skipped: Array<{ rule: TransitionRule; reason: string }> }
+  | { ok: false; response: Response }
+> {
+  const { task, actor, definition, target, branchName, route } = input;
+  const refuse = (response: Response) => ({ ok: false as const, response });
+
+  if (task.claimedByUserId || task.claimedByAgentId) {
+    return refuse(conflict(c, "Task is already claimed"));
+  }
+
+  // Identity rule: the review holder may not also take the work claim (the
+  // release of a task in review leaves the review lock behind). Mode-aware: a
+  // solo or opted-out project allows self-review. Answered ahead of the
+  // confidence and transition gates so a refusal emits none of their audit
+  // events; the locked revalidate of the claim write repeats it for a review
+  // claim that lands between this read and the lock.
+  if (reviewHolderBlockedFromWorkClaim(task, actor, task.project)) {
+    return refuse(c.json({ error: "bad_state", message: REVIEW_HOLDER_WORK_CLAIM_MESSAGE }, 409));
+  }
+
+  // Dependency gate: every blocker must be in a terminal state of its own
+  // workflow or abandoned.
+  const unresolved = await findUnresolvedBlockers(task.id);
+  if (unresolved.length > 0) {
+    return refuse(
+      c.json(
+        {
+          error: "blocked",
+          message: "Task is blocked by unresolved dependencies",
+          blockedBy: unresolved,
+        },
+        409,
+      ),
+    );
+  }
+
+  // Confidence gate (ADR-0011). Emits audit events on block / override,
+  // validates force=true requires forceReason (>=10 chars).
+  const confidence = await evaluateConfidenceGate(c, task, actor, route);
+  if (!confidence.ok) return confidence;
+
+  if (!target) {
+    return refuse(
+      c.json(
+        { error: "bad_state", message: `No transition defined from initial state '${definition.initialState}'` },
+        409,
+      ),
+    );
+  }
+
+  // Transition-rule gates (branchPresent / prPresent / ciGreen / prMerged) and
+  // the edge's requiredRole. The default workflow has none on this edge.
+  const gateResult = await evaluateV2TransitionGates(
+    task,
+    { branchName, prUrl: task.prUrl, prNumber: task.prNumber },
+    target,
+    actor,
+    definition,
+  );
+  if (gateResult.ok) return { ok: true, target, skipped: gateResult.skipped };
+  if (gateResult.kind === "no_transition") {
+    return refuse(c.json({ error: "bad_request", message: gateResult.message }, 400));
+  }
+  if (gateResult.kind === "forbidden_role") {
+    return refuse(forbidden(c, `Requires role: ${gateResult.requiredRole}`));
+  }
+  if (gateResult.kind === "precondition") {
+    const { failed, ruleErrors } = gateResult;
+    return refuse(
+      c.json(
+        {
+          error: "precondition_failed",
+          message: `Transition blocked — ${failed
+            .map((r) => (ruleErrors[r] ? `${RULE_MESSAGES[r]} (${ruleErrors[r]})` : RULE_MESSAGES[r]))
+            .join(" ")}`,
+          failed: failed.map((r) => ({
+            rule: r,
+            message: RULE_MESSAGES[r],
+            ...(ruleErrors[r] ? { error: ruleErrors[r] } : {}),
+          })),
+          canForce: false,
+        },
+        422,
+      ),
+    );
+  }
+  const _exhaustive: never = gateResult;
+  return _exhaustive;
+}
+
+/**
+ * Takes the work claim and moves the task to `target` in one write, after
+ * `decideWorkStart` allowed it. The debug flavor is derived here and stored by
+ * the same write: the grounding finish gate reads it, so every work start has
+ * to record it.
+ */
+async function claimAndStart(
+  c: Context,
+  input: {
+    task: WorkStartTask;
+    actor: Actor;
+    target: string;
+    /** A branch name to record together with the claim. */
+    foldedBranchName?: string;
+    reclassify?: boolean;
+    /** Reason recorded by the grounding mutation. */
+    reason: string;
+    /** The `via` of the audit events. */
+    via: string;
+  },
+) {
+  const { task, actor, target, foldedBranchName, reclassify = false, reason, via } = input;
+  const presentation = await presentGroundingRouteContext(prisma, {
+    taskId: task.id,
+    projectId: task.projectId,
+
+    present: (lockedTask, routeContext) => deriveDebugFlavor(
+      lockedTask,
+      routeContext,
+      routeContext.mode === "EXTERNAL_V1" || routeContext.mode === "OFF"
+        ? undefined
+        : getGroundingClient(),
+      reclassify,
+    ),
+  });
+  // The flavor is stored by the claim write below, in the same update, so a
+  // claim that loses leaves the row as it was.
+  const flavor = presentation.value;
+  // Atomic compare-and-swap: only claim if the row is still unclaimed. The
+  // `task.claimedBy*` null-check of the decision is a fast path, but two actors
+  // can both pass it before either writes (TOCTOU). Guarding on
+  // `claimedBy* IS NULL` makes exactly one writer win; the loser sees
+  // count===0 and gets a 409.
+  const claimMutation = await mutateGroundingRouteContext(prisma, {
+    taskId: task.id,
+    projectId: task.projectId,
+    actor,
+    reason,
+
+    revalidate: async (db, lockedTask) => {
+      if (!(await requireProjectWrite(actor, lockedTask.projectId, db)))
+        throw new GroundingAccessError("forbidden", 403);
+      // Pins the locked row to the status the decision was made for.
+      if (lockedTask.status !== task.status || lockedTask.claimedByUserId || lockedTask.claimedByAgentId)
+        throw new GroundingAccessError("bad_state", 409);
+      // Identity rule, repeated for a review claim that landed since the read.
+      if (reviewHolderBlockedFromWorkClaim(lockedTask, actor, lockedTask.project))
+        throw new GroundingAccessError("bad_state", 409);
+    },
+    mutate: async (db, lockedTask) => {
+      const value = await db.task.updateMany({
+        where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
+        data: {
+          claimedByUserId: actor.type === "human" ? actor.userId : null,
+          claimedByAgentId: actor.type === "agent" ? actor.tokenId : null,
+          claimedAt: new Date(), status: target, ...STATUS_VERSION_BUMP,
+          ...(foldedBranchName !== undefined ? { branchName: foldedBranchName } : {}),
+          ...(flavor.isFresh || reclassify ? { metadata: flavor.mergedMetadata as Prisma.InputJsonValue } : {}),
+        },
+      });
+      return { value, changed: value.count === 1 };
+    },
+  });
+  if (claimMutation.value.count === 0) {
+    return { ok: false as const, response: await conflictOrMergeInProgress(c, task.id, CLAIM_LOST_CONFLICT_MESSAGE) };
+  }
+
+  // updateMany cannot use `include`, so re-fetch the freshly claimed row.
+  const updated = await prisma.task.findUnique({
+    where: { id: task.id },
+    include: taskInclude,
+  });
+  if (!updated) return { ok: false as const, response: notFound(c) };
+
+  void logAuditEvent({
+    action: "task.claimed",
+    actorId: actor.type === "human" ? actor.userId : undefined,
+    projectId: task.projectId,
+    taskId: task.id,
+    payload: {
+      actorType: actor.type,
+      actorId: actor.type === "agent" ? actor.tokenId : actor.userId,
+      via,
+      // Forensic signal: distinguishes "branch was already set" from
+      // "branch was folded into this call". For branchPresent-gated
+      // projects, post-incident review needs to know which path won.
+      ...(foldedBranchName !== undefined ? { foldedBranchName } : {}),
+    },
+  });
+  if (flavor.reclassified) {
+    void logAuditEvent({
+      action: "task.debugFlavor.reclassified",
+      projectId: task.projectId,
+      taskId: task.id,
+      payload: {
+        via,
+        debugFlavor: flavor.mergedMetadata.debugFlavor,
+      },
+    });
+  }
+  return { ok: true as const, task: updated, flavor };
+}
+
+/** Which of the task's two claims `actor` holds. */
+function heldClaims(task: GateTask, actor: Actor): { work: boolean; review: boolean } {
+  return {
+    work:
+      (actor.type === "human" && task.claimedByUserId === actor.userId) ||
+      (actor.type === "agent" && task.claimedByAgentId === actor.tokenId),
+    review:
+      (actor.type === "human" && task.reviewClaimedByUserId === actor.userId) ||
+      (actor.type === "agent" && task.reviewClaimedByAgentId === actor.tokenId),
+  };
+}
+
+/**
+ * The 403 for a finish without a claim. The review lock or the work claim is
+ * enough, except that `workClaimOnly` asks for the work claim: a task in a work
+ * stage is moved on by its worker, not by a reviewer.
+ */
+function finishClaimRefusal(
+  c: Context,
+  held: { work: boolean; review: boolean },
+  opts: { workClaimOnly?: boolean } = {},
+): Response | null {
+  if (held.work || (held.review && !opts.workClaimOnly)) return null;
+  return forbidden(
+    c,
+    "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.",
+  );
+}
+
+/**
+ * The 409 for a work claimant that decides the review of its own task while
+ * someone else holds the review lock, in a project that allows self-review:
+ * the reviewer's lock must not be cleared under them. Under a required
+ * distinct reviewer the claimant is refused for a different reason, by the
+ * distinct-reviewer checks. The task must be in a review-like state.
+ */
+function reviewerConflictRefusal(
+  c: Context,
+  task: GateTask & { project: GateProject },
+  held: { work: boolean; review: boolean },
+): Response | null {
+  if (!held.work || held.review) return null;
+  if (!task.reviewClaimedByUserId && !task.reviewClaimedByAgentId) return null;
+  if (resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER) return null;
+  return c.json(
+    {
+      error: "reviewer_conflict",
+      message:
+        "A reviewer already holds the review claim for this task. " +
+        "Wait for them to finish or release their claim, then retry.",
+    },
+    409,
+  );
+}
+
+/**
+ * Phase 3 grounding finish-gate (ADR-0013). Blocks only when the project opted
+ * in AND the task is debug-flavored. The failure modes (sessionStarted /
+ * ledgerEntries) collapse into a single 409 with a structured `missing[]` so
+ * operators and clients can see exactly which precondition the task failed.
+ *
+ * Reads of the evidence-ledger db degrade soft (returns 0 entries), see
+ * RealGroundingClient.getLedgerSummary. That keeps the gate deterministic
+ * even when the ledger file is unreadable; the failure surfaces as
+ * `missing: ["ledgerEntries"]` to the operator instead of a 500.
+ */
+async function groundingFinishRefusal(
+  c: Context,
+  task: { id: string; projectId: string; metadata: unknown; project: { requireGroundingForDebug: boolean } },
+  actor: Actor,
+): Promise<Response | null> {
+  const metadata = readMetadata(task.metadata);
+  if (metadata.debugFlavor !== true) return null;
+  if (!task.project.requireGroundingForDebug) {
+    // Bypass-audit. Lets operators retroactively see when the gate WOULD
+    // have fired, e.g. while validating the multi-host-to-single-host
+    // migration story. Scoped to debug-flavored tasks so non-debug work
+    // doesn't drown the audit log.
+    void logAuditEvent({
+      action: "task.grounding_gate.bypassed",
+      actorId: actor.type === "human" ? actor.userId : undefined,
+      projectId: task.projectId,
+      taskId: task.id,
+      payload: {
+        reason: "requireGroundingForDebug=false",
+        sessionId: metadata.groundingSessionId ?? null,
+        actorType: actor.type,
+      },
+    });
+    return null;
+  }
+  const sessionId = metadata.groundingSessionId;
+  const ledger = sessionId ? await getGroundingClient().getLedgerSummary(sessionId) : { entryCount: 0 };
+  const gateResult = evaluateGroundingGate({
+    metadata,
+    project: { requireGroundingForDebug: task.project.requireGroundingForDebug },
+    ledgerSummary: ledger,
+    // The persisted session phase is never advanced by anything in the
+    // backend, so requiring it would block every finish. The cohort
+    // completion paths keep the phase check; this gate does not.
+    requireClaimEvaluationPhase: false,
+  });
+  if (gateResult.allowed) return null;
+  return c.json(
+    {
+      error: "grounding_required",
+      message: gateResult.missing.includes("sessionStarted")
+        ? "Debug task requires an attached grounding session"
+        : "Debug task requires at least one grounding evidence-ledger entry for its session",
+      missing: gateResult.missing,
+      sessionId: gateResult.sessionId,
+      entryCount: gateResult.entryCount,
+    },
+    409,
+  );
+}
+
 // ── Agent start (v2 MCP) ─────────────────────────────────────────────────────
 //
 // Polymorphic "begin work on this task" endpoint. The behavior depends on
@@ -2394,41 +2787,11 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
-  // Hard-limit: reject if the agent already holds any active claim. Humans
-  // are exempt — they may manage multiple tasks through the web UI.
-  if (actor.type === "agent") {
-    const existing = await findActiveAgentClaim(prisma, actor.tokenId, { excludeTaskId: task.id });
-    if (existing) {
-      const role = existing.reviewClaimedByAgentId === actor.tokenId ? "reviewer" : "author";
-      return c.json(
-        {
-          error: "already_claimed",
-          message:
-            "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
-          activeClaim: { taskId: existing.id, title: existing.title, role },
-        },
-        409,
-      );
-    }
-  }
-
-  // v1 backlog routing: a `backlog` task has not been promoted by an
-  // operator yet, so an agent cannot start it — checked ahead of the
-  // initial/review-state branches below (and their generic bad_state
-  // fallback) with a distinct, actionable error code. Humans are not
-  // exempted here either: a backlog task is still not the initial state of
-  // any workflow, so a human hitting this same status falls through to the
-  // generic bad_state 409 below instead of claiming it — v1 has no implicit
-  // promote-via-start path for either caller type.
-  if (actor.type === "agent" && task.status === "backlog") {
-    return c.json(
-      {
-        error: "backlog_not_promoted",
-        message: "This task is in backlog status and awaits operator promotion before an agent can start it.",
-      },
-      403,
-    );
-  }
+  // Single active claim and backlog routing, ahead of the initial/review-state
+  // branches below. Humans pass both: a backlog task is not the initial state
+  // of any workflow, so a human falls through to the generic bad_state 409.
+  const agentRefusal = await refuseAgentStart(c, task, actor);
+  if (agentRefusal) return agentRefusal;
 
   // Resolve the workflow definition once so both branches can use it (the work
   // branch derives the expected finish state from it, the review branch its own).
@@ -2436,196 +2799,42 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
 
   // ── Branch: status=open → author-claim + transition ──────────────────────
   if (isInitialState(effectiveDefinition, task.status)) {
-    if (task.claimedByUserId || task.claimedByAgentId) {
-      return conflict(c, "Task is already claimed");
-    }
-
-    // Identity rule: the review holder may not also take the work claim (the
-    // release of a task in review leaves the review lock behind). Same
-    // mode-aware gate as /claim: a solo or opted-out project allows
-    // self-review. Answered ahead of the confidence and transition gates so a
-    // refusal emits none of their audit events; the locked revalidate below
-    // repeats it for a review claim that lands between this read and the lock.
-    if (reviewHolderBlockedFromWorkClaim(task, actor, task.project)) {
-      return c.json({ error: "bad_state", message: REVIEW_HOLDER_WORK_CLAIM_MESSAGE }, 409);
-    }
-
-    // Dependency gate
-    const unresolved = await findUnresolvedBlockers(task.id);
-    if (unresolved.length > 0) {
-      return c.json(
-        {
-          error: "blocked",
-          message: "Task is blocked by unresolved dependencies",
-          blockedBy: unresolved,
-        },
-        409,
-      );
-    }
-
-    // Confidence gate (ADR-0011). Emits audit events on block / override,
-    // validates force=true requires forceReason (>=10 chars).
-    const gate = await evaluateConfidenceGate(c, task, actor, "start");
-    if (!gate.ok) return gate.response;
-
-    // Transition-rule gates (branchPresent / prPresent / ciGreen / prMerged).
-    // Mirrors the b459be3 fix for task_finish. Before this change, task_start
-    // silently bypassed any gate configured on the `open → in_progress`
-    // transition; every custom workflow with gates on that edge had them
-    // no-op'd. Now parity with `/transition`. The default workflow has no
-    // gates on this edge (see default-workflow.ts — `branchPresent` was
-    // removed from the start edge in this same change to avoid a structural
-    // self-checkmate), so default-workflow projects pass cleanly.
     const startTarget = firstTransitionTarget(effectiveDefinition, effectiveDefinition.initialState);
-    if (!startTarget) {
-      return c.json(
-        { error: "bad_state", message: `No transition defined from initial state '${effectiveDefinition.initialState}'` },
-        409,
-      );
-    }
-
-    // Same helpers as the finish and advance routes, so the preview names the
-    // edges those calls take from the start stage.
-    const preview = workStagePreview(effectiveDefinition, startTarget);
     // If the caller supplied a branchName AND the task has none, fold it
     // into the gate input so a `branchPresent` precondition passes on the
-    // same call that claims the task. The actual DB write happens in the
-    // taskUpdate below, atomically with the claim — so a failed gate does
-    // NOT leave a stranded branchName on the task.
+    // same call that claims the task. The DB write happens in the claim
+    // write, so a failed gate does NOT leave a stranded branchName on the task.
     //
     // If the task already has a branchName, the supplied value is ignored
     // (idempotent). Overwriting silently would destroy a pre-existing
     // value; rejecting with 409 would surprise callers that don't track
     // whether the field was already set. Same-value re-calls stay safe.
-    const effectiveBranchName = task.branchName ?? providedBranchName ?? null;
-    const willPersistBranchName =
-      providedBranchName !== undefined && task.branchName === null;
-
-    const gateResult = await evaluateV2TransitionGates(
+    const foldedBranchName = task.branchName === null ? providedBranchName : undefined;
+    const decision = await decideWorkStart(c, {
       task,
-      { branchName: effectiveBranchName, prUrl: task.prUrl, prNumber: task.prNumber },
-      startTarget,
       actor,
-      effectiveDefinition,
-    );
-    if (!gateResult.ok) {
-      if (gateResult.kind === "no_transition") {
-        return c.json({ error: "bad_request", message: gateResult.message }, 400);
-      }
-      if (gateResult.kind === "forbidden_role") {
-        return forbidden(c, `Requires role: ${gateResult.requiredRole}`);
-      }
-      if (gateResult.kind === "precondition") {
-        const { failed, ruleErrors } = gateResult;
-        return c.json(
-          {
-            error: "precondition_failed",
-            message: `Transition blocked — ${failed
-              .map((r) => (ruleErrors[r] ? `${RULE_MESSAGES[r]} (${ruleErrors[r]})` : RULE_MESSAGES[r]))
-              .join(" ")}`,
-            failed: failed.map((r) => ({
-              rule: r,
-              message: RULE_MESSAGES[r],
-              ...(ruleErrors[r] ? { error: ruleErrors[r] } : {}),
-            })),
-            canForce: false,
-          },
-          422,
-        );
-      }
-      const _exhaustive: never = gateResult;
-      return _exhaustive;
-    }
-
-    const presentation = await presentGroundingRouteContext(prisma, {
-      taskId: task.id,
-      projectId: task.projectId,
-
-      present: (lockedTask, routeContext) => deriveDebugFlavor(
-        lockedTask,
-        routeContext,
-        routeContext.mode === "EXTERNAL_V1" || routeContext.mode === "OFF"
-          ? undefined
-          : getGroundingClient(),
-        reclassify,
-      ),
+      definition: effectiveDefinition,
+      target: startTarget,
+      branchName: task.branchName ?? foldedBranchName ?? null,
+      route: "start",
     });
-    // The flavor is stored by the claim write below, in the same update, so a
-    // claim that loses leaves the row as it was.
-    const flavor = presentation.value;
-    // Atomic compare-and-swap: only claim if the row is still unclaimed. The
-    // `task.claimedBy*` null-check above is a fast path, but two actors can
-    // both pass it before either writes (TOCTOU). Guarding on
-    // `claimedBy* IS NULL` makes exactly one writer win; the loser sees
-    // count===0 and gets a 409.
-    const claimMutation = await mutateGroundingRouteContext(prisma, {
-      taskId: task.id,
-      projectId: task.projectId,
+    if (!decision.ok) return decision.response;
+
+    const started = await claimAndStart(c, {
+      task,
       actor,
+      target: decision.target,
+      foldedBranchName,
+      reclassify,
       reason: "task_start_work_claim",
-
-      revalidate: async (db, lockedTask) => {
-        if (!(await requireProjectWrite(actor, lockedTask.projectId, db)))
-          throw new GroundingAccessError("forbidden", 403);
-        if (lockedTask.status !== task.status || lockedTask.claimedByUserId || lockedTask.claimedByAgentId)
-          throw new GroundingAccessError("bad_state", 409);
-        // Identity rule, repeated for a review claim that landed since the read.
-        if (reviewHolderBlockedFromWorkClaim(lockedTask, actor, lockedTask.project))
-          throw new GroundingAccessError("bad_state", 409);
-      },
-      mutate: async (db, lockedTask) => {
-        const value = await db.task.updateMany({
-          where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
-          data: {
-            claimedByUserId: actor.type === "human" ? actor.userId : null,
-            claimedByAgentId: actor.type === "agent" ? actor.tokenId : null,
-            claimedAt: new Date(), status: startTarget, ...STATUS_VERSION_BUMP,
-            ...(willPersistBranchName ? { branchName: providedBranchName } : {}),
-            ...(flavor.isFresh || reclassify ? { metadata: flavor.mergedMetadata as Prisma.InputJsonValue } : {}),
-          },
-        });
-        return { value, changed: value.count === 1 };
-      },
+      via: "task_start",
     });
-    const claimResult = claimMutation.value;
-    if (claimResult.count === 0) {
-      return conflictOrMergeInProgress(c, task.id, CLAIM_LOST_CONFLICT_MESSAGE);
-    }
+    if (!started.ok) return started.response;
+    const { task: updated, flavor } = started;
 
-    // updateMany cannot use `include`, so re-fetch the freshly claimed row.
-    const updated = await prisma.task.findUnique({
-      where: { id: task.id },
-      include: taskInclude,
-    });
-    if (!updated) return notFound(c);
-
-    void logAuditEvent({
-      action: "task.claimed",
-      actorId: actor.type === "human" ? actor.userId : undefined,
-      projectId: task.projectId,
-      taskId: task.id,
-      payload: {
-        actorType: actor.type,
-        actorId: actor.type === "agent" ? actor.tokenId : actor.userId,
-        via: "task_start",
-        // Forensic signal: distinguishes "branch was already set" from
-        // "branch was folded into this call". For branchPresent-gated
-        // projects, post-incident review needs to know which path won.
-        ...(willPersistBranchName ? { foldedBranchName: providedBranchName } : {}),
-      },
-    });
-    if (flavor.reclassified) {
-      void logAuditEvent({
-        action: "task.debugFlavor.reclassified",
-        projectId: task.projectId,
-        taskId: task.id,
-        payload: {
-          via: "task_start",
-          debugFlavor: flavor.mergedMetadata.debugFlavor,
-        },
-      });
-    }
-
+    // Same helpers as the finish and advance routes, so the preview names the
+    // edges those calls take from the start stage.
+    const preview = workStagePreview(effectiveDefinition, decision.target);
     return c.json({
       kind: "work",
       task: await withInReviewState({ ...updated, metadata: flavor.mergedMetadata }, prisma),
@@ -3099,19 +3308,10 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
   // Determine which claim the actor holds. A missing claim is a 403 — the
   // caller must hold a claim to finish a task.
-  const holdsWorkClaim =
-    (actor.type === "human" && task.claimedByUserId === actor.userId) ||
-    (actor.type === "agent" && task.claimedByAgentId === actor.tokenId);
-  const holdsReviewClaim =
-    (actor.type === "human" && task.reviewClaimedByUserId === actor.userId) ||
-    (actor.type === "agent" && task.reviewClaimedByAgentId === actor.tokenId);
-
-  if (!holdsWorkClaim && !holdsReviewClaim) {
-    return forbidden(
-      c,
-      "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.",
-    );
-  }
+  const held = heldClaims(task, actor);
+  const { work: holdsWorkClaim, review: holdsReviewClaim } = held;
+  const claimRefusal = finishClaimRefusal(c, held);
+  if (claimRefusal) return claimRefusal;
 
   const rawBody = await c.req.json().catch(() => ({}));
 
@@ -3701,20 +3901,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   // skipped because !task.reviewClaimedByUserId && !task.reviewClaimedByAgentId
   // did not hold. Clobbering an in-flight reviewer's claim silently would be
   // wrong; surface a 409 so the caller knows to wait or coordinate.
-  if (
-    holdsWorkClaim &&
-    isReviewState(effectiveDefinition, task.status) &&
-    resolveGovernanceMode(task.project) !== GovernanceMode.REQUIRES_DISTINCT_REVIEWER
-  ) {
-    return c.json(
-      {
-        error: "reviewer_conflict",
-        message:
-          "A reviewer already holds the review claim for this task. " +
-          "Wait for them to finish or release their claim, then retry.",
-      },
-      409,
-    );
+  if (isReviewState(effectiveDefinition, task.status)) {
+    const reviewerConflict = reviewerConflictRefusal(c, task, held);
+    if (reviewerConflict) return reviewerConflict;
   }
 
   // Guard: work-claim holder on a review-state REQUIRES_DISTINCT_REVIEWER
@@ -3823,64 +4012,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   // guard so a replayed finish on an already-done task hits the terminal
   // guard first, avoiding (a) unbounded bypass-audit growth and (b) a
   // misleading `grounding_required` 409 where `bad_state` is the real
-  // answer. Only fires when the project opted in AND the task is
-  // debug-flavored. Two failure modes (sessionStarted / ledgerEntries) collapse into a
-  // single 409 with a structured `missing[]` so operators and clients can
-  // see exactly which precondition the task failed.
-  //
-  // Reads of the evidence-ledger db degrade soft (returns 0 entries), see
-  // RealGroundingClient.getLedgerSummary. That keeps the gate deterministic
-  // even when the ledger file is unreadable; the failure surfaces as
-  // `missing: ["ledgerEntries"]` to the operator instead of a 500.
-  {
-    const finishMetadata = readMetadata(task.metadata);
-    if (finishMetadata.debugFlavor === true && task.project.requireGroundingForDebug) {
-      const groundingClient = getGroundingClient();
-      const sessionId = finishMetadata.groundingSessionId;
-      const ledger = sessionId
-        ? await groundingClient.getLedgerSummary(sessionId)
-        : { entryCount: 0 };
-      const gateResult = evaluateGroundingGate({
-        metadata: finishMetadata,
-        project: { requireGroundingForDebug: task.project.requireGroundingForDebug },
-        ledgerSummary: ledger,
-        // The persisted session phase is never advanced by anything in the
-        // backend, so requiring it would block every finish. The cohort
-        // completion paths keep the phase check; this route does not.
-        requireClaimEvaluationPhase: false,
-      });
-      if (!gateResult.allowed) {
-        return c.json(
-          {
-            error: "grounding_required",
-            message: gateResult.missing.includes("sessionStarted")
-              ? "Debug task requires an attached grounding session"
-              : "Debug task requires at least one grounding evidence-ledger entry for its session",
-            missing: gateResult.missing,
-            sessionId: gateResult.sessionId,
-            entryCount: gateResult.entryCount,
-          },
-          409,
-        );
-      }
-    } else if (finishMetadata.debugFlavor === true && !task.project.requireGroundingForDebug) {
-      // Bypass-audit. Lets operators retroactively see when the gate WOULD
-      // have fired, e.g. while validating the multi-host-to-single-host
-      // migration story. Scoped to debug-flavored tasks so non-debug work
-      // doesn't drown the audit log.
-      void logAuditEvent({
-        action: "task.grounding_gate.bypassed",
-        actorId: actor.type === "human" ? actor.userId : undefined,
-        projectId: task.projectId,
-        taskId: task.id,
-        payload: {
-          reason: "requireGroundingForDebug=false",
-          sessionId: finishMetadata.groundingSessionId ?? null,
-          actorType: actor.type,
-        },
-      });
-    }
-  }
+  // answer.
+  const groundingRefusal = await groundingFinishRefusal(c, task, actor);
+  if (groundingRefusal) return groundingRefusal;
 
   // When autoMerge is requested, hard-set targetStatus to the terminal state
   // the workflow ends the task in from here (`done` in the built-in workflow)
@@ -7348,83 +7482,19 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
     );
   }
 
-  // Identity rule: the review holder may not also take the work claim. Same
-  // mode-aware gate (a solo or opted-out project allows self-review). The
-  // locked revalidate below repeats it for a review claim that lands between
-  // this read and the project lock.
-  if (reviewHolderBlockedFromWorkClaim(task, actor, task.project)) {
-    return c.json({ error: "bad_state", message: REVIEW_HOLDER_WORK_CLAIM_MESSAGE }, 409);
-  }
-
-  // Dependency gate — all blocking tasks must be in a terminal state of their
-  // own workflow or abandoned
-  const unresolved = await findUnresolvedBlockers(task.id);
-  if (unresolved.length > 0) {
-    return c.json({
-      error: "blocked",
-      message: "Task is blocked by unresolved dependencies",
-      blockedBy: unresolved,
-    }, 409);
-  }
-
-  // Confidence gate (ADR-0011). Emits audit events on block / override,
-  // validates force=true requires forceReason (>=10 chars). See
-  // services/confidence-gate.ts.
-  const gate = await evaluateConfidenceGate(c, task, actor, "claim");
-  if (!gate.ok) return gate.response;
-
-  const startTarget =
-    firstTransitionTarget(effectiveDef, effectiveDef.initialState) ?? "in_progress";
-
-  // Transition-rule gates (branchPresent / prPresent / ciGreen / prMerged).
-  // Before this block, /claim silently bypassed every workflow gate —
-  // MCP `task_start` enforced them but any caller hitting REST directly
-  // (CLI tools, webhooks, the web UI, automation) could put a task into
-  // `in_progress` with branchName:null, breaking downstream assumptions
-  // (PR creation expects branchName; merge reads branchName).
-  //
-  // Shape matches the /tasks/:id/start handler at line 757 so parity is
-  // visible from a diff. Force-bypass is intentionally NOT exposed here:
-  // this route predates v2 and adding it is a separate decision. Use
-  // /tasks/:id/start with `force=true` + forceReason when you need the
-  // bypass.
-  const gateResult = await evaluateV2TransitionGates(
+  // The same decision as /start: review holder, blockers, confidence and the
+  // transition-rule gates. There is no branchName to fold in: this route takes
+  // no body. The claim write below is this route's own; it stores no debug
+  // flavor.
+  const decision = await decideWorkStart(c, {
     task,
-    { branchName: task.branchName, prUrl: task.prUrl, prNumber: task.prNumber },
-    startTarget,
     actor,
-    effectiveDef,
-  );
-  if (!gateResult.ok) {
-    if (gateResult.kind === "no_transition") {
-      return c.json({ error: "bad_request", message: gateResult.message }, 400);
-    }
-    if (gateResult.kind === "forbidden_role") {
-      return forbidden(c, `Requires role: ${gateResult.requiredRole}`);
-    }
-    if (gateResult.kind === "precondition") {
-      const { failed, ruleErrors } = gateResult;
-      return c.json(
-        {
-          error: "precondition_failed",
-          message: `Transition blocked — ${failed
-            .map((r) =>
-              ruleErrors[r] ? `${RULE_MESSAGES[r]} (${ruleErrors[r]})` : RULE_MESSAGES[r],
-            )
-            .join(" ")}`,
-          failed: failed.map((r) => ({
-            rule: r,
-            message: RULE_MESSAGES[r],
-            ...(ruleErrors[r] ? { error: ruleErrors[r] } : {}),
-          })),
-          canForce: false,
-        },
-        422,
-      );
-    }
-    const _exhaustive: never = gateResult;
-    return _exhaustive;
-  }
+    definition: effectiveDef,
+    target: firstTransitionTarget(effectiveDef, effectiveDef.initialState) ?? "in_progress",
+    branchName: task.branchName,
+    route: "claim",
+  });
+  if (!decision.ok) return decision.response;
 
   // Atomic compare-and-swap: only write the claim if the row is still
   // unclaimed. The earlier `task.claimedBy*` null-check above is a fast
@@ -7445,7 +7515,7 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
     mutate: async (db, lockedTask) => {
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
-        data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: startTarget, ...STATUS_VERSION_BUMP },
+        data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: decision.target, ...STATUS_VERSION_BUMP },
       });
       return { value, changed: value.count === 1 };
     },
@@ -7923,7 +7993,7 @@ function targetAsGateActor(target: ReassignHolder): Actor {
 taskRouter.post(
   "/tasks/:id/transition",
   zValidate("json", transitionSchema),
-  async (c) => {
+  answerClaimWriteConflict<{ Variables: AppVariables }, string, ValidatedJson<typeof transitionSchema>>(async (c) => {
     const actor = c.get("actor") as Actor;
 
     if (actor.type === "agent" && !actor.scopes.includes("tasks:transition")) {
@@ -7960,6 +8030,31 @@ taskRouter.post(
     //   2. project-default Workflow row (isDefault: true)
     //   3. built-in defaultWorkflowDefinition()
     const effectiveDef = await resolveEffectiveDefinition(task, prisma);
+
+    // An agent is held to the decisions of the matching v2 verb (see "Shared
+    // decisions of a status change" above). A human session is not: it moves a
+    // task without holding or taking a claim.
+    const fromInitial = isInitialState(effectiveDef, previousStatus);
+    const fromReview = isReviewState(effectiveDef, previousStatus);
+    const held = heldClaims(task, actor);
+    // A work start takes the work claim, so it needs the claim scope too.
+    const workStartRefusal = async (): Promise<Response | null> =>
+      actor.type === "agent" && !actor.scopes.includes("tasks:claim")
+        ? forbidden(c, "Missing scope: tasks:claim, tasks:transition")
+        : refuseAgentStart(c, task, actor);
+    if (actor.type === "agent") {
+      if (task.status === "backlog") {
+        // Answered before the edge lookup: no workflow has an edge out of `backlog`.
+        const refusal = await workStartRefusal();
+        if (refusal) return refusal;
+      } else if (isWorkState(effectiveDef, previousStatus)) {
+        const refusal =
+          finishClaimRefusal(c, held, { workClaimOnly: !fromReview }) ??
+          (fromReview ? reviewerConflictRefusal(c, task, held) : null);
+        if (refusal) return refusal;
+      }
+    }
+
     const transition = effectiveDef.transitions.find(
       (t) => t.from === task.status && t.to === status,
     );
@@ -7969,6 +8064,59 @@ taskRouter.post(
         400,
       );
     }
+
+    if (actor.type === "agent" && fromInitial && status !== previousStatus) {
+      const refusal = await workStartRefusal();
+      if (refusal) return refusal;
+      const decision = await decideWorkStart(c, {
+        task,
+        actor,
+        definition: effectiveDef,
+        target: status,
+        branchName: task.branchName,
+        route: "start",
+      });
+      if (!decision.ok) return decision.response;
+      // An edge from the initial state straight into a terminal one ends the
+      // task, so there is no work to claim: the write below handles it.
+      if (!isTerminalState(effectiveDef, status)) {
+        const started = await claimAndStart(c, {
+          task,
+          actor,
+          target: status,
+          reason: "task_transition_work_claim",
+          via: "task_transition",
+        });
+        if (!started.ok) return started.response;
+        void logAuditEvent({
+          action: "task.transitioned",
+          projectId: task.projectId,
+          taskId: task.id,
+          payload: {
+            from: previousStatus,
+            to: status,
+            actorType: actor.type,
+            ...(decision.skipped.length > 0 ? { skippedGates: decision.skipped } : {}),
+          },
+        });
+        return c.json({
+          task: await withInReviewState(started.task, prisma),
+          ...(decision.skipped.length > 0 ? { skippedGates: decision.skipped } : {}),
+        });
+      }
+    }
+
+    // Grounding finish gate: a move out of the work stages, into review or a
+    // terminal state. The decision of a review is past it, as on /finish.
+    if (
+      actor.type === "agent" &&
+      !fromReview &&
+      (isReviewState(effectiveDef, status) || isTerminalState(effectiveDef, status))
+    ) {
+      const refusal = await groundingFinishRefusal(c, task, actor);
+      if (refusal) return refusal;
+    }
+
     let resolvedRequires = transition.requires;
     const requiredRole = transition.requiredRole;
 
@@ -8114,15 +8262,21 @@ taskRouter.post(
     //    reviewClaimedBy*/At; without this a raw /transition kickback leaves a
     //    stale review-claim until cleared elsewhere.
     //
-    // 3. All other non-terminal transitions: leave both claims untouched.
+    // 3. An agent that moves its own claimed task back to the initial state:
+    //    clear the work-claim, as task_abandon does. A claim left on a task in
+    //    the initial state makes every later start answer 409.
+    //
+    // 4. All other non-terminal transitions: leave both claims untouched.
     const isTerminal = isTerminalState(effectiveDef, status);
     // `status !== previousStatus` keeps a (custom-workflow) review->review
-    // self-loop in branch 3: it is not actually LEAVING review, so the
+    // self-loop in branch 4: it is not actually LEAVING review, so the
     // review-claim must survive. Default workflows have no such self-loop.
     const isLeavingReview =
       !isTerminal &&
       status !== previousStatus &&
       isReviewState(effectiveDef, previousStatus);
+    const isReturnByAgent =
+      actor.type === "agent" && held.work && !fromInitial && isInitialState(effectiveDef, status);
     // Compare-and-swap on the state the checks above validated: the write
     // only lands while the row still has `previousStatus`, the status version
     // and the work claim / review lock it was read with (the distinct-reviewer
@@ -8152,6 +8306,7 @@ taskRouter.post(
                 reviewClaimedAt: null,
               }
             : {}),
+        ...(isReturnByAgent ? clearWork : {}),
       },
     });
     if (written.count === 0) return conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE);
@@ -8187,6 +8342,15 @@ taskRouter.post(
           : {}),
       },
     });
+
+    if (isReturnByAgent) {
+      void logAuditEvent({
+        action: "task.released",
+        projectId: task.projectId,
+        taskId: task.id,
+        payload: { actorType: actor.type, claimType: "work", via: "task_transition" },
+      });
+    }
 
     // Notify the task's claimant and active reviewer when an admin has
     // bypassed one or more gates. Sent even when `forceReason` is empty
@@ -8229,7 +8393,7 @@ taskRouter.post(
         ? { skippedGates: transitionSkippedGates }
         : {}),
     });
-  },
+  }),
 );
 
 // ── Review task (approve / request changes) ──────────────────────────────────
