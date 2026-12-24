@@ -277,7 +277,8 @@ describe("handlePullRequestReviewEvent: whose changes-requested review moves a t
     ["a team member whose GitHub account is not connected", { ...connected, githubConnectedAt: null }, 7, false],
     ["a connected member of another team", { ...connected, teamId: "team-2" }, 7, false],
     ["a member whose login equals the reviewer's, with another GitHub id", { ...connected, githubId: "8", login: "bob" }, 7, false],
-    ["a review without a reviewer id", connected, undefined, false],
+    ["a review without a reviewer id, next to a member stored as \"undefined\"", { ...connected, githubId: "undefined" }, undefined, false],
+    ["a review with a null reviewer id, next to a member stored as \"null\"", { ...connected, githubId: "null" }, null, false],
   ])("association NONE, %s", async (_name, member, reviewerId, counted) => {
     mockTeamMemberFindFirst.mockImplementation(async ({ where }: MemberQuery) => {
       const { githubId, login, githubConnectedAt } = where.user ?? {};

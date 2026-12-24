@@ -110,6 +110,8 @@ const TRUSTED_REVIEWER_ASSOCIATIONS: ReadonlySet<string> = new Set(["OWNER", "ME
  */
 async function isTrustedReviewer(review: GitHubPullRequestReviewPayload["review"], teamId: string): Promise<boolean> {
   if (TRUSTED_REVIEWER_ASSOCIATIONS.has(review.author_association ?? "")) return true;
+  // Without a user id there is no account to look up.
+  if (typeof review.user.id !== "number") return false;
   const member = await prisma.teamMember.findFirst({
     where: { teamId, user: { githubId: String(review.user.id), githubConnectedAt: { not: null } } },
     select: { id: true },
