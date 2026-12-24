@@ -1062,3 +1062,35 @@ it("a local finish in a repository whose fence another operation owns still reac
   expect(result.configured.status).toBe(403);
   expect(result.configured.body).not.toMatchObject({ error: expect.stringMatching(/^grounding_/) });
 });
+
+// PATCH deliverableRepo on an enrolled task is answered by the Grounding direct
+// route. It has two writes, one without and one with a status change.
+it.each([
+  { write: "without a status change", status: undefined, github: 404, role: "ADMIN", value: "acme/other", answer: 422, error: "github_repo_unreadable", requests: 1, stored: null },
+  { write: "without a status change", status: undefined, github: 200, role: "ADMIN", value: "acme/other", answer: 200, error: undefined, requests: 1, stored: "acme/other" },
+  { write: "with a status change", status: "backlog", github: 404, role: "ADMIN", value: "acme/other", answer: 422, error: "github_repo_unreadable", requests: 1, stored: null },
+  { write: "with a status change", status: "backlog", github: 200, role: "ADMIN", value: "acme/other", answer: 200, error: undefined, requests: 1, stored: "acme/other" },
+  { write: "without a status change", status: undefined, github: 200, role: "HUMAN_MEMBER", value: "acme/other", answer: 403, error: "forbidden", requests: 0, stored: null },
+  { write: "with a status change", status: "backlog", github: 200, role: "HUMAN_MEMBER", value: "acme/other", answer: 403, error: "forbidden", requests: 0, stored: null },
+  { write: "clearing", status: undefined, github: 404, role: "ADMIN", value: null, answer: 200, error: undefined, requests: 0, stored: null },
+  { write: "repeating the stored value", status: undefined, github: 404, role: "ADMIN", value: "acme/kept", before: "acme/kept", answer: 200, error: undefined, requests: 0, stored: "acme/kept" },
+] as const)("direct PATCH deliverableRepo $write as $role with GitHub $github answers $answer", async row => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, prUrl: null, prNumber: null, deliverableRepo: "before" in row ? row.before : null } });
+  await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: row.role } });
+  try {
+    const github = vi.fn(async () => new Response("{}", { status: row.github }));
+    vi.stubGlobal("fetch", github);
+    const humanToken = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
+    const response = await app().fetch(new Request(`http://localhost/api/tasks/${f.taskId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${humanToken}` },
+      body: JSON.stringify({ deliverableRepo: row.value, ...(row.status ? { status: row.status } : {}) }),
+    }));
+    const body = await response.json() as { error?: string };
+    expect({ status: response.status, error: body.error }).toEqual({ status: row.answer, error: row.error });
+    expect(github).toHaveBeenCalledTimes(row.requests);
+    const task = await f.task();
+    expect({ repo: task.deliverableRepo, status: task.status }).toEqual({ repo: row.stored, status: row.answer === 200 && row.status ? row.status : "open" });
+  } finally {
+    await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: "ADMIN" } });
+  }
+});

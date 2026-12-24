@@ -114,6 +114,7 @@ import {
   teamStatusFilterVocabulary,
 } from "../services/task-status-input.js";
 import { findDelegationUser } from "../services/github-delegation.js";
+import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { GITHUB_BACKED_RULES, parseOwnerRepo } from "../services/transition-rules.js";
 import { performPrMerge, type BeforeGithubMerge, type MergeResult } from "../services/github-merge.js";
 import { groundingRemoteGuardFor } from "../services/grounding-scope.js";
@@ -5555,10 +5556,16 @@ taskRouter.patch("/tasks/:id", async (c) => {
 
   // deliverableRepo is project-admin-only to set OR clear (ADR-0010 §5c):
   // prevents a contributor from silently retargeting a task's merge-
-  // automation ownership.
+  // automation ownership. A new value also needs the admin's own GitHub
+  // connection to read it; the role check comes first so a non-admin triggers
+  // no request. Clearing and repeating the stored value ask GitHub nothing.
   if (body.deliverableRepo !== undefined) {
     if (!(await isProjectAdmin(actor, task.projectId))) {
       return forbidden(c, "Only project admins may set or clear deliverableRepo");
+    }
+    if (body.deliverableRepo !== null && body.deliverableRepo !== task.deliverableRepo) {
+      const refusal = await githubRepoRefusal(c, actor.userId, body.deliverableRepo, "deliverableRepo");
+      if (refusal) return refusal;
     }
   }
 
@@ -5935,7 +5942,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
       ...(body.templateData !== undefined ? { templateData: body.templateData === null ? Prisma.JsonNull : body.templateData } : {}),
       ...(body.externalRef !== undefined ? { externalRef: body.externalRef } : {}),
       ...(body.labels !== undefined ? { labels: body.labels } : {}),
-      ...(body.deliverableRepo !== undefined ? { deliverableRepo: body.deliverableRepo } : {}),
+      // A repeated value was not checked above, so it is not written either.
+      ...(body.deliverableRepo !== undefined && (body.deliverableRepo === null || body.deliverableRepo !== task.deliverableRepo) ? { deliverableRepo: body.deliverableRepo } : {}),
       ...statusClaimPatch,
       updatedAt: new Date(),
     };

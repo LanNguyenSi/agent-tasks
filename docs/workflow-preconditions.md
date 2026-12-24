@@ -586,6 +586,17 @@ at an enforced repository). The other write paths
   task whose foreign `deliverableRepo` makes `ciGreen` and `prMerged` count
   as satisfied (see below). An agent that needs a cross-repo task asks the
   operator to create it or to set the field.
+- **`PATCH` needs the admin's own GitHub connection to read a new value.**
+  When `PATCH /api/tasks/:id` changes `deliverableRepo` to another
+  repository, the acting admin's own stored GitHub connection must be able to
+  read it, with the same answers as linking a project: `403
+  github_not_connected` (no connection, or GitHub rejects its token), `400
+  github_repo_invalid` (not a GitHub `owner/repo` name), `422
+  github_repo_unreadable` and `502 github_unavailable`. On a refusal nothing
+  in the request is written. The role check comes first, clearing with `null`
+  and repeating the stored value ask GitHub nothing, and a Grounding-enrolled
+  task follows the same rule. This check belongs to `PATCH` only, not to task
+  create or import.
 
 **`ciGreen` / `prMerged` on a foreign deliverable (v1 semantics)**: this
 project's GitHub delegation token has no standing on a foreign repo, so
