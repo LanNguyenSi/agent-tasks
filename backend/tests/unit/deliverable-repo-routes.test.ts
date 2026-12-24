@@ -297,8 +297,15 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
   beforeEach(() => {
     fetchMock.mockImplementation(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    prismaMocks.userFindUnique.mockResolvedValue({ name: "Human", githubAccessToken: USER_TOKEN });
+    connect(USER_TOKEN);
   });
+
+  // Only the acting human's row holds a GitHub connection.
+  function connect(token: string | null) {
+    prismaMocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+      ({ name: "Human", githubAccessToken: where.id === (HUMAN as { userId: string }).userId ? token : null }),
+    );
+  }
 
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -321,7 +328,7 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
     { connection: "an unreadable repository", token: USER_TOKEN, github: 404, repo: FOREIGN_REPO, status: 422, error: "github_repo_unreadable", requests: 1 },
     { connection: "GitHub unavailable", token: USER_TOKEN, github: 500, repo: FOREIGN_REPO, status: 502, error: "github_unavailable", requests: 1 },
   ])("refuses a new value with $connection: $status $error, nothing written", async (row) => {
-    prismaMocks.userFindUnique.mockResolvedValue({ githubAccessToken: row.token });
+    connect(row.token);
     fetchMock.mockImplementation(async () => new Response("{}", { status: row.github }));
     const res = await patchAsHuman({ deliverableRepo: row.repo, result: "kept out too" });
     expect(res.status).toBe(row.status);

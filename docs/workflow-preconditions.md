@@ -631,8 +631,7 @@ at an enforced repository). The other write paths
   github_repo_unreadable` and `502 github_unavailable`. On a refusal nothing
   in the request is written. The role check comes first, clearing with `null`
   and repeating the stored value ask GitHub nothing, and a Grounding-enrolled
-  task follows the same rule. This check belongs to `PATCH` only, not to task
-  create or import.
+  task follows the same rule. This check runs on `PATCH`.
 
 **`ciGreen` / `prMerged` on a foreign deliverable (v1 semantics)**: this
 project's GitHub delegation token has no standing on a foreign repo, so

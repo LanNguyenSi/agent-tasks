@@ -1421,7 +1421,7 @@ export const openApiSpec = {
             content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
           },
           "422": {
-            description: "github_repo_unreadable: the acting admin's GitHub account cannot read the new deliverableRepo.",
+            description: "github_repo_unreadable: the acting admin's GitHub account cannot read the new deliverableRepo. Or precondition_failed: the preconditions of a status write are not met.",
             content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
           },
           "502": {
