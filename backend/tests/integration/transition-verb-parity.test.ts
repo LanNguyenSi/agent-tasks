@@ -427,6 +427,8 @@ const PARITY: ParityRow[] = [
     task: inReview, work: "other", code: 403, error: "forbidden" },
   { name: "review -> in_progress without any claim", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
     task: inReview, work: "other", code: 403, error: "forbidden" },
+  { name: "review -> done without write access while another agent holds the review lock", to: "done", verb: "finish", body: APPROVE,
+    foreignViewer: true, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
 ];
 
 describe("a status change by an agent: /transition answers like the v2 verb", () => {
