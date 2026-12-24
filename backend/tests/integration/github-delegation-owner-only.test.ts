@@ -181,7 +181,9 @@ describe("a member without own consent", () => {
 
   it("is told that a GitHub gate needs their own consent, and nothing is sent", async () => {
     const { taskId, sent } = await fixture(false, "own agent token");
-    const task = await db.task.update({ where: { id: taskId }, data: { status: "review", prNumber: PR_NUMBER } });
+    // The token holds the review lock, so only the gates can refuse the move.
+    const reviewClaimedByAgentId = actor.type === "agent" ? actor.tokenId : null;
+    const task = await db.task.update({ where: { id: taskId }, data: { status: "review", prNumber: PR_NUMBER, reviewClaimedByAgentId } });
     const definition = {
       states: [
         { name: "review", label: "Review", terminal: false },

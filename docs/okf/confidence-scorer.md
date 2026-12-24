@@ -3,7 +3,7 @@ type: invariant
 title: "Confidence scorer: authoritative backend + hand-mirrored frontend"
 description: "backend/src/lib/confidence.ts is the source of truth; the frontend copy is a manually kept-in-sync mirror, enforced live in CI by a cross-package parity test over a shared fixture corpus. The claim-time gate applies the score per project enforcementMode (OFF, WARN default, BLOCK)."
 tags: [confidence, scorer, invariant, keep-in-sync, claim-gate, enforcement]
-timestamp: 2026-12-24T20:26:06Z
+timestamp: 2026-12-24T23:15:45Z
 sources:
   - backend/src/lib/confidence.ts
   - frontend/src/lib/confidence.ts
@@ -43,7 +43,7 @@ Verified byte-identical between `backend/src/lib/confidence.ts:243-264#"constrai
 
 ## Claim-time enforcement
 
-`evaluateConfidenceGate` (`backend/src/services/confidence-gate.ts`) is the HTTP adapter; the verdict comes from the pure `ClaimPolicyEvaluator` (`backend/src/services/claim-policy-evaluator.ts`). `backend/src/routes/tasks.ts` calls the gate in two places only: the work-claim branch of `POST /tasks/:id/start` (a task in the workflow's initial state) and the deprecated `POST /tasks/:id/claim`, both after the dependency check. It gates agent actors only; a human caller passes without a score. The gate runs only on that claim edge, so a task already in progress is never re-evaluated when a project changes its mode.
+`evaluateConfidenceGate` (`backend/src/services/confidence-gate.ts`) is the HTTP adapter; the verdict comes from the pure `ClaimPolicyEvaluator` (`backend/src/services/claim-policy-evaluator.ts`). `backend/src/routes/tasks.ts` calls the gate in one place, the shared work-start decision `decideWorkStart`, after the dependency check. It runs for the work-claim branch of `POST /tasks/:id/start` (a task in the workflow's initial state), for the deprecated `POST /tasks/:id/claim`, and for an agent's `POST /tasks/:id/transition` out of the initial state (recorded with `route: "start"`). It gates agent actors only; a human caller passes without a score. The gate runs only on that claim edge, so a task already in progress is never re-evaluated when a project changes its mode.
 
 **Enforcement mode**: `Project.enforcementMode` is a nullable `EnforcementMode` column (`OFF`, `WARN`, `BLOCK`). `resolveEnforcementMode` (`backend/src/lib/enforcement-mode.ts`) returns the column when it holds a known value and otherwise `DEFAULT_ENFORCEMENT_MODE`, which is `WARN`, so a project that never set the column runs in WARN.
 

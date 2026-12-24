@@ -46,7 +46,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 | Action | Emitted on |
 |---|---|
 | `task.created` | Task created by a GitHub `issues.opened` webhook (in the initial state of the project's default workflow, with `task_available` signals for the claim-eligible agents), or by single create (`POST /api/projects/:projectId/tasks`) on a project selected by the grounding creation policy. On every project it is also written, with payload `event: task_available_signal`, whenever `task_available` signals go out: when single create or batch import (`POST /api/projects/:projectId/tasks/import`) creates a task in the workflow's initial state, when a GitHub `issues.opened` webhook creates one (so that webhook writes two `task.created` rows for a task, the creation row with `source: github_webhook` and the signal row, in a team with a claim-eligible agent), and when `/transition` or a human `PATCH` moves a task back to `open` (not on backlog promote). A `backlog` task, or one in a team with no claim-eligible agent, gets no such row, so single create on any other project then writes no creation row. Batch import also writes `task.imported` for every task, so an imported `open` task can carry both actions |
-| `task.claimed` / `task.released` | Claim lifecycle |
+| `task.claimed` / `task.released` | Claim lifecycle. An agent's `/transition` out of the initial state writes `task.claimed`, and one that returns its claimed task to the initial state writes `task.released`, both with `via: "task_transition"` and next to `task.transitioned` |
 | `task.transitioned` | Standard status change |
 | `task.transitioned.forced` | Admin-forced transition with `force=true` + `forceReason` |
 | `task.commented` | Comment added |
