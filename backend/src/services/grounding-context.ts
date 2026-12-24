@@ -77,8 +77,8 @@ export async function requireTaskMergeActor(db: Prisma.TransactionClient, task: 
 /** Shared refusal wording for the merge-path gates; the same refusal reads
  * identically from every site that enforces the precondition. */
 export const SELF_MERGE_REFUSAL = "Self-merge is blocked: a distinct reviewer must merge";
-export const MERGE_CONSENT_REFUSAL = "No team member allows agent PR merges (allowAgentPrMerge)";
-export const CREATE_CONSENT_REFUSAL = "No team member with a connected GitHub account allows agent PR creation (allowAgentPrCreate)";
+export const MERGE_CONSENT_REFUSAL = "The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)";
+export const CREATE_CONSENT_REFUSAL = "The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR creation (allowAgentPrCreate)";
 export const NO_CLAIM_REFUSAL = "You hold neither the work claim nor the review claim on this task";
 export const WORK_CLAIM_REFUSAL = "Finishing work requires the work claim on this task and no review claim";
 export const REVIEW_CLAIM_REFUSAL = "Approving or requesting changes requires the review claim on this task, or the work claim while no review claim is held";

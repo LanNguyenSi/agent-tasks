@@ -277,7 +277,7 @@ githubRouter.post(
 
     if (!delegationUser) {
       return c.json(
-        { error: "forbidden", message: "No authorized user for GitHub delegation. A team member must connect GitHub and enable 'Allow agents to create PRs' in Settings." },
+        { error: "forbidden", message: "No authorized user for GitHub delegation. The user who created this agent token must be a team member with GitHub connected and 'Allow agents to create PRs' enabled in Settings." },
         403,
       );
     }
@@ -899,7 +899,7 @@ githubRouter.post(
 
     if (!delegationUser) {
       return c.json(
-        { error: "forbidden", message: "No authorized user for GitHub delegation. A team member must connect GitHub and enable 'Allow agents to comment on PRs' in Settings." },
+        { error: "forbidden", message: "No authorized user for GitHub delegation. The user who created this agent token must be a team member with GitHub connected and 'Allow agents to comment on PRs' enabled in Settings." },
         403,
       );
     }

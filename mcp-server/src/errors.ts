@@ -1084,7 +1084,7 @@ const GROUNDING_FORBIDDEN_PRECONDITIONS: Record<string, string> = {
   task_abandon:
     "a missing tasks:claim scope, project write access, or holding neither the work claim nor the review claim",
   pull_requests_create:
-    "a missing tasks:update or github:pr_create scope, project access, or no allowAgentPrCreate consent from a team member with a connected GitHub account",
+    "a missing tasks:update or github:pr_create scope, project access, or no allowAgentPrCreate consent from the token's creator (a team member with a connected GitHub account)",
   task_grounding_attempt_create:
     "a missing tasks:transition scope, project write access, neither work nor review claim held, or (intent merge) the merge gates",
   task_advance:

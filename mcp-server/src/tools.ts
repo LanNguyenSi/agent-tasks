@@ -811,8 +811,8 @@ export function buildTools(
     // ── PR lifecycle (v2) ────────────────────────────────────────────────
     //
     // Server-side PR create + merge. Pairs with the existing GitHub
-    // delegation (a team member connects GitHub once and opts in per
-    // capability). Self-merge is explicitly blocked when the project's
+    // delegation (each user connects GitHub once and opts in per capability,
+    // for their own actions and agent tokens). Self-merge is explicitly blocked when the project's
     // governance mode resolves to REQUIRES_DISTINCT_REVIEWER (an explicit
     // `governanceMode` overrides the legacy `requireDistinctReviewer` flag); see task_merge.
     def({
@@ -1172,7 +1172,7 @@ export function buildTools(
     def({
       name: "pull_requests_create",
       description:
-        "Create a pull request on behalf of a team member with GitHub connected. Requires `github:pr_create` scope for agent callers plus an operator who has opted in via 'Allow agents to create PRs' in Settings. The task is updated with `branchName`, `prUrl`, `prNumber` on success. The historic alternative — agents running `gh pr create` themselves and passing the URL into `task_finish { prUrl }` — still works and remains a supported fallback for orgs that prefer not to share a GitHub identity with agent-tasks." + CREATE_KEY_HINT,
+        "Create a pull request with the GitHub connection of the user who created the agent token. Requires `github:pr_create` scope for agent callers, and that user must have opted in via 'Allow agents to create PRs' in Settings. The task is updated with `branchName`, `prUrl`, `prNumber` on success. The historic alternative — agents running `gh pr create` themselves and passing the URL into `task_finish { prUrl }` — still works and remains a supported fallback for orgs that prefer not to share a GitHub identity with agent-tasks." + CREATE_KEY_HINT,
       inputShape: {
         taskId: uuid(),
         owner: z.string().min(1),

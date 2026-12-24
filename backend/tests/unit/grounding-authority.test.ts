@@ -37,14 +37,14 @@ describe("transaction-aware authority preserves existing roles without singleton
     const absent = database(null, null).db;
     await expect(requireProjectWrite(agent, "project", absent)).resolves.toBe(false);
   });
-  it("both preferred delegation and pool fallback read only the supplied transaction", async () => {
+  it("the delegation lookup reads only the supplied transaction and only the preferred user", async () => {
     const { db, mock } = database(null, null);
     const user = { id: "user", login: "login", githubAccessToken: "test-only", githubConnectedAt: new Date(), allowAgentPrCreate: true };
     mock.teamMember.findUnique.mockResolvedValue({ user } as never);
     await expect(findDelegationUser("team", "allowAgentPrCreate", { preferUserId: "user", db })).resolves.toMatchObject({ userId: "user" });
     mock.teamMember.findUnique.mockResolvedValue(null);
     mock.teamMember.findMany.mockResolvedValue([{ user }]);
-    await expect(findDelegationUser("team", "allowAgentPrCreate", { preferUserId: "other", db })).resolves.toMatchObject({ userId: "user" });
-    expect(mock.teamMember.findMany).toHaveBeenCalledOnce();
+    await expect(findDelegationUser("team", "allowAgentPrCreate", { preferUserId: "other", db })).resolves.toBeNull();
+    expect(mock.teamMember.findMany).not.toHaveBeenCalled();
   });
 });

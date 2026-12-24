@@ -91,7 +91,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 
 | Action | Emitted on |
 |---|---|
-| `github.pr_created` | Server-side PR open through team delegation |
+| `github.pr_created` | Server-side PR open through GitHub delegation |
 | `github.pr_merged` | Server-side PR merge |
 | `github.pr_merge_failed` | Merge call returned an error from GitHub |
 | `github.pr_commented` | Server-side PR comment |

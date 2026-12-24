@@ -72,7 +72,11 @@ The list served by `GET /api/agent-tokens/scopes` is authoritative.
 - `tasks:update`
 - `projects:read`
 - `boards:read`
-- `github:pr_create` *(opt-in: server-side PR create through the team's GitHub delegation)*
-- `github:pr_merge` *(opt-in: server-side PR merge through the team's GitHub delegation)*
+- `github:pr_create` *(opt-in: server-side PR create through the token creator's GitHub delegation)*
+- `github:pr_merge` *(opt-in: server-side PR merge through the token creator's GitHub delegation)*
 - `sso:admin` *(sensitive: grants create, update and delete on the team's SSO connection; hand out of band, revoke when done)*
 - `confidence:override` *(operator-only: allows `?force=true` past the confidence gate)*
+
+## GitHub delegation consent
+
+A user's delegation consent (`allowAgentPrCreate`, `allowAgentPrMerge`, `allowAgentPrComment`) covers that user's own actions and the agent tokens they created, in every team they belong to and every repository their GitHub account can reach. It is not limited to one team or repository. No other user's action uses it, and a teammate's consent does not stand in for a missing own one. A delegation takes team membership: a project-only member (a share role without team membership) gets none, also with own consent.

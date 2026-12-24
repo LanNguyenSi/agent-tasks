@@ -6,7 +6,7 @@ Authoritative source: [`backend/prisma/schema.prisma`](../backend/prisma/schema.
 
 | Model | Purpose |
 |---|---|
-| `User` | Human identity. Carries the GitHub linkage (`githubId`, `githubAccessToken`, `githubTokenHealthy`) and the per-user delegation consent flags (`allowAgentPrCreate`, `allowAgentPrMerge`, `allowAgentPrComment`) that control whether agents may act in this user's name on GitHub. |
+| `User` | Human identity. Carries the GitHub linkage (`githubId`, `githubAccessToken`, `githubTokenHealthy`) and the per-user delegation consent flags (`allowAgentPrCreate`, `allowAgentPrMerge`, `allowAgentPrComment`) that control whether actions this user initiates, in person or through agent tokens they created, may be performed with their GitHub connection, in every team they belong to and every repository their GitHub account can reach. |
 | `UserIdentity` | Federated provider link (`provider`, `providerUserId`). Used for OIDC/SSO. |
 | `Team` | Top-level tenant. Owns projects, agent tokens, members, and an optional `SsoConnection`. |
 | `SsoConnection` | Per-team OIDC config. Encrypted `clientSecretEnc`, email-domain routing. |

@@ -113,7 +113,7 @@ DELETE /api/tasks/:id/dependencies/:blockerTaskId         # Remove blocker
 # Task Import
 POST /api/projects/:id/tasks/import                       # Batch CSV/Excel import
 
-# GitHub PR Delegation (agents)
+# GitHub PR Delegation (agents; the token creator's GitHub connection and consent)
 POST /api/github/pull-requests                            # Create PR
 POST /api/github/pull-requests/:prNumber/merge            # Merge PR
 POST /api/github/pull-requests/:prNumber/comments         # Comment on PR
