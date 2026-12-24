@@ -14,7 +14,9 @@ const {
   mockWorkflowFindUnique,
   mockWorkflowFindMany,
   mockEmitTaskAvailable,
+  mockTeamMemberFindFirst,
 } = vi.hoisted(() => ({
+  mockTeamMemberFindFirst: vi.fn(),
   mockTaskFindMany: vi.fn(),
   mockTaskUpdate: vi.fn().mockResolvedValue({}),
   mockTaskUpdateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -42,6 +44,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
       create: mockTaskCreate,
     },
     project: { findMany: mockProjectFindMany },
+    teamMember: { findFirst: mockTeamMemberFindFirst },
     comment: { create: mockCommentCreate },
     signal: { updateMany: mockSignalUpdateMany },
     workflow: { findFirst: mockWorkflowFindFirst, findUnique: mockWorkflowFindUnique, findMany: mockWorkflowFindMany },
@@ -60,19 +63,25 @@ import { handlePullRequestReviewEvent, handlePullRequestEvent, handleIssuesEvent
 import { logger } from "../../src/lib/logger.js";
 import { CUSTOM_VOCABULARY_DEFINITION, OPEN_TO_REVIEW_DEFINITION, TWO_REVIEW_DEFINITION } from "../helpers/custom-vocabulary-workflow.js";
 
-/** A webhook write into a terminal state also clears the work claim and the review claim. */
-const CLEARED_CLAIMS = {
-  claimedByUserId: null,
-  claimedByAgentId: null,
-  claimedAt: null,
+/** A webhook write out of a review-like state clears the review claim. */
+const CLEARED_REVIEW = {
   reviewClaimedByUserId: null,
   reviewClaimedByAgentId: null,
   reviewClaimedAt: null,
 };
 
+/** A webhook write into a terminal state also clears the work claim and the review claim. */
+const CLEARED_CLAIMS = {
+  claimedByUserId: null,
+  claimedByAgentId: null,
+  claimedAt: null,
+  ...CLEARED_REVIEW,
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mockProjectFindMany.mockResolvedValue([{ id: "proj-1", soloMode: false }]);
+  mockProjectFindMany.mockResolvedValue([{ id: "proj-1", teamId: "team-1", soloMode: false }]);
+  mockTeamMemberFindFirst.mockResolvedValue(null);
   mockTaskUpdateMany.mockResolvedValue({ count: 1 });
   // No custom workflow by default: every task resolves to the built-in one.
   mockWorkflowFindFirst.mockResolvedValue(null);
@@ -123,12 +132,12 @@ describe("handlePullRequestReviewEvent", () => {
     await handlePullRequestReviewEvent({
       ...basePayload,
       action: "submitted",
-      review: { state: "changes_requested", user: { login: "bob" }, html_url: "https://review" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
     });
 
     expect(mockTaskUpdateMany).toHaveBeenCalledWith({
       where: { id: "task-1", status: "review", statusVersion: 0 },
-      data: { status: "in_progress", statusVersion: { increment: 1 } },
+      data: { status: "in_progress", statusVersion: { increment: 1 }, ...CLEARED_REVIEW },
     });
     expect(mockTaskUpdate).not.toHaveBeenCalled();
     expect(mockCommentCreate).toHaveBeenCalledWith({
@@ -144,7 +153,7 @@ describe("handlePullRequestReviewEvent", () => {
     await handlePullRequestReviewEvent({
       ...basePayload,
       action: "submitted",
-      review: { state: "changes_requested", user: { login: "bob" }, html_url: "https://review" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
     });
 
     expect(mockTaskUpdate).not.toHaveBeenCalled();
@@ -200,6 +209,191 @@ describe("handlePullRequestReviewEvent", () => {
 
     expect(mockTaskFindMany).not.toHaveBeenCalled();
     expect(mockCommentCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("handlePullRequestReviewEvent: whose changes-requested review moves a task", () => {
+  const review = (overrides: Record<string, unknown>) => ({
+    action: "submitted" as const,
+    repository: { full_name: "test/repo" },
+    pull_request: { number: 42, title: "Fix bug", html_url: "https://github.com/test/repo/pull/42" },
+    review: { state: "changes_requested" as const, user: { login: "bob", id: 7 }, html_url: "https://review", ...overrides },
+  });
+
+  const moved = {
+    where: { id: "task-1", status: "review", statusVersion: 0 },
+    data: { status: "in_progress", statusVersion: { increment: 1 }, ...CLEARED_REVIEW },
+  };
+
+  function expectNotCounted() {
+    expect(mockTaskUpdateMany).not.toHaveBeenCalled();
+    expect(mockTaskUpdate).not.toHaveBeenCalled();
+    expect(mockCommentCreate.mock.calls).toEqual([
+      [{ data: { taskId: "task-1", content: "[webhook] Changes requested by bob (not a counted reviewer, task not changed)" } }],
+    ]);
+    expect(mockLogAuditEvent.mock.calls).toEqual([
+      [
+        {
+          action: "task.reviewed",
+          projectId: "proj-1",
+          taskId: "task-1",
+          payload: { source: "github_webhook", event: "changes_requested_not_counted", reviewer: "bob", pr_number: 42 },
+        },
+      ],
+    ]);
+  }
+
+  beforeEach(() => {
+    mockTaskFindMany.mockResolvedValue([makeTask({ status: "review" })]);
+  });
+
+  it.each([
+    ["OWNER", true],
+    ["MEMBER", true],
+    ["COLLABORATOR", true],
+    ["CONTRIBUTOR", false],
+    ["FIRST_TIME_CONTRIBUTOR", false],
+    ["FIRST_TIMER", false],
+    ["MANNEQUIN", false],
+    ["NONE", false],
+    [undefined, false],
+  ])("author_association %s counts: %s", async (association, counted) => {
+    await handlePullRequestReviewEvent(review({ author_association: association }));
+
+    if (!counted) return expectNotCounted();
+    expect(mockTaskUpdateMany).toHaveBeenCalledWith(moved);
+  });
+
+  // A stand-in for the team member table: it applies the filters of the query
+  // it is given and nothing else, so a filter the handler leaves out lets the row through.
+  type Member = { teamId: string; githubId: string; githubConnectedAt: Date | null; login: string };
+  type MemberQuery = {
+    where: { teamId?: string; user?: { githubId?: string; login?: string; githubConnectedAt?: { not: null } } };
+  };
+  const connected: Member = { teamId: "team-1", githubId: "7", githubConnectedAt: new Date(), login: "local-name" };
+
+  it.each([
+    ["a team member who connected that GitHub account", connected, 7, true],
+    ["a team member whose GitHub account is not connected", { ...connected, githubConnectedAt: null }, 7, false],
+    ["a connected member of another team", { ...connected, teamId: "team-2" }, 7, false],
+    ["a member whose login equals the reviewer's, with another GitHub id", { ...connected, githubId: "8", login: "bob" }, 7, false],
+    ["a review without a reviewer id", connected, undefined, false],
+  ])("association NONE, %s", async (_name, member, reviewerId, counted) => {
+    mockTeamMemberFindFirst.mockImplementation(async ({ where }: MemberQuery) => {
+      const { githubId, login, githubConnectedAt } = where.user ?? {};
+      const matches =
+        (where.teamId === undefined || where.teamId === member.teamId) &&
+        (githubId === undefined || githubId === member.githubId) &&
+        (login === undefined || login === member.login) &&
+        (githubConnectedAt === undefined || member.githubConnectedAt !== null);
+      return matches ? { id: "tm-1" } : null;
+    });
+
+    await handlePullRequestReviewEvent(review({ author_association: "NONE", user: { login: "bob", id: reviewerId } }));
+
+    if (!counted) return expectNotCounted();
+    expect(mockTaskUpdateMany).toHaveBeenCalledWith(moved);
+  });
+});
+
+describe("webhook handlers bind by branch name only for a head in the delivery's repo", () => {
+  const HEAD_REPOS: Array<[string, { full_name: string } | null | undefined, boolean]> = [
+    ["the repo itself", { full_name: "test/repo" }, true],
+    ["the repo itself in another letter case", { full_name: "Test/Repo" }, true],
+    ["a fork", { full_name: "someone/repo" }, false],
+    ["a deleted repository (null)", null, false],
+    ["not named", undefined, false],
+  ];
+  const url = "https://github.com/test/repo/pull/42";
+  const delivery = (repo: { full_name: string } | null | undefined, action: "opened" | "closed") => ({
+    action,
+    repository: { full_name: "test/repo" },
+    pull_request: {
+      number: 42,
+      title: "Fix bug",
+      body: null,
+      html_url: url,
+      state: action === "closed" ? ("closed" as const) : ("open" as const),
+      merged: action === "closed",
+      merged_by: { login: "merger" },
+      head: { ref: "fix/bug", repo },
+    },
+  });
+  /** The task lookups answer only the query of one match arm. */
+  const taskFoundBy = (arm: "branchName" | "title", task: Record<string, unknown>) =>
+    mockTaskFindMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => (where[arm] ? [task] : []));
+  const submittedAudits = () => mockLogAuditEvent.mock.calls.filter(([event]) => event.action === "task.pr_submitted");
+
+  it.each(HEAD_REPOS)("opened, head is %s: a task with that branch name gets the PR fields", async (_name, repo, own) => {
+    taskFoundBy("branchName", makeTask({ status: "in_progress", prNumber: null, prUrl: null, branchName: "fix/bug" }));
+
+    await handlePullRequestEvent(delivery(repo, "opened"));
+
+    expect(mockTaskUpdate.mock.calls).toEqual(own ? [[{ where: { id: "task-1" }, data: { prNumber: 42, prUrl: url } }]] : []);
+    expect(submittedAudits()).toEqual(
+      own
+        ? [
+            [
+              {
+                action: "task.pr_submitted",
+                projectId: "proj-1",
+                taskId: "task-1",
+                payload: {
+                  source: "github_webhook",
+                  event: "pr_opened",
+                  branchName: "fix/bug",
+                  prUrl: url,
+                  prNumber: 42,
+                  previousBranchName: "fix/bug",
+                  previousPrUrl: null,
+                  previousPrNumber: null,
+                },
+              },
+            ],
+          ]
+        : [],
+    );
+  });
+
+  it.each(HEAD_REPOS)("opened, head is %s: a task found by its [PR #N] title is filled, the branch name only from the own repo", async (_name, repo, own) => {
+    taskFoundBy("title", makeTask({ status: "in_progress", prNumber: null, prUrl: null, branchName: null }));
+
+    await handlePullRequestEvent(delivery(repo, "opened"));
+
+    expect(mockTaskUpdate.mock.calls).toEqual([
+      [{ where: { id: "task-1" }, data: { prNumber: 42, prUrl: url, ...(own ? { branchName: "fix/bug" } : {}) } }],
+    ]);
+    expect(submittedAudits()[0]![0].payload).toMatchObject({ branchName: own ? "fix/bug" : null, previousBranchName: null });
+  });
+
+  it("opened on a task that already has every field writes neither the task nor a submit audit row", async () => {
+    taskFoundBy("title", makeTask({ status: "in_progress", branchName: "fix/bug" }));
+
+    await handlePullRequestEvent(delivery({ full_name: "test/repo" }, "opened"));
+
+    expect(mockTaskUpdate).not.toHaveBeenCalled();
+    expect(submittedAudits()).toEqual([]);
+  });
+
+  it.each(HEAD_REPOS)("merged, head is %s: a task with that branch name is moved", async (_name, repo, own) => {
+    taskFoundBy("branchName", makeTask({ status: "in_progress", branchName: "fix/bug" }));
+
+    await handlePullRequestEvent(delivery(repo, "closed"));
+
+    expect(mockTaskUpdateMany).toHaveBeenCalledTimes(own ? 1 : 0);
+  });
+
+  it.each(HEAD_REPOS)("changes requested by a collaborator, head is %s: a task with that branch name is moved", async (_name, repo, own) => {
+    taskFoundBy("branchName", makeTask({ status: "review", branchName: "fix/bug" }));
+
+    await handlePullRequestReviewEvent({
+      action: "submitted",
+      repository: { full_name: "test/repo" },
+      pull_request: { number: 42, title: "Fix bug", html_url: url, head: { ref: "fix/bug", repo } },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
+    });
+
+    expect(mockTaskUpdateMany).toHaveBeenCalledTimes(own ? 1 : 0);
   });
 });
 
@@ -436,7 +630,7 @@ describe("handlePullRequestEvent: merged delivery that matches no project or no 
       state: action === "closed" ? ("closed" as const) : ("open" as const),
       merged,
       merged_by: { login: "merger" },
-      head: { ref: "fix/bug" },
+      head: { ref: "fix/bug", repo: { full_name: fullName } },
     },
   });
   const unmatchedAudit = () =>
@@ -908,7 +1102,7 @@ describe("webhook status writes lose to a concurrent writer without writing over
       repository: { full_name: "test/repo" },
       pull_request: { number: 42, title: "Fix bug", html_url: "https://github.com/test/repo/pull/42" },
       action: "submitted",
-      review: { state: "changes_requested", user: { login: "bob" }, html_url: "https://review" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
     });
 
     expect(mockTaskUpdateMany).toHaveBeenCalledTimes(1);
@@ -959,7 +1153,7 @@ describe("webhook handlers on a custom state vocabulary", () => {
     action: "submitted" as const,
     repository: { full_name: "test/repo" },
     pull_request: { number: 42, title: "Fix bug", html_url: "https://github.com/test/repo/pull/42" },
-    review: { state, user: { login: "bob" }, html_url: "https://review" },
+    review: { state, author_association: "MEMBER", user: { login: "bob" }, html_url: "https://review" },
   });
   const issuePayload = {
     action: "closed" as const,
@@ -979,7 +1173,7 @@ describe("webhook handlers on a custom state vocabulary", () => {
 
     expect(mockTaskUpdateMany).toHaveBeenCalledWith({
       where: { id: "task-1", status: "qa", statusVersion: 0 },
-      data: { status: "build", statusVersion: { increment: 1 } },
+      data: { status: "build", statusVersion: { increment: 1 }, ...CLEARED_REVIEW },
     });
     const audit = mockLogAuditEvent.mock.calls.find(([event]) => event.payload?.event === "changes_requested")![0];
     expect(audit.payload).toMatchObject({ from: "qa", to: "build" });
@@ -1108,7 +1302,7 @@ describe("webhook handlers on a custom state vocabulary", () => {
 
     expect(mockTaskUpdateMany).toHaveBeenCalledWith({
       where: { id: "task-1", status: "qa", statusVersion: 0 },
-      data: { status: "build", statusVersion: { increment: 1 } },
+      data: { status: "build", statusVersion: { increment: 1 }, ...CLEARED_REVIEW },
     });
   });
 });
@@ -1122,7 +1316,7 @@ describe("webhook handlers on a four-state workflow with a free open -> review e
       action: "submitted",
       repository: { full_name: "test/repo" },
       pull_request: { number: 42, title: "Fix bug", html_url: "https://github.com/test/repo/pull/42" },
-      review: { state: "changes_requested", user: { login: "bob" }, html_url: "https://review" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
     });
 
     expect(mockTaskUpdateMany).not.toHaveBeenCalled();
@@ -1250,7 +1444,7 @@ describe("legacy webhook handlers match the bound repo case-insensitively", () =
         state: "closed",
         merged: true,
         merged_by: { login: "merger" },
-        head: { ref: "fix/bug" },
+        head: { ref: "fix/bug", repo: { full_name: "owner/repo" } },
       },
     });
 
@@ -1268,13 +1462,13 @@ describe("legacy webhook handlers match the bound repo case-insensitively", () =
       action: "submitted",
       repository: { full_name: "owner/repo" },
       pull_request: { number: 42, title: "Fix bug", html_url: "https://github.com/owner/repo/pull/42" },
-      review: { state: "changes_requested", user: { login: "bob" }, html_url: "https://review" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
     });
 
     expect(boundRepos()).toEqual([REPO]);
     expect(mockTaskUpdateMany).toHaveBeenCalledWith({
       where: { id: "task-1", status: "review", statusVersion: 0 },
-      data: { status: "in_progress", statusVersion: { increment: 1 } },
+      data: { status: "in_progress", statusVersion: { increment: 1 }, ...CLEARED_REVIEW },
     });
     expect(mockCommentCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({ content: expect.stringContaining("Changes requested by bob") }),

@@ -97,7 +97,7 @@ function mergedDelivery(fullName: string, number = PR, extra: { ref?: string; ti
       html_url: `https://github.com/${fullName}/pull/${number}`,
       merged: true,
       merged_by: { login: "merger" },
-      head: { ref: extra.ref ?? `branch-${randomUUID().slice(0, 8)}` },
+      head: { ref: extra.ref ?? `branch-${randomUUID().slice(0, 8)}`, repo: { full_name: fullName } },
     },
     repository: { full_name: fullName },
   } as GitHubPullRequestPayload;
@@ -273,7 +273,7 @@ describe("the delivery's repo reaches every other findTasksByPr call site", () =
     const inB = await task({ status: "review", deliverableRepo: repoB });
     const review = {
       action: "submitted",
-      review: { state: "changes_requested", user: { login: "rev" }, html_url: "https://github.com/x" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "rev" }, html_url: "https://github.com/x" },
       pull_request: { number: PR, title: "work", html_url: `https://github.com/${repoA}/pull/${PR}`, head: { ref: "some-branch" } },
       repository: { full_name: repoA.toUpperCase() },
     } as GitHubPullRequestReviewPayload;
@@ -283,5 +283,51 @@ describe("the delivery's repo reaches every other findTasksByPr call site", () =
     expect(await statusOf(inA)).toBe("in_progress");
     expect(await statusOf(inB)).toBe("review");
     expect(await commentsOf(inB)).toEqual([]);
+  });
+});
+
+describe("a changes-requested review without a trusted association counts through the team's connected GitHub accounts", () => {
+  it.each([
+    ["a member of the project's team who connected that account", { connected: true, ownTeam: true }, true],
+    ["a member of the project's team who has not connected it", { connected: false, ownTeam: true }, false],
+    ["a connected member of another team only", { connected: true, ownTeam: false }, false],
+  ])("%s", async (_name, { connected, ownTeam }, counted) => {
+    const reviewerGithubId = Math.floor(Math.random() * 1_000_000_000);
+    const reviewerUserId = randomUUID();
+    await db.user.create({
+      data: {
+        id: reviewerUserId,
+        login: `u-${reviewerUserId}`,
+        githubId: String(reviewerGithubId),
+        githubConnectedAt: connected ? new Date() : null,
+      },
+    });
+    const memberOf = ownTeam ? teamId : (await db.team.create({ data: { name: "Elsewhere", slug: randomUUID() } })).id;
+    await db.teamMember.create({ data: { teamId: memberOf, userId: reviewerUserId, role: "HUMAN_MEMBER" } });
+    const id = await task({
+      status: "review",
+      claimedByUserId: userId,
+      claimedAt: new Date(),
+      reviewClaimedByUserId: userId,
+      reviewClaimedAt: new Date(),
+    });
+
+    await handlePullRequestReviewEvent({
+      action: "submitted",
+      review: {
+        state: "changes_requested",
+        author_association: "NONE",
+        user: { login: "rev", id: reviewerGithubId },
+        html_url: "https://github.com/x",
+      },
+      pull_request: { number: PR, title: "work", html_url: `https://github.com/${repoA}/pull/${PR}` },
+      repository: { full_name: repoA },
+    });
+
+    expect(await db.task.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: counted ? "in_progress" : "review",
+      claimedByUserId: userId,
+      reviewClaimedByUserId: counted ? null : userId,
+    });
   });
 });

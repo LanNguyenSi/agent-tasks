@@ -115,7 +115,7 @@ function mergedDelivery(number: number, fullName: string = repo, branch = "fix/a
       merged: true,
       merged_at: "2026-10-30T09:12:44Z",
       merged_by: { login: "LanNguyenSi", type: "User" },
-      head: { ref: branch, sha: "a".repeat(40) },
+      head: { ref: branch, sha: "a".repeat(40), repo: { full_name: fullName } },
       base: { ref: "master" },
     },
     repository: { id: 7, name: "depsight", full_name: fullName },
