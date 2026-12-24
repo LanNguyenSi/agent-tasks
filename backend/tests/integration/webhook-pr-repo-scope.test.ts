@@ -30,6 +30,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
 
 import {
   findTasksByPr,
+  handleIssuesEvent,
   handlePullRequestEvent,
   handlePullRequestReviewEvent,
   type GitHubPullRequestPayload,
@@ -97,7 +98,7 @@ function mergedDelivery(fullName: string, number = PR, extra: { ref?: string; ti
       html_url: `https://github.com/${fullName}/pull/${number}`,
       merged: true,
       merged_by: { login: "merger" },
-      head: { ref: extra.ref ?? `branch-${randomUUID().slice(0, 8)}` },
+      head: { ref: extra.ref ?? `branch-${randomUUID().slice(0, 8)}`, repo: { full_name: fullName } },
     },
     repository: { full_name: fullName },
   } as GitHubPullRequestPayload;
@@ -164,6 +165,48 @@ describe("findTasksByPr: the prNumber arm is scoped to the delivery's repo", () 
     const byUrl = await task({ prNumber: null, prUrl: "https://github.com/x/y/pull/7", deliverableRepo: repoB });
     const found = await findTasksByPr(projectId, { prNumber: PR + 1, prUrl: "https://github.com/x/y/pull/7" }, repoA);
     expect(found.map((t) => t.id)).toEqual([byUrl]);
+  });
+});
+
+describe("the [PR #N] title pattern never matches a task titled by the issue handler", () => {
+  /** A task as the issue handler creates it, from an issue with this title. */
+  async function taskFromIssue(issueTitle: string) {
+    await handleIssuesEvent({
+      action: "opened",
+      repository: { full_name: repoA },
+      issue: { number: 900, title: issueTitle, body: null, html_url: `https://github.com/${repoA}/issues/900`, state: "open" },
+    });
+    return (await db.task.findFirstOrThrow({ where: { projectId } })).id;
+  }
+  const teamTask = (title: string) => task({ prNumber: null, title });
+
+  it.each([
+    ["a task created from an issue", "a fork", () => taskFromIssue(`crash [PR #${PR}]`), false],
+    ["a task created from an issue", "the repo itself", () => taskFromIssue(`crash [PR #${PR}]`), false],
+    ["a team title", "a fork", () => teamTask(`[PR #${PR}] work`), true],
+    ["a team title", "the repo itself", () => teamTask(`[PR #${PR}] work`), true],
+    ["a team title that names an issue further in", "a fork", () => teamTask(`Follow-up [GH #3] [PR #${PR}]`), true],
+  ])("%s, pull request from %s (row %#)", async (_name, head, create, bound) => {
+    const id = await create();
+    const delivery = { ...mergedDelivery(repoA), action: "opened" } as GitHubPullRequestPayload;
+    delivery.pull_request.merged = false;
+    if (head === "a fork") delivery.pull_request.head!.repo = { full_name: "someone/fork" };
+
+    await handlePullRequestEvent(delivery);
+
+    expect(await db.task.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      prNumber: bound ? PR : null,
+      prUrl: bound ? delivery.pull_request.html_url : null,
+    });
+  });
+
+  it.each([
+    ["its stored PR number", { prNumber: PR }],
+    ["its branch name", { prNumber: null, branchName: "feat/from-issue" }],
+  ])("a task with such a title is still found by %s", async (_name, fields) => {
+    const id = await task({ title: "[GH #3] work", ...fields });
+    const found = await findTasksByPr(projectId, { prNumber: PR, headBranch: "feat/from-issue" }, repoA);
+    expect(found.map((t) => t.id)).toEqual([id]);
   });
 });
 
@@ -273,7 +316,7 @@ describe("the delivery's repo reaches every other findTasksByPr call site", () =
     const inB = await task({ status: "review", deliverableRepo: repoB });
     const review = {
       action: "submitted",
-      review: { state: "changes_requested", user: { login: "rev" }, html_url: "https://github.com/x" },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "rev" }, html_url: "https://github.com/x" },
       pull_request: { number: PR, title: "work", html_url: `https://github.com/${repoA}/pull/${PR}`, head: { ref: "some-branch" } },
       repository: { full_name: repoA.toUpperCase() },
     } as GitHubPullRequestReviewPayload;
@@ -283,5 +326,78 @@ describe("the delivery's repo reaches every other findTasksByPr call site", () =
     expect(await statusOf(inA)).toBe("in_progress");
     expect(await statusOf(inB)).toBe("review");
     expect(await commentsOf(inB)).toEqual([]);
+  });
+});
+
+describe("a changes-requested review without a trusted association counts through the team's connected GitHub accounts", () => {
+  it.each([
+    ["a member of the project's team who connected that account", { connected: true, ownTeam: true }, true],
+    ["a member of the project's team who has not connected it", { connected: false, ownTeam: true }, false],
+    ["a connected member of another team only", { connected: true, ownTeam: false }, false],
+  ])("%s", async (_name, { connected, ownTeam }, counted) => {
+    const reviewerGithubId = Math.floor(Math.random() * 1_000_000_000);
+    const reviewerUserId = randomUUID();
+    await db.user.create({
+      data: {
+        id: reviewerUserId,
+        login: `u-${reviewerUserId}`,
+        githubId: String(reviewerGithubId),
+        githubConnectedAt: connected ? new Date() : null,
+      },
+    });
+    const memberOf = ownTeam ? teamId : (await db.team.create({ data: { name: "Elsewhere", slug: randomUUID() } })).id;
+    await db.teamMember.create({ data: { teamId: memberOf, userId: reviewerUserId, role: "HUMAN_MEMBER" } });
+    const id = await task({
+      status: "review",
+      claimedByUserId: userId,
+      claimedAt: new Date(),
+      reviewClaimedByUserId: userId,
+      reviewClaimedAt: new Date(),
+    });
+
+    await handlePullRequestReviewEvent({
+      action: "submitted",
+      review: {
+        state: "changes_requested",
+        author_association: "NONE",
+        user: { login: "rev", id: reviewerGithubId },
+        html_url: "https://github.com/x",
+      },
+      pull_request: { number: PR, title: "work", html_url: `https://github.com/${repoA}/pull/${PR}` },
+      repository: { full_name: repoA },
+    });
+
+    expect(await db.task.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: counted ? "in_progress" : "review",
+      claimedByUserId: userId,
+      reviewClaimedByUserId: counted ? null : userId,
+    });
+  });
+
+  it("with two teams' projects on one repository, a connected member of one team moves only that project's task", async () => {
+    const reviewerGithubId = Math.floor(Math.random() * 1_000_000_000);
+    await db.user.update({ where: { id: userId }, data: { githubId: String(reviewerGithubId), githubConnectedAt: new Date() } });
+    const otherTeamId = (await db.team.create({ data: { name: "Elsewhere", slug: randomUUID() } })).id;
+    const otherProject = await db.project.create({
+      data: { teamId: otherTeamId, name: "Other team", slug: randomUUID(), githubRepo: repoA },
+    });
+    const inReview = { status: "review", reviewClaimedByUserId: userId, reviewClaimedAt: new Date() };
+    const own = await task(inReview);
+    const others = await task({ ...inReview, projectId: otherProject.id });
+
+    await handlePullRequestReviewEvent({
+      action: "submitted",
+      review: {
+        state: "changes_requested",
+        author_association: "NONE",
+        user: { login: "rev", id: reviewerGithubId },
+        html_url: "https://github.com/x",
+      },
+      pull_request: { number: PR, title: "work", html_url: `https://github.com/${repoA}/pull/${PR}` },
+      repository: { full_name: repoA },
+    });
+
+    expect(await db.task.findUniqueOrThrow({ where: { id: own } })).toMatchObject({ status: "in_progress", reviewClaimedByUserId: null });
+    expect(await db.task.findUniqueOrThrow({ where: { id: others } })).toMatchObject({ status: "review", reviewClaimedByUserId: userId });
   });
 });

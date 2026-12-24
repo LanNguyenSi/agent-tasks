@@ -172,7 +172,7 @@ agent-tasks tasks instructions <task-id>
 
 Without `--project`, `tasks list` returns the first page (25 rows) of the team's open, unclaimed tasks. The filter flags require `--project`; passing one without it is an error.
 
-`tasks respec` rules: `--file` cannot be combined with `--description` or `--template-data`. The task must be open or backlog and unclaimed. The token needs `tasks:update`. On an open task, only its creator may respec unless the project enables `allowNonCreatorRespec`; any agent may respec a backlog task.
+`tasks respec` rules: `--file` cannot be combined with `--description` or `--template-data`. The task must be open or backlog and unclaimed. The token needs `tasks:update`. On an open task, only its creator may respec unless the project enables `allowNonCreatorRespec`; any agent with project write access may respec a backlog task.
 
 `tasks create` flags:
 

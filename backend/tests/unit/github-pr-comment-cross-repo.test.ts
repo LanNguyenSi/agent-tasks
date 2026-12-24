@@ -39,6 +39,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
 const hasProjectAccessMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock("../../src/services/team-access.js", () => ({
   hasProjectAccess: hasProjectAccessMock,
+  requireProjectWrite: vi.fn().mockResolvedValue(true),
 }));
 
 const findDelegationUserMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));

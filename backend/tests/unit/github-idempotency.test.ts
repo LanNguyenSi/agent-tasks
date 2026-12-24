@@ -75,6 +75,7 @@ vi.mock("../../src/services/github-delegation.js", () => ({
 const hasProjectAccessMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock("../../src/services/team-access.js", () => ({
   hasProjectAccess: hasProjectAccessMock,
+  requireProjectWrite: vi.fn().mockResolvedValue(true),
 }));
 
 const performPrMergeMock = vi.hoisted(() => vi.fn());

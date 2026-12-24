@@ -10,7 +10,7 @@ This page describes the legacy webhook handlers. When the backend runs with `GRO
 
 1. **Conservative by default**: webhook events annotate tasks; status transitions require explicit policy.
 2. **No surprise automation**: humans and agents must be able to predict what a webhook will do by reading this document.
-3. **Audit task effects**: webhook events that review, transition or close the PR of a task write an audit log entry, whether or not they trigger a transition. A `pull_request` opened that matches a task writes only a timeline comment, and `push` only updates the project's sync timestamp.
+3. **Audit task effects**: webhook events that review, transition or close the PR of a task write an audit log entry, whether or not they trigger a transition. A `pull_request` opened that matches a task writes a timeline comment and, when it fills a PR field, an audit log entry; `push` only updates the project's sync timestamp.
 4. **Idempotent processing**: duplicate deliveries must not duplicate comments, oscillate state, or corrupt data.
 5. **Policy is consultable at runtime** (not implemented): the intent is that webhook handlers call a policy evaluation function rather than encoding rules inline. Today the handlers in `backend/src/services/github-webhook.ts` encode the policy inline; see [Implementation guidance](#implementation-guidance).
 
@@ -21,12 +21,13 @@ This page describes the legacy webhook handlers. When the backend runs with `GRO
 | GitHub event | Action | Preconditions | Status transition | Other side effects | Audit event |
 |---|---|---|---|---|---|
 | `pull_request_review` | `submitted` (approved) | Any | **No auto-transition** | Add timeline entry: "Review approved by {reviewer}" | `task.reviewed` (event `review_approved`) |
-| `pull_request_review` | `submitted` (changes_requested) | Task is `review` | `review → in_progress` | Add timeline entry: "Changes requested by {reviewer}" | `task.reviewed` (event `changes_requested`) |
+| `pull_request_review` | `submitted` (changes_requested) | Task is `review`, [counted reviewer](webhook-setup.md#which-reviews-count) | `review → in_progress`; the review claim is cleared, the work claim stays | Add timeline entry: "Changes requested by {reviewer}" | `task.reviewed` (event `changes_requested`) |
+| `pull_request_review` | `submitted` (changes_requested) | Any other reviewer | None | Add timeline entry: "Changes requested by {reviewer} (not a counted reviewer, task not changed)" | `task.reviewed` (event `changes_requested_not_counted`) |
 | `pull_request_review` | `submitted` (commented) | Any | None | Add timeline entry: "Review comment by {reviewer}" | `task.reviewed` (event `review_commented`) |
 | `pull_request_review` | `dismissed` | Any | None | Add timeline entry: "Review dismissed for {reviewer}" | `task.reviewed` (event `review_dismissed`) |
 | `pull_request` | `closed` + `merged=true` | Task is not `done` or `backlog` | `governanceMode: AUTONOMOUS`: `* → done`. Every other mode, default or custom workflow: `open`/`in_progress → review` (the first review-like state with a direct edge from the current state, else the workflow's first review-like state); `review` unchanged (explicit approval still required). | Add timeline entry: "PR #N merged by {user}" (the merger is also in the audit payload's `merged_by`). A merged delivery that matches no project (the repo is not any project's `githubRepo`, compared case-insensitively) or no open task writes no timeline entry | `task.transitioned` (event `pr_merged`, with `from` and `to`); when nothing matches, `task.reviewed` (event `pr_merged_unmatched`, `reason: no_project` or `no_task`, no `projectId` on the `no_project` row) |
 | `pull_request` | `closed` + `merged=false` | Task is not `done` or `backlog` | **No auto-transition** | Add timeline entry: "PR #N closed without merge" | `task.reviewed` (event `pr_closed`) |
-| `pull_request` | `opened` | Task is not `done` or `backlog` | None | Add timeline entry: "PR #N opened"; fill `prNumber`, `prUrl`, `branchName` if unset | None for a matched task; `task.reviewed` (event `pr_opened_unmatched`) when no task matches |
+| `pull_request` | `opened` | Task is not `done` or `backlog` | None | Add timeline entry: "PR #N opened"; fill `prNumber`, `prUrl`, `branchName` if unset (`branchName` only from a head in the delivery's repo) | `task.pr_submitted` (`source: github_webhook`, previous and new values) when a field is filled; `task.reviewed` (event `pr_opened_unmatched`) when no task matches |
 
 Other `pull_request` actions, such as `synchronize`, are ignored.
 
@@ -36,7 +37,7 @@ Other `pull_request` actions, such as `synchronize`, are ignored.
 A single approval does not necessarily mean the task is done. Teams may require multiple approvals, or the author may want to address minor comments before merging. The approval is recorded in the timeline; the human or agent decides when to transition.
 
 **Why auto-transition on changes requested?**
-Changes requested is an unambiguous signal that the task needs more work. Sending it back to `in_progress` is the conservative, expected behavior. The assignee can re-submit for review when ready.
+Changes requested by a [counted reviewer](webhook-setup.md#which-reviews-count) is an unambiguous signal that the task needs more work. Sending it back to `in_progress` is the conservative, expected behavior. The assignee can re-submit for review when ready.
 
 **Why PR merged lands in `review` (and not `done`) by default?**
 In the default workflow `review → done` is a real gate: the reviewer — human or agent via `task_finish({ outcome: "approve" })` — signs off on more than just the code landing. A merged PR means the code shipped, not that the task is approved, so the webhook hands the task off for explicit review instead of closing it. Tasks already in `review` stay in `review` (no self-approval from a merge event).
@@ -57,7 +58,7 @@ Closing a PR without merging is ambiguous — it could mean the approach was aba
 
 Before any status transition, the webhook handler must verify:
 
-1. **Task exists and is bound**: the event maps to one or more tasks via the [binding strategy](adr/0014-webhook-event-model.md#pr--task-binding-policy); every matching task is handled.
+1. **Task exists and is bound**: the event maps to one or more tasks via the [binding strategy](adr/0014-webhook-event-model.md#pr--task-binding-policy); every matching task is handled. The head branch of a pull request binds only when the head is in the delivery's repository.
 2. **Current status allows transition**: each handler decides the target from the task's current status (for example, `changes_requested` moves only a task in a review-like state of its workflow, to the first non-terminal, non-review-like target of an edge out of that state: `review → in_progress` in the built-in workflow) and writes it with a compare-and-swap. A task in any other status is left as is; the skip writes no separate audit row. The PR-merged and issue-closed targets are not checked against the workflow's transitions.
 3. **Idempotency**: if the task is already in the target status, the write is skipped. Repeated deliveries are dropped by their `X-GitHub-Delivery` id before any handler runs (see [webhook-setup.md](webhook-setup.md#how-a-delivery-is-processed)).
 

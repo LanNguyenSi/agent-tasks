@@ -3,7 +3,7 @@ type: overview
 title: "The v2 verb surface and the happy-path task lifecycle"
 description: "task_create, task_pickup, task_start, task_advance, task_finish, task_merge, task_abandon, the polymorphic MCP-oriented verbs layered over the classic REST CRUD, plus lazy debugFlavor classification and the backlog status for agent-created work."
 tags: [task-lifecycle, mcp, verbs, overview, backlog]
-timestamp: 2026-12-18T14:40:25Z
+timestamp: 2026-12-24T20:26:06Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/routes/grounding-direct-tasks.ts
@@ -36,7 +36,7 @@ An explicitly selected, server-owned dormant grounding creation policy can inter
 
 On a provisioned-grounding project both paths still run in the REST handlers (the direct middleware hands the admin restore to the same handler), so the post-commit `finalDisposition` write and clear apply unchanged. The middleware decides that hand-off from a read taken before the task lock; if the task turns abandoned in between, the grounding service reopens it itself and the route passes `dispose()` an after-commit observer that clears the disposition. The service's own `creator_abandon` and `reopen` actions have no caller, and a backlog discard through the service writes no disposition, like the REST discard.
 
-**`task_respec` backlog draft space**: `POST /tasks/:id/respec` (spec update/clarification) works only while a task is fully unclaimed and in `open` or `backlog`. In backlog, any agent with project access and `tasks:update` may respec regardless of creator or `allowNonCreatorRespec`; a human needs project write access. Once promoted to `open`, the creator-only rule applies to agents unless `allowNonCreatorRespec` is enabled. Humans with project write access have no creator restriction in either status.
+**`task_respec` backlog draft space**: `POST /tasks/:id/respec` (spec update/clarification) works only while a task is fully unclaimed and in `open` or `backlog`. In backlog, any agent with project write access and `tasks:update` may respec regardless of creator or `allowNonCreatorRespec`; a human needs project write access. Once promoted to `open`, the creator-only rule applies to agents unless `allowNonCreatorRespec` is enabled. Humans with project write access have no creator restriction in either status.
 
 **`debugFlavor` lazy classification**: a task's `metadata.debugFlavor` (boolean) can be set explicitly at `task_create` time (skips the heuristic entirely) or is otherwise left unset and classified lazily, the *first* `task_pickup` or `task_start` call that touches the task runs `deriveDebugFlavor`, which calls the pure `detectDebugFlavor` heuristic (title/description/labels) and persists the result into `metadata`. `isFresh` (metadata had no `debugFlavor` yet) gates whether the write happens; `?reclassify=true` forces a re-run and, if the result differs from what was persisted, emits a `task.debugFlavor.reclassified` audit event. For an unprovisioned or explicitly legacy task, a `true` result may trigger the legacy grounding-session hint through `GroundingClient`.
 

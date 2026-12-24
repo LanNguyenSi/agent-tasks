@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-24T13:37:26Z
+timestamp: 2026-12-24T19:54:49Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -126,7 +126,7 @@ number, or the path number parsed with `parseInt` when the task has none),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:301`, `routes/github.ts:922`). The check
+(`routes/github.ts:304`, `routes/github.ts:931`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -147,11 +147,11 @@ GitHub UI, other apps) is not governed by the check. Grouped merge discovery and
 ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:316`,
-`backend/src/routes/github.ts:932`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:319`,
+`backend/src/routes/github.ts:941`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`services/github-merge.ts:195`, `routes/github.ts:331`,
-`routes/github.ts:945`). The configured GitHub create and merge
+followed (`services/github-merge.ts:195`, `routes/github.ts:334`,
+`routes/github.ts:954`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy
@@ -267,7 +267,8 @@ matching `[GH #<n>]` tasks outside the terminal states of their own workflow
 and `backlog` to that workflow's first terminal state (`done` in the built-in
 workflow);
 `pull_request` `opened` fills a missing `prNumber`, `prUrl` or `branchName`
-on the matching tasks and never creates a task, a merged `closed` applies the
+on the matching tasks (a filled field writes a `task.pr_submitted` audit row
+with `source: github_webhook`) and never creates a task, a merged `closed` applies the
 merge target above, and an unmerged `closed` adds a timeline entry only. A
 merged `closed` that moves nothing because the repository is bound to no
 project (the `githubRepo` comparison ignores letter case through
@@ -294,13 +295,19 @@ bound to the repository; a replayed delivery returns its stored result and adds
 none. A dispatch error in the route is logged with the delivery id, the event
 and the repo;
 `pull_request_review` records `approved`, `commented` and `dismissed` as
-timeline entries and moves a task in `review` back to `in_progress` on
-`changes_requested`. Other events are ignored. `findTasksByPr` matches a PR
+timeline entries and moves a task in `review` back to `in_progress`, clearing
+the review claim and keeping the work claim, on a `changes_requested` review
+from a counted reviewer (`isTrustedReviewer`: `author_association` `OWNER`,
+`MEMBER` or `COLLABORATOR`, or a member of the project's team with that GitHub
+user id connected); any other `changes_requested` review is a timeline entry
+and an audit row (`changes_requested_not_counted`) only. Other events are ignored. `findTasksByPr` matches a PR
 to tasks by `prNumber` (only tasks whose `deliverableRepo` is unset or equal to the
 delivery's repo case-insensitively, `taskPrRepoScope`, the same rule as the echo lookup above),
 then `prUrl` (not repo-scoped: a full PR URL is repo-specific), then a `branchName` equal to the PR
-head branch, then a title containing `[PR #<n>]` (both repo-scoped with `taskPrRepoScope`, because
-a branch name or title can be reused across repos), deduplicated in that
+head branch (handed in by the handlers only for a head in the delivery's own repository,
+`ownRepoHeadBranch`), then a title containing `[PR #<n>]` (both repo-scoped with `taskPrRepoScope`, because
+a branch name or title can be reused across repos; a title that starts with `[GH #`, as the issue
+handler builds it, is never matched by this pattern), deduplicated in that
 order. The legacy handler never looks across projects: a task whose `deliverableRepo` differs
 from its project's repo is moved by neither repo's deliveries here (the project's repo is
 matched by `deliverableRepo: null` or an equal value only) and is closed through the API; only

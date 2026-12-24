@@ -7,8 +7,8 @@ How to connect GitHub webhook events to agent-tasks for automatic PR lifecycle s
 ## What you get
 
 - **Activity timeline**: PR opened, review approved, changes requested, merged etc. appear in the task detail UI
-- **Auto-transitions**: "changes requested" sends a task back to `in_progress`; PR merged moves it to `done` in `AUTONOMOUS` projects and to `review` otherwise; a closed issue moves its `[GH #N]` task to `done`
-- **PR binding**: tasks are matched to PRs via a 4-tier strategy: `prNumber` → `prUrl` → `branchName` → title pattern `[PR #N]` (all but `prUrl` only for tasks whose PR is in the delivery's repo)
+- **Auto-transitions**: "changes requested" from a counted reviewer (see [Which reviews count](#which-reviews-count)) sends a task back to `in_progress`; PR merged moves it to `done` in `AUTONOMOUS` projects and to `review` otherwise; a closed issue moves its `[GH #N]` task to `done`
+- **PR binding**: tasks are matched to PRs via a 4-tier strategy: `prNumber` → `prUrl` → `branchName` → title pattern `[PR #N]` (all but `prUrl` only for tasks whose PR is in the delivery's repo; `branchName` only for a PR whose head is in the delivery's repo; the title pattern never for a task whose title starts with `[GH #`)
 
 See [review-automation-policy.md](review-automation-policy.md) for the full event → side-effect matrix.
 
@@ -75,14 +75,15 @@ When `GROUNDING_RUNTIME_CONFIG` is set, the same URL and secret are served by th
 | GitHub event | Precondition | Task transition | Timeline entry |
 |---|---|---|---|
 | `pull_request_review` (approved) | Any | None | "Review approved by {reviewer}" |
-| `pull_request_review` (changes requested) | Task in `review` | `review → in_progress` | "Changes requested by {reviewer}" |
+| `pull_request_review` (changes requested, [counted reviewer](#which-reviews-count)) | Task in `review` | `review → in_progress`; the review claim is cleared, the work claim stays | "Changes requested by {reviewer}" |
+| `pull_request_review` (changes requested, any other reviewer) | Any | None | "Changes requested by {reviewer} (not a counted reviewer, task not changed)"; an audit row `task.reviewed` with `event: changes_requested_not_counted` |
 | `pull_request_review` (commented) | Any | None | "Review comment by {reviewer}" |
 | `pull_request_review` (dismissed) | Any | None | "Review dismissed for {reviewer}" |
 | `pull_request` (merged) | Task not `done` or `backlog` | `governanceMode: AUTONOMOUS`: `* → done`; any other mode: `open`/`in_progress → review`, `review` unchanged (approval through `task_finish` still required) | "PR #N merged by {user}" |
 | `pull_request` (closed, no merge) | Task not `done` or `backlog` | None | "PR #N closed without merge" |
 | `pull_request` (merged) | Repo bound to no project, or no open task of the bound project carries the PR | None | None; a warn line with `repo` and `prNumber` and an audit row `task.reviewed` with `event: pr_merged_unmatched` and `reason: no_project` (no project on the row) or `no_task`. With several projects bound to the repo the warn and rows appear only when none of them matched. A task bound to the PR by exact `prUrl`, or by `prNumber` with no `deliverableRepo` or one equal to the repo (case-insensitive), that is already `done` or `backlog` writes neither (a reused branch name or a `[PR #N]` title does not) |
 | `pull_request` (opened) | No matching task | None, no task is created (an audit row `task.reviewed` with `event: pr_opened_unmatched` is written) | None |
-| `pull_request` (opened) | Matching task found | Backfills prNumber/prUrl/branchName where unset | "PR #N opened: {url}" |
+| `pull_request` (opened) | Matching task found | Backfills prNumber/prUrl/branchName where unset (branchName only from a head in the delivery's repo); a backfill writes an audit row `task.pr_submitted` with `source: github_webhook` and the previous and new values | "PR #N opened: {url}" |
 | `issues` (opened) | Project `githubRepo` names the repo (compared case-insensitively) | Creates task `[GH #N] <title>` in the initial state of the project's default workflow (`open` in the built-in one) and sends `task_available` to the team's claim-eligible agents | None |
 | `issues` (closed) | Task titled `[GH #N]`, not `done` or `backlog` | `* → done` | None |
 | `push` | — | None | Updates project sync timestamp |
@@ -127,12 +128,23 @@ When a webhook event arrives, agent-tasks matches it to a task using this priori
 
 1. **`prNumber`**: strongest match, set by agents via `task_submit_pr` (`POST /api/tasks/:id/submit-pr`) or `PATCH /api/tasks/:id`. PR numbers repeat across repositories and a project can hold tasks that deliver into several repos, so this arm only matches a task whose PR lives in the delivery's repo: its `deliverableRepo` when set (compared with the delivery's `owner/repo` case-insensitively and literally), otherwise the project's own repo. The `branchName` and title arms apply the same scope; the `prUrl` arm does not (a full PR URL is repo-specific). The legacy handler does not look across projects: a task whose `deliverableRepo` differs from its project's repo is moved by neither repo's deliveries and is closed through the API; only the Grounding webhook path (mounted when Grounding is configured) reaches it
 2. **`prUrl`**: set by agents or backfilled from webhook
-3. **`branchName`**: matches the PR's head branch (`head.ref`)
-4. **`title pattern`**: legacy fallback, matches `[PR #N]` in task title
+3. **`branchName`**: matches the PR's head branch (`head.ref`), only when the head repository (`head.repo.full_name`) is the delivery's repository, compared case-insensitively. A PR from a fork, or whose source repository was deleted, matches no task by branch name and its branch name is not backfilled; a match by `prNumber`, `prUrl` or the title pattern applies to it as to any other PR
+4. **`title pattern`**: legacy fallback, matches `[PR #N]` in task title. A task whose title starts with `[GH #`, the title the issue handler gives a task it creates, is never matched by this pattern, whichever repository the PR's head is in
 
 Results are deduplicated across all strategies. Only tasks that are not `done` or `backlog` are returned.
 
 **For reliable binding, agents should always set `prNumber` and `branchName` on their tasks.**
+
+## Which reviews count
+
+A "changes requested" review moves a task only when one of these holds:
+
+- GitHub reports the reviewer's `author_association` with the repository as `OWNER`, `MEMBER` or `COLLABORATOR`;
+- a member of the project's team has connected the reviewer's GitHub account in agent-tasks. The account is matched by GitHub user id, never by login name.
+
+Every other review, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR` and `NONE` included, is recorded on the timeline and changes no task. GitHub may report a private organisation member with a weaker `author_association`; such a reviewer counts only through a connected GitHub account in the team. A review by a bot without one of the three associations does not move a task.
+
+By default GitHub lets any user submit an approving or change-requesting review on a public repository, and a repository can limit this in its settings: see [Managing pull request reviews in your repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/managing-pull-request-reviews-in-your-repository).
 
 ## Verifying the setup
 
@@ -150,8 +162,9 @@ Then check an end-to-end PR binding:
 | Problem | Cause | Fix |
 |---|---|---|
 | 401 on webhook delivery | `GITHUB_WEBHOOK_SECRET` mismatch or not set (an empty secret is refused unless `ALLOW_UNSIGNED_WEBHOOKS=true` is set for local development) | Ensure server env matches the secret in App settings |
-| Events delivered but no task updated | No task matches the PR by `prNumber`, `prUrl`, `branchName` or a `[PR #N]` title (a task whose `deliverableRepo` is another repo is never matched by this handler; close it through the API or use the Grounding webhook path), or the project `githubRepo` does not name the repo full name (the comparison ignores letter case) | Set `githubRepo` to `owner/repo` and record the branch or PR on the task |
+| Events delivered but no task updated | No task matches the PR by `prNumber`, `prUrl`, `branchName` (not for a PR from a fork) or a `[PR #N]` title (not a title that starts with `[GH #`) (a task whose `deliverableRepo` is another repo is never matched by this handler; close it through the API or use the Grounding webhook path), or the project `githubRepo` does not name the repo full name (the comparison ignores letter case) | Set `githubRepo` to `owner/repo` and record the branch or PR on the task |
 | A PR was merged but the task did not move (still `in_progress` or `review`, work claim still held) | The merged delivery never reached the backend, or reached it and matched nothing. Either the GitHub App is not installed on that repo, or the delivery failed or was never sent (check the App installation per repo and **Recent Deliveries** for a `pull_request` delivery with `action: closed` for the merge); or the repo is bound to no project (the legacy receiver compares `githubRepo` with the repo full name GitHub sends, `owner/repo`, case-insensitively and otherwise exactly: no trimming, no clone URL, while the configured Grounding webhook path canonicalises both sides through the SQL function `grounding_github_repo`, which also trims), or no open task carries the PR by `prNumber`, `prUrl`, `branchName` or a `[PR #N]` title (a task already `done` or still in `backlog` is not matched; only an exact `prUrl` match, or a `prNumber` match in the delivery's repo, of such a task counts as the echo of an earlier merge and silences the diagnostics) | Look for the warn line `merged pull request matched no project` or `merged pull request matched no open task` in the backend log (fields `repo`, `prNumber`, `reason`; the Grounding webhook service says `matched no task` and adds the `deliveryId`), and for the audit row `task.reviewed` with `event: pr_merged_unmatched` (a `no_project` row has no project). With no warn line the delivery did not arrive: fix the installation or redeliver from Recent Deliveries. Then bind the task (`task_submit_pr`) or fix `githubRepo`. An agent whose token lacks `github:pr_merge` cannot move the task itself: the operator closes it in the UI |
+| A "changes requested" review did not move the task | The reviewer is not counted (timeline entry "not a counted reviewer"), or the task is not in a review state | See [Which reviews count](#which-reviews-count); a reviewer who is a member of the project's team can connect that GitHub account in the settings |
 | Delivery succeeds but no side effects | Event type not subscribed or action not handled | Check event subscriptions in App settings |
 | Delivery shows 200 but nothing changed | Processing runs after the response | Check the backend log |
 | Redelivered event has no effect | Deliveries are processed at most once per delivery id | Apply the change manually |
