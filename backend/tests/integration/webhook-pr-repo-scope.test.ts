@@ -181,12 +181,12 @@ describe("the [PR #N] title pattern never matches a task titled by the issue han
   const teamTask = (title: string) => task({ prNumber: null, title });
 
   it.each([
-    ["a task created from an issue", () => taskFromIssue(`crash [PR #${PR}]`), "a fork", false],
-    ["a task created from an issue", () => taskFromIssue(`crash [PR #${PR}]`), "the repo itself", false],
-    ["a team title", () => teamTask(`[PR #${PR}] work`), "a fork", true],
-    ["a team title", () => teamTask(`[PR #${PR}] work`), "the repo itself", true],
-    ["a team title that names an issue further in", () => teamTask(`Follow-up [GH #3] [PR #${PR}]`), "a fork", true],
-  ])("%s, pull request from %s (row %#)", async (_name, create, head, bound) => {
+    ["a task created from an issue", "a fork", () => taskFromIssue(`crash [PR #${PR}]`), false],
+    ["a task created from an issue", "the repo itself", () => taskFromIssue(`crash [PR #${PR}]`), false],
+    ["a team title", "a fork", () => teamTask(`[PR #${PR}] work`), true],
+    ["a team title", "the repo itself", () => teamTask(`[PR #${PR}] work`), true],
+    ["a team title that names an issue further in", "a fork", () => teamTask(`Follow-up [GH #3] [PR #${PR}]`), true],
+  ])("%s, pull request from %s (row %#)", async (_name, head, create, bound) => {
     const id = await create();
     const delivery = { ...mergedDelivery(repoA), action: "opened" } as GitHubPullRequestPayload;
     delivery.pull_request.merged = false;
@@ -198,6 +198,15 @@ describe("the [PR #N] title pattern never matches a task titled by the issue han
       prNumber: bound ? PR : null,
       prUrl: bound ? delivery.pull_request.html_url : null,
     });
+  });
+
+  it.each([
+    ["its stored PR number", { prNumber: PR }],
+    ["its branch name", { prNumber: null, branchName: "feat/from-issue" }],
+  ])("a task with such a title is still found by %s", async (_name, fields) => {
+    const id = await task({ title: "[GH #3] work", ...fields });
+    const found = await findTasksByPr(projectId, { prNumber: PR, headBranch: "feat/from-issue" }, repoA);
+    expect(found.map((t) => t.id)).toEqual([id]);
   });
 });
 
