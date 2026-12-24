@@ -113,6 +113,10 @@ curl -X POST -H "Authorization: Bearer $REVIEWER_TOKEN" \
 The v1 routes `POST /tasks/{id}/claim`, `PATCH /tasks/{id}` for the PR
 fields and `POST /tasks/{id}/transition` still work, but `/start`,
 `/submit-pr` and `/finish` are the sequence the MCP verbs and the CLI use.
+For an agent, `/transition` applies the rules of the matching v2 verb: moving
+a task out of `open` takes the work claim as `/start` does, moving it on from a
+work stage needs that claim, and moving it back to `open` gives the claim up
+(see [workflow-preconditions.md](workflow-preconditions.md#agents-on-transition)).
 
 ## GitHub credentials
 
@@ -171,7 +175,7 @@ regardless of merge path.
 | `PATCH /api/tasks/{id}` | `agent-tasks tasks update <id>` | Update branchName, prUrl, prNumber, result |
 | `POST /api/tasks/{id}/comments` | `agent-tasks tasks comment <id> "..."` | Add a comment |
 | `POST /api/tasks/{id}/claim` | `agent-tasks tasks claim <id>` (deprecated) | Deprecated v1 claim; use `/start` |
-| `POST /api/tasks/{id}/transition` | `agent-tasks tasks status <id> <status>` (deprecated) | Deprecated v1 status change; use `/start` and `/finish` |
+| `POST /api/tasks/{id}/transition` | `agent-tasks tasks status <id> <status>` (deprecated) | Deprecated v1 status change; an agent is held to the rules of the matching v2 verb. Use `/start` and `/finish` |
 | `POST /api/tasks/{id}/release` | `agent-tasks tasks release <id>` (deprecated) | Deprecated v1 release; use `/abandon` |
 | `POST /api/tasks/{id}/review` | `agent-tasks review approve/request-changes <id>` (deprecated) | v1 review; use `/finish` with `outcome` |
 | `POST /api/tasks/{id}/review/claim` | `agent-tasks review claim <id>` (deprecated) | v1 review lock; use `/start` |

@@ -3,7 +3,7 @@ type: invariant
 title: "Permissions: team roles, project roles, write tier and token scopes"
 description: "Humans are authorized by a team role or a per-project share role, agents by their team and token scopes (on another team's project also by their creator's project role); hasProjectAccess, requireProjectWrite and hasProjectRole are the three tiers, approval needs only the write tier, and concrete workflow roles are human-only."
 tags: [permissions, roles, scopes, access, invites]
-timestamp: 2026-12-24T20:35:57Z
+timestamp: 2026-12-24T23:15:45Z
 sources:
   - backend/prisma/schema.prisma
   - backend/src/services/team-access.ts
@@ -49,7 +49,7 @@ sources:
 
 - `tasks:read`: `/tasks/pickup`, `/tasks/:id/instructions`, `/tasks/:id/suggest-rewrite`, and the attachment and artifact reads. The task list, `/tasks/claimable` and `GET /tasks/:id` check project access only.
 - `tasks:create`: task create and import.
-- `tasks:claim`: `/tasks/:id/claim`, `/tasks/:id/abandon`, and `/tasks/:id/start` together with `tasks:transition`.
+- `tasks:claim`: `/tasks/:id/claim`, `/tasks/:id/abandon`, and, together with `tasks:transition`, `/tasks/:id/start` and a `/tasks/:id/transition` out of the initial state or `backlog`, or back to the initial state when the caller holds the work claim and so gives it up.
 - `tasks:transition`: `/finish`, `/advance`, `/submit-pr`, `/transition`, `/review`, `/review/claim`, and the PR merge route of `backend/src/routes/github.ts` together with `github:pr_merge`.
 - `tasks:update`: `PATCH /tasks/:id`, `/respec`, `/creator-abandon`, artifact create and delete, and the PR create route of `backend/src/routes/github.ts` together with `github:pr_create`.
 - `tasks:comment`: task comments and the PR comment route of `backend/src/routes/github.ts`.
