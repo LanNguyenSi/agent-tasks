@@ -9,6 +9,8 @@
  * on a protected route, and so is a Bearer copy of the same token (what a
  * server-to-server caller stores and sends). A session minted after the logout
  * works, and a replay of the old cookie to logout again does not end it.
+ * A GitHub sign-in of a known user leaves the epoch where it was, so it
+ * neither revives an ended token nor ends a live one.
  *
  * `GET /api/auth/me` is mounted behind `authMiddleware` in app.ts, so through
  * the app a stale cookie gets the middleware's 401; the `{ user: null }` answer
@@ -52,7 +54,11 @@ vi.mock("../../src/lib/prisma.js", () => ({
       }),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = store.users.get(where.id)!;
-        Object.assign(row, data);
+        // `{ increment: n }` adds to the column, as the database does.
+        for (const [key, value] of Object.entries(data)) {
+          const step = (value as { increment?: number } | null | undefined)?.increment;
+          row[key] = step === undefined ? value : (row[key] as number) + step;
+        }
         return { ...row };
       }),
       updateMany: vi.fn(
@@ -69,7 +75,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
 
 vi.mock("../../src/services/github-oauth.js", () => ({
   buildAuthorizationUrl: vi.fn(),
-  exchangeCodeForToken: vi.fn(),
+  exchangeCodeForToken: vi.fn().mockResolvedValue({ access_token: "gho_exchanged" }),
   generateState: vi.fn(),
   fetchGitHubUser: vi.fn().mockResolvedValue({ id: 7, login: "someone", name: null, avatar_url: "", email: null }),
 }));
@@ -226,6 +232,27 @@ describe("logout ends the sessions a user captured before it (real createApp)", 
     // Signing in again gives a token on the new epoch.
     const next = (await login()).token;
     expect((await app().request("/api/teams", withBearer(next))).status).toBe(200);
+  });
+});
+
+describe("a GitHub sign-in of a known user and the session epoch (real createApp, real services/user.ts)", () => {
+  it("keeps the epoch, so the new token and an earlier one both work, and stores the exchanged GitHub token", async () => {
+    const user = store.users.get("user-1")!;
+    user.githubId = "7";
+    user.sessionEpoch = 2;
+    const { createSessionToken } = await import("../../src/services/session.js");
+    const earlier = await createSessionToken("user-1", 2, SESSION_SECRET);
+
+    const res = await app().request("/api/auth/github/callback?code=oauth-code&state=oauth-state", {
+      headers: { Cookie: "oauth_state=oauth-state; oauth_intent=login" },
+    });
+
+    expect(res.status).toBe(302);
+    expect((await app().request("/api/teams", withCookie(capturedCookie(res).pair))).status).toBe(200);
+    expect((await app().request("/api/teams", withBearer(earlier))).status).toBe(200);
+    expect(user.sessionEpoch).toBe(2);
+    const { decryptGithubToken } = await import("../../src/services/github-token-crypto.js");
+    expect(decryptGithubToken(user.githubAccessToken as string)).toBe("gho_exchanged");
   });
 });
 

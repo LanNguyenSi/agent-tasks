@@ -16,6 +16,8 @@ Every action lands in `AuditLog` with a `payload: JSON` and an optional `actorId
 | `token.created` / `token.revoked` | Declared in the union for agent token mint and revoke; no code path writes them |
 | `token.renamed` | Agent token display name changed via `PATCH /api/agent-tokens/:id` (payload `{ tokenId, from, to }`) |
 
+Rows written before the sign-in route for project-pilot was removed can carry the actions `user.registered` and `user.login`, and `user.github_email_link_refused` rows from that time the `source` `project-pilot`; nothing writes these values now.
+
 ### Project lifecycle
 
 | Action | Emitted on |
