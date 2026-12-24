@@ -127,6 +127,8 @@ it("N-12 combined specification and success PATCH cannot consume the prior recei
 });
 const writers = ["title", "description", "templateData", "branchName", "prUrl", "prNumber", "deliverableRepo", "labels", "agent-patch", "respec", "submit-pr"] as const;
 async function write(writer: typeof writers[number]) {
+  // A new deliverableRepo is stored only when the admin's GitHub token reads it.
+  if (writer === "deliverableRepo") vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   const bodies = { title: { title: "Changed" }, description: { description: "Changed" }, templateData: { templateData: { goal: "Changed" } }, branchName: { branchName: "changed" }, prUrl: { prUrl: "https://github.com/acme/repo/pull/43" }, prNumber: { prNumber: 43 }, deliverableRepo: { deliverableRepo: "acme/other" }, labels: { labels: ["bug"] }, "agent-patch": { branchName: "changed" }, respec: { description: "Changed" }, "submit-pr": { branchName: "changed", prUrl: "https://github.com/acme/repo/pull/43", prNumber: 43 } };
   return app().fetch(request(bodies[writer], writer === "respec" || writer === "submit-pr" ? writer : "patch", ["agent-patch", "submit-pr", "respec"].includes(writer) ? token : human, null));
 }
