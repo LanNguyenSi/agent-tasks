@@ -1,11 +1,11 @@
-// ALLOW_REGISTRATION through the three routes that can create a user row:
-// POST /register, GET /github/callback (login intent) and POST
-// /register-from-project-pilot, plus the public GET /registration, and the
-// rule that a GitHub login never links to a user by e-mail. The real route and
+// ALLOW_REGISTRATION through the two routes of routes/auth.ts that can create a
+// user row: POST /register and GET /github/callback (login intent), plus the
+// public GET /registration, and the rule that a GitHub login never links to a
+// user by e-mail. The real route and
 // the real services/user.ts run; only the outer boundaries are replaced (the
 // config values, GitHub, the audit writer, and prisma as a small in-memory user
 // table that enforces the unique columns like the database). A new file because
-// the table spans three routes over one shared fake table; the per-route files
+// the table spans both routes over one shared fake table; the per-route files
 // each mock services/user.ts away.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
@@ -20,7 +20,6 @@ const h = vi.hoisted(() => ({
     CORS_ORIGINS: "http://localhost:3000",
     ALLOW_REGISTRATION: true,
   },
-  allowlist: [] as string[],
   users: [] as Array<Record<string, unknown>>,
   created: [] as Array<Record<string, unknown>>,
   lookups: { count: 0 },
@@ -36,7 +35,6 @@ const h = vi.hoisted(() => ({
 vi.mock("../../src/config/index.js", () => ({
   config: h.cfg,
   hasGitHubOAuthConfigured: true,
-  allowedGitHubLogins: h.allowlist,
 }));
 
 vi.mock("../../src/lib/prisma.js", () => {
@@ -154,7 +152,6 @@ beforeEach(() => {
   h.blind.email = 0;
   h.blind.githubId = 0;
   h.audit.length = 0;
-  h.allowlist.length = 0;
   h.githubEmail = "octo@example.com";
   h.cfg.ALLOW_REGISTRATION = true;
 });
@@ -244,44 +241,11 @@ describe("GET /github/callback (login intent)", () => {
   });
 });
 
-describe("POST /register-from-project-pilot", () => {
-  const post = () =>
-    authRouter.request("/register-from-project-pilot", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ githubAccessToken: "gh-token" }),
-    });
-
-  it.each<[string, Switch, Existing | "github-id", string[], number, string | null, number, boolean]>([
-    // name, switch, existing user, allowlist, status, error code, rows created, GitHub account has no public e-mail
-    ["open, new user: provisioned", "open", "none", [], 200, null, 1, false],
-    ["open, known user: signed in", "open", "github-id", [], 200, null, 0, false],
-    ["closed, new user: refused", "closed", "none", [], 403, "registration_closed", 0, false],
-    ["closed, new user on the allowlist: refused too", "closed", "none", ["octocat"], 403, "registration_closed", 0, false],
-    ["closed, known user: still signed in", "closed", "github-id", [], 200, null, 0, false],
-    ["closed, login off the allowlist: the allowlist answer wins", "closed", "none", ["someone-else"], 403, "forbidden_github_login", 0, false],
-    ["open, new user without a public e-mail: provisioned", "open", "none", [], 200, null, 1, true],
-    ["closed, new user without a public e-mail: refused", "closed", "none", [], 403, "registration_closed", 0, true],
-    ["closed, known user without a public e-mail: still signed in", "closed", "github-id", [], 200, null, 0, true],
-  ])("%s", async (_name, value, existing, allowlist, status, error, created, noEmail) => {
-    setSwitch(value);
-    seed(existing);
-    if (noEmail) h.githubEmail = null;
-    h.allowlist.push(...allowlist);
-    const res = await post();
-    expect(res.status).toBe(status);
-    const body = (await res.json()) as { error?: string; apiToken?: string };
-    expect(body.error ?? null).toBe(error);
-    expect(Boolean(body.apiToken)).toBe(status === 200);
-    expect(h.created).toHaveLength(created);
-  });
-});
-
 // A GitHub login with no user of its own never links to a user by e-mail,
 // whatever that user's account is and whichever way the instance is set. The
 // rows are the accounts that held the address: a password registration, an SSO
 // account (no password, no GitHub id), and an account already tied to another
-// GitHub id. Both GitHub routes answer in their own form and write nothing.
+// GitHub id. The GitHub callback answers with its error page and writes nothing.
 describe("a GitHub login whose e-mail another user holds", () => {
   type Holder = "password" | "sso" | "other-github";
   const HOLDER_ROW: Record<Holder, Record<string, unknown>> = {
@@ -293,12 +257,6 @@ describe("a GitHub login whose e-mail another user holds", () => {
 
   const viaCallback = () =>
     authRouter.request("/github/callback?code=C&state=S", { headers: { Cookie: CALLBACK_COOKIES } });
-  const viaPilot = () =>
-    authRouter.request("/register-from-project-pilot", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ githubAccessToken: "gh-token" }),
-    });
 
   const REFUSED_AUDIT = (source: string) => [
     { action: "user.github_email_link_refused", payload: { userId: "u1", source } },
@@ -330,25 +288,6 @@ describe("a GitHub login whose e-mail another user holds", () => {
     });
   });
 
-  describe("POST /register-from-project-pilot", () => {
-    it.each(rows)("%s: 409 github_not_linked, account untouched, no token, audit without the address", async (_name, value, holder, githubEmail) => {
-      setSwitch(value);
-      seedHolder(holder);
-      h.githubEmail = githubEmail;
-      const before = structuredClone(h.users);
-      const res = await viaPilot();
-      expect(res.status).toBe(409);
-      const body = (await res.json()) as Record<string, unknown>;
-      expect(body.error).toBe("github_not_linked");
-      expect(typeof body.message).toBe("string");
-      expect(JSON.stringify(body).toLowerCase()).not.toContain("octo@example.com");
-      expect(body).not.toHaveProperty("apiToken");
-      expect(h.users).toEqual(before);
-      expect(h.created).toHaveLength(0);
-      expect(h.audit).toEqual(REFUSED_AUDIT("project-pilot"));
-    });
-  });
-
   // The address is free when the check runs and taken when the row is
   // written: the database refuses the insert and the answer is the same
   // refusal, not a 500.
@@ -367,38 +306,21 @@ describe("a GitHub login whose e-mail another user holds", () => {
       expect(h.audit).toEqual(REFUSED_AUDIT("github-callback"));
     });
 
-    it("project-pilot route: the same 409", async () => {
-      racing();
-      const res = await viaPilot();
-      expect(res.status).toBe(409);
-      expect(((await res.json()) as { error: string }).error).toBe("github_not_linked");
-      expect(h.created).toHaveLength(0);
-      expect(h.audit).toEqual(REFUSED_AUDIT("project-pilot"));
-    });
-
     // The second of two parallel first logins of one person: the row the first
     // one wrote carries this GitHub id, so it is no one else's account. Blind
     // lookups place the miss: githubId 1 / email 0 finds the row by address at
     // the check; githubId 1 / email 1 misses both and finds it after the
-    // insert failed. Both routes sign the person in to that one row.
-    it.each<[string, "callback" | "project-pilot", number, number]>([
-      ["callback, the address check finds the row of this GitHub id", "callback", 1, 0],
-      ["callback, the insert fails and the row of this GitHub id is there", "callback", 1, 1],
-      ["project-pilot, the address check finds the row of this GitHub id", "project-pilot", 1, 0],
-      ["project-pilot, the insert fails and the row of this GitHub id is there", "project-pilot", 1, 1],
-    ])("two first logins of the same GitHub user, %s: signed in, one row, no refusal", async (_name, route, blindGithubId, blindEmail) => {
+    // insert failed. The callback signs the person in to that one row.
+    it.each<[string, number, number]>([
+      ["callback, the address check finds the row of this GitHub id", 1, 0],
+      ["callback, the insert fails and the row of this GitHub id is there", 1, 1],
+    ])("two first logins of the same GitHub user, %s: signed in, one row, no refusal", async (_name, blindGithubId, blindEmail) => {
       h.users.push({ id: "u1", login: "octocat", githubId: "7", email: "octo@example.com", sessionEpoch: 0 });
       h.blind.githubId = blindGithubId;
       h.blind.email = blindEmail;
-      if (route === "callback") {
-        const res = await viaCallback();
-        expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
-        expect(hasSessionCookie(res)).toBe(true);
-      } else {
-        const res = await viaPilot();
-        expect(res.status).toBe(200);
-        expect(Boolean(((await res.json()) as { apiToken?: string }).apiToken)).toBe(true);
-      }
+      const res = await viaCallback();
+      expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
+      expect(hasSessionCookie(res)).toBe(true);
       expect(h.users).toHaveLength(1);
       expect(h.audit.map((e) => e.action)).not.toContain("user.github_email_link_refused");
     });
@@ -411,34 +333,20 @@ describe("a GitHub login whose e-mail another user holds", () => {
 describe("a GitHub login with a known GitHub id and an e-mail that differs from the account's", () => {
   const callback = () =>
     authRouter.request("/github/callback?code=C&state=S", { headers: { Cookie: CALLBACK_COOKIES } });
-  const pilot = () =>
-    authRouter.request("/register-from-project-pilot", {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ githubAccessToken: "gh-token" }),
-    });
   const own = () => ({ id: "u1", login: "octocat", githubId: "7", email: "old@example.com", sessionEpoch: 0 });
   const ownWithoutEmail = () => ({ id: "u1", login: "octocat", githubId: "7", email: null, sessionEpoch: 0 });
   const other = () => ({ id: "u2", login: "someone", email: "octo@example.com", passwordHash: "x:y", sessionEpoch: 0 });
 
-  it.each<[string, "callback" | "pilot", () => void, string]>([
-    // name, route, setup, e-mail the account ends with
-    ["address is free: the account keeps its own (callback)", "callback", () => h.users.push(own()), "old@example.com"],
-    ["address is free: the account keeps its own (project-pilot)", "pilot", () => h.users.push(own()), "old@example.com"],
-    ["address is free and the account has none: copied into the account (callback)", "callback", () => h.users.push(ownWithoutEmail()), "octo@example.com"],
-    ["address is free and the account has none: copied into the account (project-pilot)", "pilot", () => h.users.push(ownWithoutEmail()), "octo@example.com"],
-    ["address belongs to another user: the account keeps its own (callback)", "callback", () => h.users.push(own(), other()), "old@example.com"],
-    ["address belongs to another user: the account keeps its own (project-pilot)", "pilot", () => h.users.push(own(), other()), "old@example.com"],
-  ])("%s", async (_name, route, setup, endsWith) => {
+  it.each<[string, () => void, string]>([
+    // name, setup, e-mail the account ends with
+    ["address is free: the account keeps its own (callback)", () => h.users.push(own()), "old@example.com"],
+    ["address is free and the account has none: copied into the account (callback)", () => h.users.push(ownWithoutEmail()), "octo@example.com"],
+    ["address belongs to another user: the account keeps its own (callback)", () => h.users.push(own(), other()), "old@example.com"],
+  ])("%s", async (_name, setup, endsWith) => {
     setup();
-    const res = await (route === "callback" ? callback() : pilot());
-    if (route === "callback") {
-      expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
-      expect(hasSessionCookie(res)).toBe(true);
-    } else {
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as { userId: string }).userId).toBe("u1");
-    }
+    const res = await callback();
+    expect(res.headers.get("Location")).toBe("http://localhost:3000/home");
+    expect(hasSessionCookie(res)).toBe(true);
     expect(h.users.find((u) => u.id === "u1")!.email).toBe(endsWith);
     expect(h.users.find((u) => u.id === "u1")!.githubAccessToken).toBeTruthy();
     expect(h.users.filter((u) => u.id !== "u1" && u.id !== "u2")).toHaveLength(0);

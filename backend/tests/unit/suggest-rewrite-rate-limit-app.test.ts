@@ -22,10 +22,9 @@
  * scoping (mirrors every other path-keyed limiter already in app.ts), not a
  * gap introduced here.
  *
- * The last describe block is the same wiring proof for the six limiters on the
- * auth routes (register, register-from-project-pilot, login, github, sso,
- * whoami): no other test covers those app.ts lines, so removing one passes
- * every other suite.
+ * The last describe block is the same wiring proof for the five limiters on the
+ * auth routes (register, login, github, sso, whoami): no other test covers
+ * those app.ts lines, so removing one passes every other suite.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { Hono } from "hono";
@@ -107,7 +106,6 @@ describe("suggest-rewrite rate limit scoping (documents a known limitation)", ()
 // The wildcard rows use a concrete path under the pattern.
 const AUTH_LIMITERS: { line: string; method: "GET" | "POST"; path: string; max: number }[] = [
   { line: "/api/auth/register", method: "POST", path: "/api/auth/register", max: 5 },
-  { line: "/api/auth/register-from-project-pilot", method: "POST", path: "/api/auth/register-from-project-pilot", max: 10 },
   { line: "/api/auth/login", method: "POST", path: "/api/auth/login", max: 10 },
   { line: "/api/auth/github/*", method: "GET", path: "/api/auth/github/connect", max: 10 },
   { line: "/api/auth/sso/*", method: "GET", path: "/api/auth/sso/discover", max: 20 },

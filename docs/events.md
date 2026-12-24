@@ -10,13 +10,13 @@ Every action lands in `AuditLog` with a `payload: JSON` and an optional `actorId
 
 | Action | Emitted on |
 |---|---|
-| `user.registered` | First-party registration |
-| `user.login` | Successful login (email+password, GitHub OAuth, OIDC) |
 | `user.logout` | Explicit logout |
 | `user.sso_email_link_refused` | An SSO login matched an existing user by verified, claimed email (no identity for the `sub`) but the user is not a member of the connection's team; no session was issued and nothing was written. No `actorId`; payload `{ userId, teamId, connectionId }`, never the email or the `sub` |
-| `user.github_email_link_refused` | A GitHub login that no user is tied to reported an e-mail an existing user holds (GitHub callback or `POST /api/auth/register-from-project-pilot`); GitHub never links by e-mail, so no session was issued and nothing was written. No `actorId`; payload `{ userId, source }` with `source` `github-callback` or `project-pilot`, never the email |
+| `user.github_email_link_refused` | A GitHub login that no user is tied to reported an e-mail an existing user holds (GitHub callback); GitHub never links by e-mail, so no session was issued and nothing was written. No `actorId`; payload `{ userId, source }` with `source` `github-callback`, never the email |
 | `token.created` / `token.revoked` | Declared in the union for agent token mint and revoke; no code path writes them |
 | `token.renamed` | Agent token display name changed via `PATCH /api/agent-tokens/:id` (payload `{ tokenId, from, to }`) |
+
+Rows written before the sign-in route for project-pilot was removed can carry the actions `user.registered` and `user.login`, and `user.github_email_link_refused` rows from that time the `source` `project-pilot`; nothing writes these values now.
 
 ### Project lifecycle
 

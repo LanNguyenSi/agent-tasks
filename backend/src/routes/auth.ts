@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidate } from "../lib/z-validate.js";
 import type { AppVariables } from "../types/hono.js";
-import { config, hasGitHubOAuthConfigured, allowedGitHubLogins } from "../config/index.js";
+import { config, hasGitHubOAuthConfigured } from "../config/index.js";
 import {
   buildAuthorizationUrl,
   exchangeCodeForToken,
@@ -54,11 +54,6 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: z.email(),
   password: z.string().min(1),
-});
-
-const registerFromProjectPilotSchema = z.object({
-  githubAccessToken: z.string().min(1),
-  githubLogin: z.string().min(1).optional(),
 });
 
 const OAUTH_STATE_COOKIE = "oauth_state";
@@ -154,7 +149,7 @@ function redirectToAuthError(
 // it into its own answer and issues no session.
 function recordGitHubEmailLinkRefusal(
   err: GitHubEmailLinkRefusedError,
-  source: "github-callback" | "project-pilot",
+  source: "github-callback",
 ): void {
   logger.warn(
     { component: "oauth", phase: "email_link", source },
@@ -399,128 +394,6 @@ authRouter.get("/github/callback", async (c) => {
     return redirectToAuthError(c, "callback_failed");
   }
 });
-
-// ── Identity-broker registration (e.g. project-pilot) ────────────────────────
-//
-// A trusted broker (project-pilot) has already performed its own GitHub OAuth
-// dance with the user. It calls this endpoint to provision the user locally
-// and obtain an agent-tasks session token the broker can cache. The broker's
-// word is NOT trusted: we re-verify the access-token against GitHub so
-// agent-tasks remains sovereign — a compromised broker cannot impersonate
-// arbitrary users.
-//
-// Response shape `{ apiToken, userId, githubLogin }` is the shared contract
-// that sibling modules (project-forge, deploy-panel) must mirror. The
-// `apiToken` is a session JWT with a 7-day lifetime (see services/session.ts);
-// callers should handle 401 on expiry by re-invoking this endpoint.
-
-authRouter.post(
-  "/register-from-project-pilot",
-  zValidate("json", registerFromProjectPilotSchema),
-  async (c) => {
-    const body = c.req.valid("json");
-
-    let githubUser;
-    try {
-      githubUser = await fetchGitHubUser(body.githubAccessToken);
-    } catch (err) {
-      // Distinguish token rejection (GitHub said 401) from transient network
-      // failures — the latter should not force a user re-auth. We can't
-      // always tell from the thrown Error, but status-code-bearing messages
-      // do tell us, and anything else we treat as "upstream unavailable".
-      const message = (err as Error).message ?? "";
-      const isAuthFailure = /\b(401|403|404)\b/.test(message);
-      if (isAuthFailure) {
-        return c.json(
-          { error: "unauthorized", message: "GitHub access-token verification failed" },
-          401,
-        );
-      }
-      return c.json(
-        {
-          error: "upstream_unavailable",
-          message: "Could not reach GitHub to verify access-token; retry shortly",
-        },
-        503,
-      );
-    }
-
-    if (body.githubLogin && body.githubLogin !== githubUser.login) {
-      return c.json(
-        {
-          error: "unauthorized",
-          message: "Claimed githubLogin does not match verified GitHub identity",
-        },
-        401,
-      );
-    }
-
-    // Optional allowlist stop-gap: gate broker registration by
-    // ALLOWED_GITHUB_LOGINS when set. Empty = back-compat accept-all.
-    // Matches the sibling guard in deploy-panel (PR #57) and project-forge.
-    if (
-      allowedGitHubLogins.length > 0 &&
-      !allowedGitHubLogins.includes(githubUser.login)
-    ) {
-      return c.json(
-        {
-          error: "forbidden_github_login",
-          message: "This GitHub login is not permitted on this agent-tasks instance",
-        },
-        403,
-      );
-    }
-
-    // Distinguish first-provision from returning-login so the audit trail
-    // preserves the difference. The upsert itself is race-safe (keyed on
-    // githubId), but the pre-check may race with another concurrent
-    // registration; treat the "existed beforehand" signal as advisory.
-    const existed = await prisma.user.findUnique({
-      where: { githubId: String(githubUser.id) },
-      select: { id: true },
-    });
-
-    // On a closed instance a login that has no user yet stops here (the
-    // upsert refuses before it inserts); returning users pass.
-    let user;
-    try {
-      user = await upsertUserFromGitHub(githubUser, body.githubAccessToken);
-    } catch (err) {
-      if (err instanceof RegistrationClosedError) return registrationClosedResponse(c);
-      if (err instanceof GitHubEmailLinkRefusedError) {
-        recordGitHubEmailLinkRefusal(err, "project-pilot");
-        // No account detail in the answer: the broker's user signs in with the
-        // method they used before and connects GitHub in the settings.
-        return c.json(
-          {
-            error: "github_not_linked",
-            message:
-              "This GitHub account is not linked to a user here. Sign in with the method you used before, then connect GitHub in the settings.",
-          },
-          409,
-        );
-      }
-      throw err;
-    }
-    const apiToken = await createSessionToken(user.id, user.sessionEpoch, config.SESSION_SECRET);
-
-    void logAuditEvent({
-      action: existed ? "user.login" : "user.registered",
-      actorId: user.id,
-      payload: {
-        source: "project-pilot",
-        githubLogin: githubUser.login,
-        isNewUser: !existed,
-      },
-    });
-
-    return c.json({
-      apiToken,
-      userId: user.id,
-      githubLogin: githubUser.login,
-    });
-  },
-);
 
 // ── Current User ──────────────────────────────────────────────────────────────
 

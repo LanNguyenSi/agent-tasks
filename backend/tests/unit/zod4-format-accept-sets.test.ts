@@ -42,9 +42,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 // routes/auth.ts pulls in config (which process.exit()s on an unset
-// SESSION_SECRET) and the auth services at module load; stub them the same
-// way tests/register-from-project-pilot.test.ts does, so the registerSchema
-// cases below reach the REAL zValidate + registerSchema without a DB.
+// SESSION_SECRET) and the auth services at module load; stub them at their
+// module boundaries, so the registerSchema cases below reach the REAL
+// zValidate + registerSchema without a DB.
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
     user: { findUnique: vi.fn(), update: vi.fn(), create: vi.fn() },
@@ -70,10 +70,8 @@ vi.mock("../../src/config/index.js", () => ({
     CORS_ORIGINS: "http://localhost:3000",
     PORT: 3001,
     DATABASE_URL: "postgresql://test:test@localhost/test",
-    ALLOWED_GITHUB_LOGINS: "",
   },
   hasGitHubOAuthConfigured: true,
-  allowedGitHubLogins: [],
 }));
 
 import { createTaskSchema, updateTaskSchema } from "../../src/routes/tasks.js";
