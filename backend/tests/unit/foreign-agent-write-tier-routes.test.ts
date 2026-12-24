@@ -145,6 +145,8 @@ const pr = { taskId: TASK_ID, owner: "acme", repo: "thing" };
 const WRITE_ROUTES: Route[] = [
   { name: "task create", method: "POST", path: `/projects/${PROJECT_ID}/tasks`, body: { title: "T" } },
   { name: "task import", method: "POST", path: `/projects/${PROJECT_ID}/tasks/import`, body: { tasks: [{ title: "T" }] } },
+  { name: "PATCH", method: "PATCH", path: task, body: { branchName: "feat/x" } },
+  { name: "respec", method: "POST", path: `${task}/respec`, body: { description: "new text" }, task: { createdByAgentId: "token-1" } },
   { name: "creator-abandon", method: "POST", path: `${task}/creator-abandon`, body: {}, task: { createdByAgentId: "token-1" } },
   { name: "claim", method: "POST", path: `${task}/claim`, body: {} },
   { name: "start", method: "POST", path: `${task}/start`, body: {} },

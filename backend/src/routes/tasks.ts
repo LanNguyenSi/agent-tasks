@@ -5453,6 +5453,9 @@ taskRouter.patch("/tasks/:id", async (c) => {
     if (!actor.scopes.includes("tasks:update")) {
       return forbidden(c, "Missing scope: tasks:update");
     }
+    if (!(await requireProjectWrite(actor, task.projectId))) {
+      return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+    }
 
     // deliverableRepo is human-project-admin-only (ADR-0010 §5c): an agent
     // must never retarget its own task's merge-lifecycle ownership mid-flight.
@@ -6154,7 +6157,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
 // templateData was delete+recreate — losing the audit trail, comments, and
 // (for externalRef-idempotent producers) the create-time dedupe key. This
 // dedicated verb lets the task's own creator (or, with the project's
-// `allowNonCreatorRespec` flag, any agent with project access and
+// `allowNonCreatorRespec` flag, any agent with project write access and
 // tasks:update) correct EXACTLY those two fields while the task is still
 // open and unclaimed. It intentionally does NOT loosen the PATCH
 // /tasks/:id agent-lane blacklist (title/description/templateData/etc.
@@ -6244,10 +6247,15 @@ taskRouter.post("/tasks/:id/respec", zValidate("json", respecTaskValidator), asy
     return forbidden(c, "Access denied to this project");
   }
 
+  // Write-tier gate: PROJECT_VIEWER is read-only.
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
+
   if (actor.type === "agent") {
     // T-002/D6: while the task is still in "backlog" (unpromoted draft
     // space), the creator-only restriction is skipped entirely — any agent
-    // with project access and tasks:update may respec it, same as if
+    // with project write access and tasks:update may respec it, same as if
     // allowNonCreatorRespec were set, regardless of the project's actual
     // flag. Once promoted to "open" the ordinary creator-only /
     // allowNonCreatorRespec rule below applies unchanged.
@@ -6257,13 +6265,6 @@ taskRouter.post("/tasks/:id/respec", zValidate("json", respecTaskValidator), asy
         c,
         "Only the task's creator can respec it (a project admin can set allowNonCreatorRespec to relax this)",
       );
-    }
-  } else {
-    // Write-tier gate: PROJECT_VIEWER is read-only. Unlike the agent lane,
-    // write access alone is sufficient here — no creator check (see the
-    // block comment above this route).
-    if (!(await requireProjectWrite(actor, task.projectId))) {
-      return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
     }
   }
 
