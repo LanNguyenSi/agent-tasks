@@ -2327,7 +2327,7 @@ taskRouter.post("/tasks/pickup", async (c) => {
 //     `claimAndStart`, called by /start and, for agents, /transition. The
 //     deprecated /claim calls `decideWorkStart` and keeps its own claim write;
 //     it does not apply the single-active-claim limit.
-//   - finish: `finishClaimRefusal`, `reviewerConflictRefusal` and
+//   - finish: `finishClaimRefusal`, `reviewExitRefusal` and
 //     `groundingFinishRefusal`, called by /finish and, for agents, /transition.
 
 /**
@@ -8036,16 +8036,22 @@ taskRouter.post(
       actor.type === "agent" && !actor.scopes.includes("tasks:claim")
         ? forbidden(c, "Missing scope: tasks:claim, tasks:transition")
         : refuseAgentStart(c, task, actor);
+    // An agent that moves its own claimed task back to the initial state gives
+    // up the work claim: the write below clears it.
+    const isReturnByAgent =
+      actor.type === "agent" && held.work && !fromInitial && isInitialState(effectiveDef, status);
     if (actor.type === "agent") {
+      // Giving up a work claim needs the claim scope, as on /abandon. A caller
+      // without the work claim, such as the holder of the review lock, gives
+      // none up and is not asked for it.
+      if (isReturnByAgent && !actor.scopes.includes("tasks:claim")) {
+        return forbidden(c, "Missing scope: tasks:claim");
+      }
       if (task.status === "backlog") {
         // Answered before the edge lookup: no workflow has an edge out of `backlog`.
         const refusal = await workStartRefusal();
         if (refusal) return refusal;
       } else if (isWorkState(effectiveDef, previousStatus)) {
-        // The return to the initial state is an abandon and needs its scope.
-        if (isInitialState(effectiveDef, status) && !actor.scopes.includes("tasks:claim")) {
-          return forbidden(c, "Missing scope: tasks:claim");
-        }
         // An approval under a required distinct reviewer is left to the
         // distinct-reviewer gate below, which also records the refusal.
         const isGatedApproval =
@@ -8265,8 +8271,8 @@ taskRouter.post(
     //    reviewClaimedBy*/At; without this a raw /transition kickback leaves a
     //    stale review-claim until cleared elsewhere.
     //
-    // 3. An agent that moves its own claimed task back to the initial state:
-    //    clear the work-claim, as task_abandon does. A claim left on a task in
+    // 3. An agent that moves its own claimed task back to the initial state
+    //    (`isReturnByAgent` above, which also asked for the claim scope): clear the work-claim, as task_abandon does. A claim left on a task in
     //    the initial state makes every later start answer 409.
     //
     // 4. All other non-terminal transitions: leave both claims untouched.
@@ -8278,8 +8284,6 @@ taskRouter.post(
       !isTerminal &&
       status !== previousStatus &&
       isReviewState(effectiveDef, previousStatus);
-    const isReturnByAgent =
-      actor.type === "agent" && held.work && !fromInitial && isInitialState(effectiveDef, status);
     // Compare-and-swap on the state the checks above validated: the write
     // only lands while the row still has `previousStatus`, the status version
     // and the work claim / review lock it was read with (the distinct-reviewer

@@ -58,16 +58,20 @@ handler of a task that is not enrolled in Grounding.
 |---|---|---|
 | Out of the initial state | `task_start` | The `tasks:claim` scope next to `tasks:transition`, no other active claim (`409 already_claimed`), a promoted task (`403 backlog_not_promoted`), an unclaimed task, no review lock of its own under a distinct reviewer, no unresolved blocker (`409 blocked`) and enough confidence (`422 low_confidence` under `BLOCK`). The agent holds the work claim afterwards. The target is the requested state |
 | Out of a work stage | `task_finish`, `task_advance`, `task_abandon` | The work claim (`403 forbidden`) |
-| Back to the initial state from a work stage or review | `task_abandon`, for the scope | The `tasks:claim` scope next to `tasks:transition` (`403 forbidden`), in addition to the row for the state it leaves |
+| Back to the initial state from any other state | `task_abandon`, for the scope | In addition to the row for the state it leaves, the caller that holds the work claim, which it gives up with the move, needs the `tasks:claim` scope next to `tasks:transition` (`403 forbidden`). A caller without the work claim does not: the holder of the review lock returns a task from review with `tasks:transition` alone, as on `task_finish` with `request_changes` |
 | Out of a review-like state | `task_finish` | The review lock or the work claim (`403 forbidden`); a work claimant without the lock is refused with `403 forbidden` in a project that requires a distinct reviewer, and with `409 reviewer_conflict` while someone else holds the lock in a project that allows self-review |
 | Into a review-like or terminal state, not from review | `task_finish` | The debug-grounding finish gate (`409 grounding_required`, see [governance.md](governance.md#debug-grounding-finish-gate-opt-in)). An edge from the initial state straight into a terminal one does not classify the task, so the gate applies there only to a task that already carries the debug flavor |
-| Out of a terminal state (custom workflow) | none | No matching verb and no claim rule: the claim, the blockers and the single-claim limit are not checked |
+| Out of a terminal state (custom workflow) | none | No matching verb and no claim rule beyond the scope for giving up a held work claim: the claim, the blockers and the single-claim limit are not checked |
 
 The holder of a review lock on a task in a work stage is the exception to "same
 answer": `task_finish` answers `409 bad_state`, while `/transition` asks for the
 work claim (`403 forbidden` without it, and the move goes through with it). A
 move back to the initial state from a work stage leaves such a review lock in
-place, where `task_abandon` drops it.
+place, where `task_abandon` drops it. In a project that allows self-review, a
+work claimant without the lock can take a custom edge from review to the initial
+state, where `task_abandon` answers `409 bad_state` for a task in review and
+`task_finish` takes the first way back; a lock held by someone else still answers
+`409 reviewer_conflict`.
 
 A work claimant that moves its task back to the initial state gives up the work
 claim with the same write, as `task_abandon` does.

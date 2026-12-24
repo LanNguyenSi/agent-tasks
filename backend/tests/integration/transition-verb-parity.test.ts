@@ -21,7 +21,7 @@ import type { AppVariables } from "../../src/types/hono.js";
 import type { Actor } from "../../src/types/auth.js";
 import { groundingPostgres } from "../helpers/grounding-postgres.js";
 
-const shared = vi.hoisted(() => ({ db: undefined as PrismaClient | undefined }));
+const shared = vi.hoisted(() => ({ db: undefined as PrismaClient | undefined, githubToken: null as string | null }));
 
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: new Proxy(
@@ -55,13 +55,20 @@ vi.mock("../../src/services/self-merge-notice.js", () => ({
 }));
 vi.mock("../../src/services/github-merge.js", () => ({ performPrMerge: vi.fn() }));
 vi.mock("../../src/services/github-delegation.js", () => ({
-  findDelegationUser: vi.fn().mockResolvedValue(null),
+  findDelegationUser: async () => (shared.githubToken ? { githubAccessToken: shared.githubToken } : null),
+}));
+// GitHub never answers; only a call with a delegation token gets this far.
+vi.mock("../../src/services/github-checks.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/github-checks.js")>()),
+  fetchCheckRunStatus: async () => {
+    throw new Error("GitHub did not answer");
+  },
 }));
 // The evidence ledger lives on the backend host's file system. One session id
-// has an entry, every other one has none.
+// has an entry, every other one has none. A new session gets the former.
 vi.mock("../../src/services/grounding-client.js", () => ({
   getGroundingClient: () => ({
-    start: async () => null,
+    start: async () => ({ sessionId: "session-with-entry", sessionState: {} }),
     getLedgerSummary: async (sessionId: string) => ({ entryCount: sessionId === "session-with-entry" ? 1 : 0 }),
   }),
 }));
@@ -129,11 +136,16 @@ const ADMIN_START = {
   ...BRANCH_GATED_START,
   transitions: [{ from: "open", to: "in_progress", requiredRole: "ADMIN" }, ...BRANCH_GATED_START.transitions.slice(1)],
 };
-/** Edges that stay on the initial state and that lead from review back to it. */
+/**
+ * Edges that stay on the initial state and that lead back to it: from review,
+ * where it is the only way back, and from the end.
+ */
 const LOOPED = {
   ...BRANCH_GATED_START,
-  transitions: [{ from: "open", to: "open" }, { from: "review", to: "open" }, ...BRANCH_GATED_START.transitions],
+  transitions: [{ from: "open", to: "open" }, { from: "review", to: "open" }, { from: "done", to: "open" }, ...BRANCH_GATED_START.transitions],
 };
+/** An agent that may change a status but neither take nor give up a claim. */
+const NO_CLAIM_SCOPE = ["tasks:read", "tasks:transition"];
 
 /** Who holds a claim: the calling agent, another agent, or the human admin. */
 type Holder = "caller" | "other" | "admin" | null;
@@ -146,8 +158,12 @@ interface Seed {
   review?: Holder;
   /** An open task that blocks the one under test. */
   blocked?: boolean;
-  /** The caller holds the work claim of another task in progress. */
-  busy?: boolean;
+  /** The caller holds the claim of another task: its work, or its review. */
+  busy?: "work" | "review";
+  /** The task was created with grounding switched off. */
+  groundingOff?: boolean;
+  /** The project has a GitHub delegation, and GitHub does not answer. */
+  githubDown?: boolean;
   scopes?: string[];
 }
 
@@ -157,8 +173,10 @@ interface Outcome {
   error?: string;
   /** The rules named in `skippedGates` of a success. */
   skipped?: string[];
+  /** Further fields of the answer. */
+  answer?: Record<string, unknown>;
   /** The task row afterwards; without it the row must be as it was seeded. */
-  after?: { status: string; work: Holder; review?: Holder; debugFlavor?: boolean };
+  after?: { status: string; work: Holder; review?: Holder; debugFlavor?: boolean; session?: string | null };
 }
 
 async function seedWorld(seed: Seed) {
@@ -208,31 +226,36 @@ async function seedWorld(seed: Seed) {
     reviewClaimedAt: seed.review ? new Date() : null,
     ...seed.task,
   });
+  if (seed.groundingOff) {
+    await db.groundingCohort.create({ data: { taskId, projectId, mode: "OFF", protected: false, provenance: "historical" } });
+  }
   if (seed.blocked) {
     const blocker = await newTask({ title: "Blocker" });
     await db.task.update({ where: { id: taskId }, data: { blockedBy: { connect: { id: blocker } } } });
   }
   if (seed.busy) {
-    await newTask({ status: "in_progress", claimedByAgentId: caller.tokenId, claimedAt: new Date() });
+    await newTask(seed.busy === "work"
+      ? { status: "in_progress", claimedByAgentId: caller.tokenId, claimedAt: new Date() }
+      : { status: "review", reviewClaimedByAgentId: caller.tokenId, reviewClaimedAt: new Date() });
   }
 
   const holderOf = (agentId: string | null, userId: string | null): Holder =>
     agentId === caller.tokenId ? "caller" : agentId === other.tokenId ? "other" : userId === adminId ? "admin" : null;
   const read = async () => {
     const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    const metadata = row.metadata as { debugFlavor?: boolean; groundingSessionId?: string } | null;
     return {
       status: row.status,
       work: holderOf(row.claimedByAgentId, row.claimedByUserId),
       review: holderOf(row.reviewClaimedByAgentId, row.reviewClaimedByUserId),
-      debugFlavor: (row.metadata as { debugFlavor?: boolean } | null)?.debugFlavor === true,
+      debugFlavor: metadata?.debugFlavor === true,
+      session: metadata?.groundingSessionId ?? null,
     };
   };
   return { taskId, caller, admin, read };
 }
 
-async function expectOutcome(seed: Seed, by: "caller" | "admin", path: string, body: Record<string, unknown>, expected: Outcome) {
-  const world = await seedWorld(seed);
-  const before = await world.read();
+async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" | "admin", path: string, body: Record<string, unknown>) {
   const app = new Hono<{ Variables: AppVariables }>();
   app.use("*", async (c, next) => {
     c.set("actor", world[by]);
@@ -240,20 +263,30 @@ async function expectOutcome(seed: Seed, by: "caller" | "admin", path: string, b
     await next();
   });
   app.route("/", taskRouter);
-  const res = await app.request(`/tasks/${world.taskId}/${path}`, {
+  return app.request(`/tasks/${world.taskId}/${path}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  const { error, skippedGates } = (await res.json()) as { error?: string; skippedGates?: { rule: string }[] };
+}
+
+async function expectOutcome(seed: Seed, by: "caller" | "admin", path: string, body: Record<string, unknown>, expected: Outcome) {
+  const world = await seedWorld(seed);
+  const before = await world.read();
+  shared.githubToken = seed.githubDown ? "token" : null;
+  const res = await send(world, by, path, body);
+  const answered = (await res.json()) as { error?: string; skippedGates?: { rule: string }[] };
+  const { error, skippedGates } = answered;
   expect({ code: res.status, error, skipped: skippedGates?.map((gate) => gate.rule) }).toEqual({
     code: expected.code,
     error: expected.error,
     skipped: expected.skipped,
   });
+  expect(answered).toMatchObject(expected.answer ?? {});
   expect(await world.read()).toEqual(
-    expected.after ? { review: null, debugFlavor: before.debugFlavor, ...expected.after } : before,
+    expected.after ? { review: null, debugFlavor: before.debugFlavor, session: before.session, ...expected.after } : before,
   );
+  return world;
 }
 
 interface ParityRow extends Seed, Outcome {
@@ -277,27 +310,39 @@ const PARITY: ParityRow[] = [
     code: 200, after: { status: "in_progress", work: "caller" } },
   { name: "open -> in_progress records the debug flavor", to: "in_progress", verb: "start",
     task: { title: "Investigate the login outage" },
+    code: 200, after: { status: "in_progress", work: "caller", debugFlavor: true, session: "session-with-entry" } },
+  { name: "open -> in_progress with grounding off for the task starts no session", to: "in_progress", verb: "start",
+    task: { title: "Investigate the login outage" }, groundingOff: true,
     code: 200, after: { status: "in_progress", work: "caller", debugFlavor: true } },
   { name: "open -> in_progress below the confidence threshold under BLOCK", to: "in_progress", verb: "start",
     project: { enforcementMode: "BLOCK" }, code: 422, error: "low_confidence" },
   { name: "open -> in_progress with an unresolved blocker", to: "in_progress", verb: "start",
     blocked: true, code: 409, error: "blocked" },
   { name: "open -> in_progress by an agent with another work claim", to: "in_progress", verb: "start",
-    busy: true, code: 409, error: "already_claimed" },
+    busy: "work", code: 409, error: "already_claimed", answer: { activeClaim: { role: "author" } } },
+  { name: "open -> in_progress by an agent with another review claim", to: "in_progress", verb: "start",
+    busy: "review", code: 409, error: "already_claimed", answer: { activeClaim: { role: "reviewer" } } },
+  { name: "open -> in_progress on a blocked task a human has claimed", to: "in_progress", verb: "start",
+    work: "admin", blocked: true, code: 409, error: "conflict" },
+  { name: "open -> in_progress while a merge holds the task", to: "in_progress", verb: "start",
+    task: { mergeReservedAt: new Date() }, code: 409, error: "merge_in_progress" },
   { name: "open -> in_progress on a blocked task another agent has claimed", to: "in_progress", verb: "start",
     work: "other", blocked: true, code: 409, error: "conflict" },
   { name: "open -> in_progress by the review holder under a distinct reviewer", to: "in_progress", verb: "start",
     project: DISTINCT_REVIEWER, review: "caller", code: 409, error: "bad_state" },
   { name: "open -> in_progress with an unmet workflow gate", to: "in_progress", verb: "start",
     workflow: BRANCH_GATED_START, code: 422, error: "precondition_failed" },
+  { name: "open -> in_progress while GitHub does not answer names the reason", to: "in_progress", verb: "start",
+    project: { githubRepo: "acme/thing" }, workflow: CI_GATED_START, task: PR, githubDown: true, code: 422, error: "precondition_failed",
+    answer: { message: expect.stringContaining("(Rule evaluation error)"), failed: [{ rule: "ciGreen", error: "Rule evaluation error" }] } },
   { name: "open -> in_progress over an edge that asks for a role", to: "in_progress", verb: "start",
     workflow: ADMIN_START, code: 403, error: "forbidden" },
   { name: "open -> in_progress without the claim scope", to: "in_progress", verb: "start",
-    scopes: ["tasks:read", "tasks:transition"], code: 403, error: "forbidden" },
+    scopes: NO_CLAIM_SCOPE, code: 403, error: "forbidden" },
   { name: "backlog -> in_progress", to: "in_progress", verb: "start",
     task: { status: "backlog" }, code: 403, error: "backlog_not_promoted" },
   { name: "backlog -> in_progress by an agent with another work claim", to: "in_progress", verb: "start",
-    task: { status: "backlog" }, busy: true, code: 409, error: "already_claimed" },
+    task: { status: "backlog" }, busy: "work", code: 409, error: "already_claimed" },
 
   // Between work stages.
   { name: "spec -> implement by the work claimant", to: "implement", verb: "advance",
@@ -310,7 +355,9 @@ const PARITY: ParityRow[] = [
   { name: "in_progress -> review by the work claimant", to: "review", verb: "finish",
     task: inProgress, work: "caller", code: 200, after: { status: "review", work: "caller" } },
   { name: "in_progress -> review by the work claimant needs no claim scope", to: "review", verb: "finish",
-    scopes: ["tasks:read", "tasks:transition"], task: inProgress, work: "caller", code: 200, after: { status: "review", work: "caller" } },
+    scopes: NO_CLAIM_SCOPE, task: inProgress, work: "caller", code: 200, after: { status: "review", work: "caller" } },
+  { name: "in_progress -> review by the work claimant leaves another agent's review lock", to: "review", verb: "finish",
+    task: inProgress, work: "caller", review: "other", code: 200, after: { status: "review", work: "caller", review: "other" } },
   { name: "in_progress -> review without the work claim", to: "review", verb: "finish",
     task: inProgress, work: "other", code: 403, error: "forbidden" },
   { name: "in_progress -> review without a pull request", to: "review", verb: "finish",
@@ -331,7 +378,7 @@ const PARITY: ParityRow[] = [
   { name: "in_progress -> open without the work claim", to: "open", verb: "abandon",
     task: inProgress, work: "other", code: 403, error: "forbidden" },
   { name: "in_progress -> open by the work claimant without the claim scope", to: "open", verb: "abandon",
-    scopes: ["tasks:read", "tasks:transition"], task: inProgress, work: "caller", code: 403, error: "forbidden" },
+    scopes: NO_CLAIM_SCOPE, task: inProgress, work: "caller", code: 403, error: "forbidden" },
 
   // Out of review.
   { name: "review -> done by the reviewer with the lock", to: "done", verb: "finish", body: APPROVE,
@@ -349,12 +396,17 @@ const PARITY: ParityRow[] = [
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
   { name: "review -> done by the work claimant while a reviewer holds the lock", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "caller", review: "other", code: 409, error: "reviewer_conflict" },
+  { name: "review -> done by the work claimant while a human holds the lock", to: "done", verb: "finish", body: APPROVE,
+    task: inReview, work: "caller", review: "admin", code: 409, error: "reviewer_conflict" },
   { name: "review -> done by an agent with both claims where self-review is allowed", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "caller", review: "caller", code: 200, after: { status: "done", work: null } },
   { name: "review -> in_progress by the work claimant under a distinct reviewer", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", code: 403, error: "forbidden" },
   { name: "review -> in_progress by the work claimant under a distinct reviewer that holds the lock", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
+  { name: "review -> open by the reviewer with the lock, without the claim scope, keeps the author's claim", to: "open", verb: "finish", body: REQUEST_CHANGES,
+    project: DISTINCT_REVIEWER, workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, work: "other", review: "caller",
+    code: 200, after: { status: "open", work: "other" } },
   { name: "review -> done without any claim", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "other", code: 403, error: "forbidden" },
   { name: "review -> in_progress without any claim", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
@@ -362,13 +414,36 @@ const PARITY: ParityRow[] = [
 ];
 
 describe("a status change by an agent: /transition answers like the v2 verb", () => {
-  describe.each(PARITY)("$name", ({ name: _name, to, verb, body, code, error, skipped, after, ...seed }) => {
+  describe.each(PARITY)("$name", ({ name: _name, to, verb, body, code, error, skipped, answer, after, ...seed }) => {
     it.each([
       ["transition", { status: to }],
       [verb, body ?? {}],
     ])("/%s", async (path, payload) => {
-      await expectOutcome(seed, "caller", path, payload, { code, error, skipped, after });
+      await expectOutcome(seed, "caller", path, payload, { code, error, skipped, answer, after });
     });
+  });
+
+  it.each([["start", {}], ["transition", { status: "in_progress" }]])("/%s of a task that is gone after its claim was written", async (path, body) => {
+    const world = await seedWorld({});
+    await db.$executeRawUnsafe(`CREATE FUNCTION drop_task() RETURNS trigger AS $$ BEGIN DELETE FROM tasks WHERE id = NEW.id; RETURN NULL; END $$ LANGUAGE plpgsql`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER drop_task AFTER UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${world.taskId}') EXECUTE FUNCTION drop_task()`);
+    try {
+      expect((await send(world, "caller", path, body)).status).toBe(404);
+    } finally {
+      await db.$executeRawUnsafe("DROP FUNCTION drop_task CASCADE");
+    }
+  });
+});
+
+/** A start needs an edge out of the initial state, which /transition is asked for by name. */
+describe("a workflow without an edge out of the initial state", () => {
+  const STUCK = { ...BRANCH_GATED_START, transitions: BRANCH_GATED_START.transitions.slice(1) };
+  it.each([
+    { path: "start", body: {}, code: 409, error: "bad_state" },
+    { path: "claim", body: {}, code: 400, error: "bad_request" },
+    { path: "transition", body: { status: "in_progress" }, code: 400, error: "bad_request" },
+  ])("/$path is refused", async ({ path, body, code, error }) => {
+    await expectOutcome({ workflow: STUCK }, "caller", path, body, { code, error });
   });
 });
 
@@ -396,9 +471,13 @@ const TRANSITION_ONLY: TransitionRow[] = [
   { name: "an agent's edge from the initial state to itself takes no claim", by: "caller", body: { status: "open" },
     workflow: LOOPED, code: 200, after: { status: "open", work: null } },
   { name: "an agent's edge from the initial state to itself keeps the claim it holds", by: "caller", body: { status: "open" },
-    workflow: LOOPED, work: "caller", code: 200, after: { status: "open", work: "caller" } },
-  { name: "a reviewer's move from review to the initial state keeps the author's claim", by: "caller", body: { status: "open" },
-    workflow: LOOPED, task: inReview, work: "other", review: "caller", code: 200, after: { status: "open", work: "other" } },
+    workflow: LOOPED, scopes: NO_CLAIM_SCOPE, work: "caller", code: 200, after: { status: "open", work: "caller" } },
+  { name: "a work claimant's move from review to the initial state gives the claim back", by: "caller", body: { status: "open" },
+    workflow: LOOPED, task: inReview, work: "caller", code: 200, after: { status: "open", work: null } },
+  { name: "a work claimant's move from review to the initial state needs the claim scope", by: "caller", body: { status: "open" },
+    workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, work: "caller", code: 403, error: "forbidden" },
+  { name: "a work claimant's move from a terminal state to the initial one needs the claim scope", by: "caller", body: { status: "open" },
+    workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: { ...PR, status: "done" }, work: "caller", code: 403, error: "forbidden" },
   { name: "an agent cannot force", by: "caller", body: { status: "review", force: true, forceReason: "no pull request" },
     task: { status: "in_progress" }, work: "caller", code: 403, error: "forbidden" },
 
@@ -424,7 +503,7 @@ describe("POST /tasks/:id/transition beyond the v2 verbs", () => {
   });
 });
 
-describe("the audit trail of an agent's /transition", () => {
+describe("the audit trail", () => {
   const events = () => vi.mocked(logAuditEvent).mock.calls.map(([event]) => ({ action: event.action, payload: event.payload }));
 
   it.each([
@@ -438,7 +517,32 @@ describe("the audit trail of an agent's /transition", () => {
     expect(events()).toContainEqual({ action: "task.transitioned", payload: expect.objectContaining({ to, actorType: "agent" }) });
   });
 
-  it("a work claimant's approval under a distinct reviewer records the refusal", async () => {
+  it("a move into review on /transition records the status change and nothing else", async () => {
+    await expectOutcome({ task: inProgress, work: "caller" }, "caller", "transition", { status: "review" },
+      { code: 200, after: { status: "review", work: "caller" } });
+    expect(events()).toEqual([{ action: "task.transitioned", payload: { from: "in_progress", to: "review", actorType: "agent" } }]);
+  });
+
+  it.each(["caller", "admin"] as const)("/start by the %s records who claimed and the branch it stored", async (by) => {
+    const { caller, admin } = await expectOutcome({}, by, "start", { branchName: "feat/y" }, { code: 200, after: { status: "in_progress", work: by } });
+    const human = by === "admin";
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      action: "task.claimed",
+      actorId: human ? admin.userId : undefined,
+      payload: { actorType: human ? "human" : "agent", actorId: human ? admin.userId : caller.tokenId, via: "task_start", foldedBranchName: "feat/y" },
+    }));
+  });
+
+  it("a start on /transition names the gates it skipped", async () => {
+    await expectOutcome({ project: { githubRepo: "acme/thing" }, workflow: CI_GATED_START, task: { ...PR, deliverableRepo: "acme/other" } }, "caller", "transition",
+      { status: "in_progress" }, { code: 200, skipped: ["ciGreen"], after: { status: "in_progress", work: "caller" } });
+    expect(events()).toContainEqual({
+      action: "task.transitioned",
+      payload: expect.objectContaining({ skippedGates: [expect.objectContaining({ rule: "ciGreen" })] }),
+    });
+  });
+
+  it("a work claimant's approval on /transition under a distinct reviewer records the refusal", async () => {
     await expectOutcome({ project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other" }, "caller", "transition",
       { status: "done" }, { code: 403, error: "forbidden" });
     expect(events()).toEqual([

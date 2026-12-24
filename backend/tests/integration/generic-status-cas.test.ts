@@ -301,6 +301,19 @@ describe.each([
   });
 });
 
+describe("POST /tasks/:id/start against a real database", () => {
+  it("a caller that loses the write role between the read and the claim is refused: 403, no claim", async () => {
+    const taskId = await seedTask();
+    accessMocks.requireProjectWrite.mockResolvedValueOnce(true).mockResolvedValue(false);
+
+    const res = await makeApp(human).request(`/tasks/${taskId}/start`, { method: "POST", headers: PATCH_HEADERS, body: "{}" });
+
+    expect(res.status).toBe(403);
+    const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(row).toMatchObject({ status: "open", claimedByUserId: null });
+  });
+});
+
 describe("PATCH /tasks/:id carrying an unchanged status", () => {
   it("an echoed status does not write over a concurrent demote: 409, and the other fields are not applied either", async () => {
     const taskId = await seedTask();

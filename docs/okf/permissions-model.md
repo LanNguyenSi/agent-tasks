@@ -49,7 +49,7 @@ sources:
 
 - `tasks:read`: `/tasks/pickup`, `/tasks/:id/instructions`, `/tasks/:id/suggest-rewrite`, and the attachment and artifact reads. The task list, `/tasks/claimable` and `GET /tasks/:id` check project access only.
 - `tasks:create`: task create and import.
-- `tasks:claim`: `/tasks/:id/claim`, `/tasks/:id/abandon`, and, together with `tasks:transition`, `/tasks/:id/start` and a `/tasks/:id/transition` out of the initial state or `backlog`, or back to the initial state from a work or review-like state.
+- `tasks:claim`: `/tasks/:id/claim`, `/tasks/:id/abandon`, and, together with `tasks:transition`, `/tasks/:id/start` and a `/tasks/:id/transition` out of the initial state or `backlog`, or back to the initial state when the caller holds the work claim and so gives it up.
 - `tasks:transition`: `/finish`, `/advance`, `/submit-pr`, `/transition`, `/review`, `/review/claim`, and the PR merge route of `backend/src/routes/github.ts` together with `github:pr_merge`.
 - `tasks:update`: `PATCH /tasks/:id`, `/respec`, `/creator-abandon`, artifact create and delete, and the PR create route of `backend/src/routes/github.ts` together with `github:pr_create`.
 - `tasks:comment`: task comments and the PR comment route of `backend/src/routes/github.ts`.
