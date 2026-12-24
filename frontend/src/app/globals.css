@@ -1400,7 +1400,10 @@ input[type="checkbox"] {
 
 .modal-card {
   width: min(860px, 100%);
-  max-height: calc(100vh - 2rem);
+  /* Relative to the fixed overlay, not 100vh: phones measure 100vh without
+     the browser bars, so a centered 100vh card pushes its header (and the
+     close button) off the visible screen. */
+  max-height: 100%;
   overflow: auto;
   background: var(--surface-raised);
   border: 1px solid var(--border-strong);
@@ -1484,6 +1487,8 @@ input[type="checkbox"] {
      actually scroll instead of pushing the card past its max-height. */
   min-height: 0;
   overflow: auto;
+  /* Reaching the end must not scroll the page behind the dialog. */
+  overscroll-behavior: contain;
   /* Reserve the scrollbar gutter so content doesn't shift horizontally
      when a tall modal crosses the overflow threshold (e.g. "Show more").
      Gracefully ignored by browsers that don't support it. */
@@ -1747,6 +1752,12 @@ input[type="checkbox"] {
   }
   .modal-header {
     padding: var(--space-3) var(--space-2) var(--space-3) var(--space-4);
+  }
+  /* Finger-sized targets; the icons keep their size. */
+  .modal-close,
+  .modal-maximize {
+    width: 44px;
+    height: 44px;
   }
   .modal-body {
     padding: var(--space-3) var(--space-4) var(--space-4);
