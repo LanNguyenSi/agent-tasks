@@ -1606,7 +1606,7 @@ export const openApiSpec = {
             },
           },
           "403": {
-            description: "Missing scope, no project access, or not the task's creator (and allowNonCreatorRespec is not set)",
+            description: "Missing scope, no project write access, or not the task's creator (and allowNonCreatorRespec is not set)",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },

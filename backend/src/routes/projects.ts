@@ -102,7 +102,7 @@ const updateProjectSchema = createProjectSchema.partial().omit({ teamId: true, s
   requireGroundingForDebug: z.boolean().optional(),
   // Respec verb (POST /api/tasks/:id/respec). Default false: only the
   // task's own creator may respec it. True relaxes that to any agent with
-  // project access and the tasks:update scope. See routes/tasks.ts.
+  // project write access and the tasks:update scope. See routes/tasks.ts.
   allowNonCreatorRespec: z.boolean().optional(),
   // M4 (task fc4f2dc7): opt-in gate for the LLM-advisory "Suggest
   // improvement" rewrite helper (POST /tasks/:id/suggest-rewrite). Default
