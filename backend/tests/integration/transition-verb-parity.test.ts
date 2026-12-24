@@ -309,6 +309,8 @@ const PARITY: ParityRow[] = [
   // Into review.
   { name: "in_progress -> review by the work claimant", to: "review", verb: "finish",
     task: inProgress, work: "caller", code: 200, after: { status: "review", work: "caller" } },
+  { name: "in_progress -> review by the work claimant needs no claim scope", to: "review", verb: "finish",
+    scopes: ["tasks:read", "tasks:transition"], task: inProgress, work: "caller", code: 200, after: { status: "review", work: "caller" } },
   { name: "in_progress -> review without the work claim", to: "review", verb: "finish",
     task: inProgress, work: "other", code: 403, error: "forbidden" },
   { name: "in_progress -> review without a pull request", to: "review", verb: "finish",
