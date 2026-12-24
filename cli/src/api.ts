@@ -751,8 +751,9 @@ export async function releaseReview(config: Config, taskId: string): Promise<Tas
 // ── GitHub delegation ───────────────────────────────────────────────────────
 //
 // These three endpoints delegate GitHub operations (PR create/merge/comment)
-// to a team member with `allowAgentPr*` consent. The server resolves the
-// delegation user at call time — CLI just forwards the request.
+// to the user who created the agent token, who must be a team member with
+// GitHub connected and the matching `allowAgentPr*` consent. The server resolves
+// that user at call time. The CLI just forwards the request.
 
 export interface PullRequestRef {
   number: number;

@@ -153,8 +153,8 @@ export const NO_EFFECTIVE_REPO_ERROR = "no_effective_repo";
 /**
  * Fail-closed counterpart of the "no binding, accept anything" branches in
  * `checkOwnerRepoMatchesProject`. The server-side PR create and PR comment
- * routes act with a team member's delegated GitHub token on a body-supplied
- * `owner/repo`; with no effective repo (or one that does not parse) there is
+ * routes act with the delegated GitHub token of the acting user (for an agent
+ * token, its creator) on a body-supplied `owner/repo`; with no effective repo (or one that does not parse) there is
  * nothing to compare that target against, so the routes refuse instead of
  * accepting any repository the delegated token can reach.
  *

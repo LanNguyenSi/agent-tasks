@@ -119,15 +119,20 @@ export const RULE_EVALUATORS: Record<TransitionRule, Evaluator> = {
   },
 };
 
+// The GitHub-backed rules ask GitHub only with the acting user's own
+// delegation, so their refusals say whose consent is needed and where to set it.
+const OWN_DELEGATION_HINT =
+  "The check runs only when the acting user (for an agent token, its creator) is a team member with GitHub connected and 'Allow agents to create PRs on my behalf' enabled under Settings.";
+
 export const RULE_MESSAGES: Record<TransitionRule, string> = {
   branchPresent:
     "No branch recorded on this task. PATCH /api/tasks/:id with branchName first.",
   prPresent:
     "No pull request recorded on this task. Create the PR (via /api/github/pull-requests or PATCH prUrl/prNumber) first.",
   ciGreen:
-    "CI is not green on the PR. Every check run must end in success (or neutral/skipped). If GitHub is unreachable or no delegation user is available, this rule fails closed — retry or use admin force.",
+    `CI is not confirmed green on the PR. Every check run must end in success (or neutral/skipped). ${OWN_DELEGATION_HINT} If GitHub is unreachable the rule also fails closed: retry or use admin force.`,
   prMerged:
-    "PR is not merged yet. The pull request on this task must be in the closed-merged state. Open PRs, rejected PRs, and API errors all block — merge the PR or use admin force.",
+    `PR is not confirmed as merged. The pull request on this task must be in the closed-merged state; open PRs, rejected PRs, and API errors all block. ${OWN_DELEGATION_HINT} Otherwise merge the PR or use admin force.`,
 };
 
 export interface RuleCatalogEntry {
@@ -156,14 +161,14 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     id: "ciGreen",
     label: "CI is green",
     description:
-      "Queries the GitHub Check Runs API for the task's PR head SHA. Passes only when every check run is completed successfully (or neutral/skipped). Fails closed on network errors, missing PR, or missing GitHub delegation — admin force is the escape.",
+      "Queries the GitHub Check Runs API for the task's PR head SHA. Passes only when every check run is completed successfully (or neutral/skipped). Fails closed on network errors, a missing PR, or when the acting user (for an agent token, its creator) has no own GitHub delegation with PR creation consent; admin force is the escape.",
     failureMessage: RULE_MESSAGES.ciGreen,
   },
   {
     id: "prMerged",
     label: "PR is merged",
     description:
-      "Queries the GitHub Pull Request API for the task's PR. Passes only when the PR is in the closed-merged state. Open PRs (including drafts — a draft is just `state=open`) and closed-unmerged (rejected) PRs all block. Fails closed on network errors or missing delegation — admin force is the escape. Pairs naturally with prPresent on the same transition.",
+      "Queries the GitHub Pull Request API for the task's PR. Passes only when the PR is in the closed-merged state. Open PRs (including drafts, which are just `state=open`) and closed-unmerged (rejected) PRs all block. Fails closed on network errors or when the acting user (for an agent token, its creator) has no own GitHub delegation with PR creation consent; admin force is the escape. Pairs naturally with prPresent on the same transition.",
     failureMessage: RULE_MESSAGES.prMerged,
   },
 ];

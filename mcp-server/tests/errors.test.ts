@@ -423,8 +423,8 @@ describe("mapBackendError catalog", () => {
     expect(detailFailed).toEqual([
       { rule: "branchPresent", message: "record the branch via task_submit_pr" },
       { rule: "prPresent", message: "create the PR then task_submit_pr" },
-      { rule: "ciGreen", message: "wait for CI to pass on the PR" },
-      { rule: "prMerged", message: "merge the PR first" },
+      { rule: "ciGreen", message: "wait for CI to pass; the check needs the token creator's GitHub delegation (Settings)" },
+      { rule: "prMerged", message: "merge the PR first; the check needs the token creator's GitHub delegation (Settings)" },
     ]);
     expect(err.error.detail?.totalFailed).toBe(4);
     const serialized = serializeResult(err);
@@ -849,7 +849,7 @@ describe("mapBackendError catalog", () => {
     expect(err.error.code).toBe("precondition_failed");
     expect(err.error.message).toBe(message);
     expect(err.error.recipe).toBe(
-      "a gate on this edge is not met: for branchPresent or prPresent, push a commit, open a draft PR (`gh pr create --draft`) and call task_submit_pr, then retry task_advance; for ciGreen or prMerged wait for CI or the merge",
+      "a gate on this edge is not met: for branchPresent or prPresent, push a commit, open a draft PR (`gh pr create --draft`) and call task_submit_pr, then retry task_advance; for ciGreen or prMerged wait for CI or merge (token creator's consent)",
     );
     expect(err.error.recipe.length).toBeLessThanOrEqual(240);
     expect(err.error.allowedNext).toEqual(["task_submit_pr", "task_advance", "tasks_get"]);

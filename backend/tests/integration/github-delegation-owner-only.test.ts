@@ -179,6 +179,24 @@ describe("a member without own consent", () => {
     expect({ status: res.status, error: res.body.error, sentWith }).toEqual({ status: 403, error, sentWith: [] });
   });
 
+  it("is told that a GitHub gate needs their own consent, and nothing is sent", async () => {
+    const { taskId, sent } = await fixture(false, "own agent token");
+    const task = await db.task.update({ where: { id: taskId }, data: { status: "review", prNumber: PR_NUMBER } });
+    const definition = {
+      states: [
+        { name: "review", label: "Review", terminal: false },
+        { name: "done", label: "Done", terminal: true },
+      ],
+      transitions: [{ from: "review", to: "done", requires: ["prMerged"] }],
+    };
+    await db.workflow.create({ data: { projectId: task.projectId, name: "w", isDefault: true, definition } });
+    const res = await post(`/tasks/${taskId}/transition`, { status: "done" });
+    expect({ status: res.status, error: res.body.error, sent }).toEqual({ status: 422, error: "precondition_failed", sent: [] });
+    expect(res.body.message).toContain(
+      "The check runs only when the acting user (for an agent token, its creator) is a team member with GitHub connected and 'Allow agents to create PRs on my behalf' enabled under Settings.",
+    );
+  });
+
   it.each<[Action]>([["PR create"], ["PR comment"]])(
     "is refused: own agent token, %s on a deliverable repository other than the project's",
     async (action) => {

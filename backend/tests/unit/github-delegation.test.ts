@@ -70,6 +70,7 @@ describe("findDelegationUser", () => {
   it.each([
     ["lacks consent", { user: makeUser({ id: PREFER_ID, allowAgentPrCreate: false }) }],
     ["has no GitHub connected", { user: makeUser({ id: PREFER_ID, githubAccessToken: null }) }],
+    ["has a token but no GitHub connection date", { user: makeUser({ id: PREFER_ID, githubConnectedAt: null }) }],
     ["is not a team member", null],
   ])("returns null when the preferred user %s, although a teammate consents", async (_label, membership) => {
     findUnique.mockResolvedValue(membership);
