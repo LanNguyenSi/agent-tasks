@@ -4602,6 +4602,9 @@ taskRouter.post("/tasks/:id/abandon", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   const holdsWorkClaim =
     (actor.type === "human" && task.claimedByUserId === actor.userId) ||

@@ -5,9 +5,11 @@
  * PROJECT_CONTRIBUTOR and PROJECT_ADMIN pass the gate, and a token of the
  * owning team writes whatever its creator's project role is.
  *
- * Runs the REAL team-access service over mocked membership rows, through the
- * task and GitHub routers. GitHub is a stubbed fetch, so no request leaves the
- * process.
+ * Runs the REAL team-access service over mocked membership rows. The write and
+ * hand-back rows are driven twice: through the task and GitHub routers alone,
+ * which pins their own gates, and with the Grounding routers that the app
+ * mounts in front of them on the same paths, which is the answer a caller gets.
+ * GitHub is a stubbed fetch, so no request leaves the process.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Hono } from "hono";
@@ -18,6 +20,8 @@ const db = vi.hoisted(() => ({
   projectRole: null as string | null,
   /** When set, the creator's role changes to this as a transaction opens. */
   roleInTransaction: null as string | null,
+  /** Whether the task is enrolled in external Grounding. */
+  enrolled: false,
   task: null as Record<string, unknown> | null,
   /** The token row the locked write reads back for the calling agent. */
   token: null as Record<string, unknown> | null,
@@ -34,8 +38,12 @@ vi.mock("../../src/lib/prisma.js", () => {
     }
     if (model === "task" && method === "findUnique") return db.task;
     if (model === "agentToken" && method === "findUnique") return db.token;
-    if (model === "comment" && method === "findUnique") return { id: "comment-1", taskId: db.task!.id, authorAgentId: "token-1" };
-    if (model === "taskArtifact" && method === "findUnique") return { id: "artifact-1", taskId: db.task!.id, createdByAgentId: "token-1", type: "other" };
+    if ((model === "groundingCohort" || model === "groundingBinding") && method === "findUnique") {
+      return db.enrolled ? { taskId: db.task!.id, projectId: db.task!.projectId, mode: "EXTERNAL_V1", reservationId: null } : null;
+    }
+    // Authored by the calling token and by the signed-in user, so only the write gate can refuse either.
+    if (model === "comment" && method === "findUnique") return { id: "comment-1", taskId: db.task!.id, authorAgentId: "token-1", authorUserId: "creator" };
+    if (model === "taskArtifact" && method === "findUnique") return { id: "artifact-1", taskId: db.task!.id, createdByAgentId: "token-1", createdByUserId: "creator", type: "other" };
     if (method === "findMany" || method === "groupBy") return [];
     if (method === "count") return 0;
     if (method === "aggregate") return { _sum: { sizeBytes: 0 }, _count: 0 };
@@ -74,7 +82,7 @@ vi.mock("../../src/lib/prisma.js", () => {
 
 vi.mock("../../src/services/grounding-route-context.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../src/services/grounding-route-context.js")>(),
-  selectGroundingRouteContext: vi.fn().mockResolvedValue({ mode: "UNPROVISIONED" }),
+  selectGroundingRouteContext: vi.fn(async () => ({ mode: db.enrolled ? "EXTERNAL_V1" : "UNPROVISIONED" })),
 }));
 vi.mock("../../src/services/audit.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../src/services/audit.js")>(),
@@ -102,11 +110,17 @@ vi.mock("../../src/config/index.js", () => ({
 
 import { taskRouter } from "../../src/routes/tasks.js";
 import { githubRouter } from "../../src/routes/github.js";
+import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
+import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-direct-tasks.js";
+import { createGroundingCreationRouter } from "../../src/routes/grounding-creation.js";
+import { prisma } from "../../src/lib/prisma.js";
 
 const PROJECT_ID = "11111111-1111-1111-1111-111111111111";
 const TASK_ID = "00000000-0000-0000-0000-000000000001";
 const READ_ONLY = "Requires write access (PROJECT_VIEWER is read-only)";
 const NO_ACCESS = "Access denied to this project";
+/** The completion router's refusal for finish, merge and abandon. */
+const NO_WRITE = "No write access to this project";
 
 const FOREIGN: Actor = {
   type: "agent",
@@ -125,6 +139,7 @@ const FOREIGN: Actor = {
   ],
 };
 const SAME_TEAM: Actor = { ...FOREIGN, teamId: "team-1" };
+const SIGNED_IN: Actor = { type: "human", userId: "creator" };
 
 type Route = {
   name: string;
@@ -135,6 +150,8 @@ type Route = {
   task?: Record<string, unknown>;
   /** The route sends a request to GitHub once it is let through. */
   github?: boolean;
+  /** The completion router answers this path ahead of the task router. */
+  completion?: boolean;
 };
 
 const task = `/tasks/${TASK_ID}`;
@@ -151,7 +168,8 @@ const WRITE_ROUTES: Route[] = [
   { name: "claim", method: "POST", path: `${task}/claim`, body: {} },
   { name: "start", method: "POST", path: `${task}/start`, body: {} },
   { name: "advance", method: "POST", path: `${task}/advance`, body: {}, task: workClaim },
-  { name: "finish", method: "POST", path: `${task}/finish`, body: { result: "done" }, task: workClaim },
+  { name: "finish", method: "POST", path: `${task}/finish`, body: { result: "done" }, task: workClaim, completion: true },
+  { name: "abandon", method: "POST", path: `${task}/abandon`, body: {}, task: workClaim, completion: true },
   {
     name: "submit-pr",
     method: "POST",
@@ -162,7 +180,7 @@ const WRITE_ROUTES: Route[] = [
   { name: "transition", method: "POST", path: `${task}/transition`, body: { status: "in_progress" } },
   { name: "review", method: "POST", path: `${task}/review`, body: { action: "approve" }, task: inReview },
   { name: "review claim", method: "POST", path: `${task}/review/claim`, body: {}, task: inReview },
-  { name: "task merge", method: "POST", path: `${task}/merge`, body: {}, task: { ...inReview, prNumber: 9 }, github: true },
+  { name: "task merge", method: "POST", path: `${task}/merge`, body: {}, task: { ...inReview, prNumber: 9 }, github: true, completion: true },
   { name: "comment create", method: "POST", path: `${task}/comments`, body: { content: "hi" } },
   { name: "comment delete", method: "DELETE", path: `${task}/comments/comment-1` },
   { name: "artifact create", method: "POST", path: `${task}/artifacts`, body: { type: "other", name: "a", content: "x" } },
@@ -179,17 +197,43 @@ const WRITE_ROUTES: Route[] = [
   { name: "PR comment", method: "POST", path: "/github/pull-requests/9/comments", body: { ...pr, body: "hi" }, github: true },
 ];
 
-/** These only hand back a claim the caller holds, so read access is enough. */
-const HAND_BACK_ROUTES: Route[] = [
-  { name: "abandon", method: "POST", path: `${task}/abandon`, body: {}, task: workClaim },
-  { name: "release", method: "POST", path: `${task}/release`, body: {}, task: workClaim },
-  {
-    name: "review release",
-    method: "POST",
-    path: `${task}/review/release`,
-    body: {},
-    task: { status: "review", reviewClaimedByAgentId: "token-1" },
-  },
+/**
+ * Releasing needs read access only. Abandon needs write access; its enrolled
+ * case is here, its other cases are rows of the write table.
+ */
+const HAND_BACK_ROUTES: (Route & { enrolled: boolean; status: number })[] = [
+  ...[false, true].flatMap((enrolled) => [
+    { name: "release", method: "POST" as const, path: `${task}/release`, body: {}, task: workClaim, enrolled, status: 200 },
+    {
+      name: "review release",
+      method: "POST" as const,
+      path: `${task}/review/release`,
+      body: {},
+      task: { status: "review", reviewClaimedByAgentId: "token-1" },
+      enrolled,
+      status: 200,
+    },
+  ]),
+  { name: "abandon", method: "POST", path: `${task}/abandon`, body: {}, task: workClaim, enrolled: true, status: 403 },
+];
+
+const byName = (name: string) => WRITE_ROUTES.find((r) => r.name === name)!;
+
+/** The same rows for a signed-in user, who holds the work claim where one is needed. */
+const SIGNED_IN_ROUTES: Route[] = [
+  { ...byName("finish"), task: { status: "in_progress", claimedByUserId: "creator" } },
+  { ...byName("submit-pr"), task: { status: "in_progress", claimedByUserId: "creator" } },
+  byName("comment delete"),
+  byName("artifact delete"),
+];
+
+/** Routes that check the write tier again on the locked row before they write. */
+const LOCKED_WRITES: Route[] = [
+  byName("creator-abandon"),
+  byName("claim"),
+  { ...byName("start"), name: "start of work" },
+  { ...byName("start"), name: "start of a review", task: inReview },
+  byName("review claim"),
 ];
 
 const CALLERS = [
@@ -199,19 +243,30 @@ const CALLERS = [
   { name: "same-team token", actor: SAME_TEAM, role: null, writes: true },
 ];
 
-function makeApp(actor: Actor) {
+const MOUNTS = [
+  { mount: "task router alone", asApp: false },
+  { mount: "app router order", asApp: true },
+];
+
+function makeApp(actor: Actor, asApp: boolean) {
   const app = new Hono<{ Variables: AppVariables }>();
   app.use("*", async (c, next) => {
     c.set("actor", actor);
     c.set("groundingRemoteTargetGuard", null);
     await next();
   });
+  if (asApp) {
+    // The order of createApp without a Grounding capability, for the routers that share a path with these rows.
+    app.route("/", createGroundingTaskCompletionRouter());
+    app.route("/", createGroundingDirectTaskRouter());
+    app.route("/", createGroundingCreationRouter(prisma));
+  }
   app.route("/", taskRouter);
   app.route("/github", githubRouter);
   return app;
 }
 
-async function call(actor: Actor, route: Route) {
+async function call(actor: Actor, route: Route, asApp = false) {
   if (actor.type === "agent") {
     db.token = { id: actor.tokenId, teamId: actor.teamId, createdById: actor.userId, scopes: actor.scopes, revokedAt: null, expiresAt: null };
   }
@@ -246,7 +301,7 @@ async function call(actor: Actor, route: Route) {
     },
     ...route.task,
   };
-  const res = await makeApp(actor).request(route.path, {
+  const res = await makeApp(actor, asApp).request(route.path, {
     method: route.method,
     headers: { "Content-Type": "application/json" },
     ...(route.body === undefined ? {} : { body: JSON.stringify(route.body) }),
@@ -259,6 +314,7 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   db.projectRole = null;
   db.roleInTransaction = null;
+  db.enrolled = false;
   db.writes = [];
   findDelegationUserMock.mockReset().mockResolvedValue({ userId: "u", login: "u", githubAccessToken: "t" });
   fetchMock.mockReset().mockImplementation(async (_url: string, init?: { method?: string }) =>
@@ -274,54 +330,61 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe.each(CALLERS)("write routes: $name", (caller) => {
-  it.each(WRITE_ROUTES)(caller.writes ? "$name passes the write gate" : "$name answers 403 read-only", async (route) => {
-    db.projectRole = caller.role;
-    const res = await call(caller.actor, route);
-    if (caller.writes) {
-      expect(res.text).not.toContain(READ_ONLY);
-      expect(res.text).not.toContain(NO_ACCESS);
-      expect(res.status).toBeLessThan(500);
-      if (route.github) expect(fetchMock).toHaveBeenCalled();
-    } else {
-      expect(res.status).toBe(403);
-      expect(JSON.parse(res.text)).toMatchObject({ error: "forbidden", message: READ_ONLY });
-      expect(db.writes).toEqual([]);
-      expect(findDelegationUserMock).not.toHaveBeenCalled();
-      expect(fetchMock).not.toHaveBeenCalled();
-    }
+function expectRefused(res: { status: number; text: string }, route: Route, asApp: boolean) {
+  expect(res.status).toBe(403);
+  expect(JSON.parse(res.text)).toMatchObject({ error: "forbidden", message: asApp && route.completion ? NO_WRITE : READ_ONLY });
+  expect(db.writes).toEqual([]);
+  expect(findDelegationUserMock).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+}
+
+describe.each(MOUNTS)("$mount", ({ asApp }) => {
+  describe.each(CALLERS)("write routes: $name", (caller) => {
+    it.each(WRITE_ROUTES)(caller.writes ? "$name passes the write gate" : "$name answers 403 read-only", async (route) => {
+      db.projectRole = caller.role;
+      const res = await call(caller.actor, route, asApp);
+      if (caller.writes) {
+        for (const refusal of [READ_ONLY, NO_ACCESS, NO_WRITE]) expect(res.text).not.toContain(refusal);
+        expect(res.status).toBeLessThan(500);
+        if (route.github) expect(fetchMock).toHaveBeenCalled();
+      } else {
+        expectRefused(res, route, asApp);
+      }
+    });
+  });
+
+  it.each(SIGNED_IN_ROUTES)("signed-in user with PROJECT_VIEWER: $name answers 403 read-only", async (route) => {
+    db.projectRole = "PROJECT_VIEWER";
+    expectRefused(await call(SIGNED_IN, route, asApp), route, asApp);
+  });
+
+  it.each(HAND_BACK_ROUTES)("foreign-team token, creator PROJECT_VIEWER: $name, enrolled $enrolled, answers $status", async (route) => {
+    db.projectRole = "PROJECT_VIEWER";
+    db.enrolled = route.enrolled;
+    const res = await call(FOREIGN, route, asApp);
+    expect(res.status).toBe(route.status);
+    expect(db.writes.includes("task.updateMany")).toBe(route.status === 200);
   });
 });
 
 describe("foreign-team token, creator PROJECT_VIEWER", () => {
-  beforeEach(() => {
-    db.projectRole = "PROJECT_VIEWER";
-  });
-
   it("still reads the task", async () => {
+    db.projectRole = "PROJECT_VIEWER";
     const res = await call(FOREIGN, { name: "read", method: "GET", path: task });
     expect(res.status).toBe(200);
     expect(JSON.parse(res.text)).toMatchObject({ task: { id: TASK_ID } });
   });
-
-  it.each(HAND_BACK_ROUTES)("$name still hands back a claim the token holds", async (route) => {
-    const res = await call(FOREIGN, route);
-    expect(res.status).toBe(200);
-    expect(res.text).not.toContain(READ_ONLY);
-  });
 });
 
-describe("creator-abandon rechecks the write tier under the lock", () => {
-  const route = WRITE_ROUTES.find((r) => r.name === "creator-abandon")!;
-
-  it("writes while the creator keeps PROJECT_CONTRIBUTOR", async () => {
+describe("the write tier is rechecked under the lock", () => {
+  it.each(LOCKED_WRITES)("$name writes while the creator keeps PROJECT_CONTRIBUTOR", async (route) => {
     db.projectRole = "PROJECT_CONTRIBUTOR";
     const res = await call(FOREIGN, route);
     expect(res.status).toBe(200);
     expect(db.writes).toContain("task.updateMany");
   });
 
-  it("refuses a creator lowered to PROJECT_VIEWER after the first check", async () => {
+  it.each(LOCKED_WRITES)("$name refuses a creator lowered to PROJECT_VIEWER after the first check", async (route) => {
     db.projectRole = "PROJECT_CONTRIBUTOR";
     db.roleInTransaction = "PROJECT_VIEWER";
     const res = await call(FOREIGN, route);
