@@ -35,7 +35,7 @@ import {
   type WorkflowDefinitionShape,
 } from "./default-workflow.js";
 import { taskStatusByWorkflow } from "./workflow-status-filter.js";
-import { clearAllClaims } from "./task-claim-fields.js";
+import { clearAllClaims, clearReview } from "./task-claim-fields.js";
 
 export type GitHubWebhookEvent = "push" | "issues" | "pull_request" | "pull_request_review" | "ping";
 
@@ -61,25 +61,62 @@ export interface GitHubPullRequestPayload {
     state: "open" | "closed";
     merged: boolean;
     merged_by?: { login: string } | null;
-    head?: { ref?: string };
+    head?: GitHubPullRequestHead;
   };
   repository: { full_name: string };
+}
+
+/** The head of a pull request; `repo` is null when the source repository was deleted. */
+export interface GitHubPullRequestHead {
+  ref?: string;
+  repo?: { full_name?: string } | null;
 }
 
 export interface GitHubPullRequestReviewPayload {
   action: "submitted" | "edited" | "dismissed";
   review: {
     state: "approved" | "changes_requested" | "commented" | "dismissed";
-    user: { login: string };
+    user: { login: string; id?: number };
+    author_association?: string;
     html_url: string;
   };
   pull_request: {
     number: number;
     title: string;
     html_url: string;
-    head?: { ref?: string };
+    head?: GitHubPullRequestHead;
   };
   repository: { full_name: string };
+}
+
+/**
+ * The head branch of a pull request as a binding hint. Only a branch of the
+ * delivery's own repository binds a task by name: for a head in another
+ * repository (a fork) or without a repository this is undefined.
+ */
+function ownRepoHeadBranch(head: GitHubPullRequestHead | undefined, repoFullName: string): string | undefined {
+  return head?.repo?.full_name?.toLowerCase() === repoFullName.toLowerCase() ? head.ref : undefined;
+}
+
+/** `author_association` values with which a review counts on the repository's say alone. */
+const TRUSTED_REVIEWER_ASSOCIATIONS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+/**
+ * Whether a review may move a task of a project of team `teamId`: GitHub names
+ * its author an owner, member or collaborator of the repository, or a member of
+ * the team has connected the author's GitHub account. The team member is found
+ * by GitHub user id, not by login: a local `User.login` is not a GitHub
+ * identity.
+ */
+async function isTrustedReviewer(review: GitHubPullRequestReviewPayload["review"], teamId: string): Promise<boolean> {
+  if (TRUSTED_REVIEWER_ASSOCIATIONS.has(review.author_association ?? "")) return true;
+  // Without a user id there is no account to look up.
+  if (typeof review.user.id !== "number") return false;
+  const member = await prisma.teamMember.findFirst({
+    where: { teamId, user: { githubId: String(review.user.id), githubConnectedAt: { not: null } } },
+    select: { id: true },
+  });
+  return member !== null;
 }
 
 /**
@@ -90,7 +127,8 @@ export interface GitHubPullRequestReviewPayload {
  *      for tasks whose PR is in the delivery's repo (`taskPrRepoScope`)
  *   2. prUrl field     — set by agents or webhook
  *   3. branchName      — matches head branch from PR payload
- *   4. title pattern   — legacy fallback ([PR #N])
+ *   4. title pattern   — legacy fallback ([PR #N]); never a task the issue
+ *      handler titled (`[GH #N] ...`)
  *
  * Results are deduplicated and ordered by match strength.
  * Only non-done, non-backlog tasks are returned (idempotency, and — v1
@@ -159,11 +197,14 @@ export async function findTasksByPr(projectId: string, hint: PrBindingHint, repo
           where: { projectId, branchName: headBranch, ...taskPrRepoScope(repoFullName), ...open },
         })
       : Promise.resolve([]),
-    // 4. title pattern (legacy fallback), repo-scoped for the same reason
+    // 4. title pattern (legacy fallback), repo-scoped for the same reason. A
+    // title the issue handler built carries the issue's own text, which never
+    // binds a task to a pull request.
     prisma.task.findMany({
       where: {
         projectId,
         title: { contains: `[PR #${prNumber}]` },
+        NOT: { title: { startsWith: "[GH #" } },
         ...taskPrRepoScope(repoFullName),
         ...open,
       },
@@ -293,7 +334,8 @@ interface WebhookStatusWrite {
  * workflow) also clears the work claim and the review claim, like the finish
  * and approve paths: the task is over, and a claim left on it would count as
  * an active claim again once its workflow stops treating that status as
- * terminal.
+ * terminal. A write out of a review-like state into a non-terminal one clears
+ * the review claim only, like request_changes: the work claim stays.
  */
 async function writeWebhookStatus(
   task: WebhookStatusRow,
@@ -306,9 +348,14 @@ async function writeWebhookStatus(
     if (target === null || target === current.status) {
       return { written: false, from: current.status, to: null };
     }
+    const released = isTerminalState(definition, target)
+      ? clearAllClaims
+      : isReviewState(definition, current.status)
+        ? clearReview
+        : {};
     const result = await prisma.task.updateMany({
       where: { id: current.id, ...taskStatusVersionWhere(current) },
-      data: { status: target, ...STATUS_VERSION_BUMP, ...(isTerminalState(definition, target) ? clearAllClaims : {}) },
+      data: { status: target, ...STATUS_VERSION_BUMP, ...released },
     });
     if (result.count === 1) return { written: true, from: current.status, to: target };
     const fresh = await prisma.task.findUnique({
@@ -538,7 +585,7 @@ export async function handlePullRequestEvent(payload: GitHubPullRequestPayload):
   const hint: PrBindingHint = {
     prNumber,
     prUrl: payload.pull_request.html_url,
-    headBranch: payload.pull_request.head?.ref,
+    headBranch: ownRepoHeadBranch(payload.pull_request.head, repoFullName),
   };
 
   // A merged delivery is "unmatched" only when no bound project matched it:
@@ -562,12 +609,29 @@ export async function handlePullRequestEvent(payload: GitHubPullRequestPayload):
       const existing = await findTasksByPr(project.id, hint, repoFullName);
       if (existing.length > 0) {
         for (const task of existing) {
-          const updates: Record<string, unknown> = {};
+          const updates: { prNumber?: number; prUrl?: string; branchName?: string } = {};
           if (!task.prNumber) updates.prNumber = prNumber;
           if (!task.prUrl) updates.prUrl = payload.pull_request.html_url;
           if (!task.branchName && hint.headBranch) updates.branchName = hint.headBranch;
           if (Object.keys(updates).length > 0) {
             await prisma.task.update({ where: { id: task.id }, data: updates });
+            // Same field names as the submit-pr route's audit row.
+            const filled = { ...task, ...updates };
+            await logAuditEvent({
+              action: "task.pr_submitted",
+              projectId: project.id,
+              taskId: task.id,
+              payload: {
+                source: "github_webhook",
+                event: "pr_opened",
+                branchName: filled.branchName,
+                prUrl: filled.prUrl,
+                prNumber: filled.prNumber,
+                previousBranchName: task.branchName,
+                previousPrUrl: task.prUrl,
+                previousPrNumber: task.prNumber,
+              },
+            });
           }
           await addTimelineComment(task.id, `PR #${prNumber} opened: ${payload.pull_request.html_url}`);
         }
@@ -652,7 +716,7 @@ export async function handlePullRequestReviewEvent(payload: GitHubPullRequestRev
   const repoFullName = payload.repository.full_name;
   const projects = await prisma.project.findMany({
     where: { githubRepo: githubRepoFilter(repoFullName) },
-    select: { id: true },
+    select: { id: true, teamId: true },
   });
   if (projects.length === 0) return;
 
@@ -662,7 +726,7 @@ export async function handlePullRequestReviewEvent(payload: GitHubPullRequestRev
   const hint: PrBindingHint = {
     prNumber,
     prUrl: payload.pull_request.html_url,
-    headBranch: payload.pull_request.head?.ref,
+    headBranch: ownRepoHeadBranch(payload.pull_request.head, repoFullName),
   };
 
   for (const project of projects) {
@@ -683,6 +747,22 @@ export async function handlePullRequestReviewEvent(payload: GitHubPullRequestRev
         }
 
         case "changes_requested": {
+          // Policy: only a trusted reviewer's request moves a task; any other
+          // is recorded on the timeline and changes nothing.
+          if (!(await isTrustedReviewer(payload.review, project.teamId))) {
+            await addTimelineComment(
+              task.id,
+              `Changes requested by ${reviewer} (not a counted reviewer, task not changed)`,
+            );
+            await logAuditEvent({
+              action: "task.reviewed",
+              projectId: project.id,
+              taskId: task.id,
+              payload: { source: "github_webhook", event: "changes_requested_not_counted", reviewer, pr_number: prNumber },
+            });
+            break;
+          }
+
           // Policy: review-like state → the workflow's request-changes target
           const definition = await resolveEffectiveDefinition(task, prisma);
           const moved = await writeWebhookStatus(task, definition, (status) =>

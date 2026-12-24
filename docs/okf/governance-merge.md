@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-24T13:37:26Z
+timestamp: 2026-12-24T19:54:49Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -267,7 +267,8 @@ matching `[GH #<n>]` tasks outside the terminal states of their own workflow
 and `backlog` to that workflow's first terminal state (`done` in the built-in
 workflow);
 `pull_request` `opened` fills a missing `prNumber`, `prUrl` or `branchName`
-on the matching tasks and never creates a task, a merged `closed` applies the
+on the matching tasks (a filled field writes a `task.pr_submitted` audit row
+with `source: github_webhook`) and never creates a task, a merged `closed` applies the
 merge target above, and an unmerged `closed` adds a timeline entry only. A
 merged `closed` that moves nothing because the repository is bound to no
 project (the `githubRepo` comparison ignores letter case through
@@ -294,13 +295,19 @@ bound to the repository; a replayed delivery returns its stored result and adds
 none. A dispatch error in the route is logged with the delivery id, the event
 and the repo;
 `pull_request_review` records `approved`, `commented` and `dismissed` as
-timeline entries and moves a task in `review` back to `in_progress` on
-`changes_requested`. Other events are ignored. `findTasksByPr` matches a PR
+timeline entries and moves a task in `review` back to `in_progress`, clearing
+the review claim and keeping the work claim, on a `changes_requested` review
+from a counted reviewer (`isTrustedReviewer`: `author_association` `OWNER`,
+`MEMBER` or `COLLABORATOR`, or a member of the project's team with that GitHub
+user id connected); any other `changes_requested` review is a timeline entry
+and an audit row (`changes_requested_not_counted`) only. Other events are ignored. `findTasksByPr` matches a PR
 to tasks by `prNumber` (only tasks whose `deliverableRepo` is unset or equal to the
 delivery's repo case-insensitively, `taskPrRepoScope`, the same rule as the echo lookup above),
 then `prUrl` (not repo-scoped: a full PR URL is repo-specific), then a `branchName` equal to the PR
-head branch, then a title containing `[PR #<n>]` (both repo-scoped with `taskPrRepoScope`, because
-a branch name or title can be reused across repos), deduplicated in that
+head branch (handed in by the handlers only for a head in the delivery's own repository,
+`ownRepoHeadBranch`), then a title containing `[PR #<n>]` (both repo-scoped with `taskPrRepoScope`, because
+a branch name or title can be reused across repos; a title that starts with `[GH #`, as the issue
+handler builds it, is never matched by this pattern), deduplicated in that
 order. The legacy handler never looks across projects: a task whose `deliverableRepo` differs
 from its project's repo is moved by neither repo's deliveries here (the project's repo is
 matched by `deliverableRepo: null` or an equal value only) and is closed through the API; only
