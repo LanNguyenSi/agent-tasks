@@ -48,6 +48,27 @@ When a client calls `POST /api/tasks/:id/transition` with
 3. If any rule fails, responds with **HTTP 422** and a structured body
    listing the failed rules. The task is **not** transitioned.
 
+### Agents on `/transition`
+
+An agent token passes the decisions of the v2 verb for the same change before
+the rules above, with the same status and error codes. This describes the
+handler of a task that is not enrolled in Grounding.
+
+| Change | Decided like | What an agent needs |
+|---|---|---|
+| Out of the initial state | `task_start` | The `tasks:claim` scope next to `tasks:transition`, no other active claim (`409 already_claimed`), a promoted task (`403 backlog_not_promoted`), an unclaimed task, no review lock of its own under a distinct reviewer, no unresolved blocker (`409 blocked`) and enough confidence (`422 low_confidence` under `BLOCK`). The agent holds the work claim afterwards. The target is the requested state |
+| Out of a work stage | `task_finish`, `task_advance`, `task_abandon` | The work claim (`403 forbidden`) |
+| Out of a review-like state | `task_finish` | The review lock or the work claim (`403 forbidden`); a work claimant is refused with `409 reviewer_conflict` while someone else holds the lock in a project that allows self-review |
+| Into a review-like or terminal state, not from review | `task_finish` | The debug-grounding finish gate (`409 grounding_required`, see [governance.md](governance.md#debug-grounding-finish-gate-opt-in)) |
+
+A work claimant that moves its task back to the initial state gives up the work
+claim with the same write, as `task_abandon` does.
+
+A human session needs no claim, takes none and keeps the one it holds; none of
+the rows above apply to it. `force` stays reserved for project admins.
+
+### Status through `PATCH`
+
 **`PATCH /api/tasks/:id` with a `status` field goes through the identical
 pipeline** (human actor lane only — agents cannot PATCH `status` at all,
 see below): the same from→to workflow lookup, the same `requiredRole`
