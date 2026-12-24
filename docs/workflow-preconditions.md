@@ -54,6 +54,9 @@ An agent token passes the decisions of the v2 verb for the same change before
 the rules above, with the same status and error codes. This describes the
 handler of a task that is not enrolled in Grounding.
 
+Write access to the project comes first, right after project access and ahead of
+every row below: an agent token without it gets `403 forbidden`, as on the verbs.
+
 | Change | Decided like | What an agent needs |
 |---|---|---|
 | Out of the initial state | `task_start` | The `tasks:claim` scope next to `tasks:transition`, no other active claim (`409 already_claimed`), a promoted task (`403 backlog_not_promoted`), an unclaimed task, no review lock of its own under a distinct reviewer, no unresolved blocker (`409 blocked`) and enough confidence (`422 low_confidence` under `BLOCK`). The agent holds the work claim afterwards. The target is the requested state |

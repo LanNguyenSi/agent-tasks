@@ -165,6 +165,8 @@ interface Seed {
   /** The project has a GitHub delegation, and GitHub does not answer. */
   githubDown?: boolean;
   scopes?: string[];
+  /** The caller's token belongs to another team, and its creator only views the project. */
+  foreignViewer?: boolean;
 }
 
 interface Outcome {
@@ -191,6 +193,13 @@ async function seedWorld(seed: Seed) {
     return { type: "agent", tokenId, teamId, userId: adminId, scopes };
   };
   const caller = await newAgent(seed.scopes ?? AGENT_SCOPES);
+  if (seed.foreignViewer) {
+    caller.teamId = randomUUID();
+    caller.userId = randomUUID();
+    await db.user.create({ data: { id: caller.userId, login: `viewer-${caller.userId}` } });
+    await db.team.create({ data: { id: caller.teamId, name: "Other", slug: randomUUID() } });
+    await db.agentToken.update({ where: { id: caller.tokenId }, data: { teamId: caller.teamId, createdById: caller.userId } });
+  }
   const other = await newAgent(AGENT_SCOPES);
   const admin: Actor = { type: "human", userId: adminId, teamId };
 
@@ -198,6 +207,9 @@ async function seedWorld(seed: Seed) {
   await db.project.create({
     data: { id: projectId, teamId, name: "Parity", slug: randomUUID(), governanceMode: "AWAITS_CONFIRMATION", ...seed.project },
   });
+  if (seed.foreignViewer) {
+    await db.projectMember.create({ data: { projectId, userId: caller.userId, role: "PROJECT_VIEWER", invitedById: adminId } });
+  }
   if (seed.workflow) {
     await db.workflow.create({
       data: { projectId, name: "Custom", isDefault: true, definition: seed.workflow as Prisma.InputJsonValue },
@@ -407,6 +419,10 @@ const PARITY: ParityRow[] = [
   { name: "review -> open by the reviewer with the lock, without the claim scope, keeps the author's claim", to: "open", verb: "finish", body: REQUEST_CHANGES,
     project: DISTINCT_REVIEWER, workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, work: "other", review: "caller",
     code: 200, after: { status: "open", work: "other" } },
+  { name: "in_progress -> review while the human who created the token holds the work claim", to: "review", verb: "finish",
+    task: inProgress, work: "admin", code: 403, error: "forbidden" },
+  { name: "open -> in_progress over a branch-gated edge with a recorded branch", to: "in_progress", verb: "start",
+    workflow: BRANCH_GATED_START, task: { branchName: "feat/x" }, code: 200, after: { status: "in_progress", work: "caller" } },
   { name: "review -> done without any claim", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "other", code: 403, error: "forbidden" },
   { name: "review -> in_progress without any claim", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
@@ -476,6 +492,8 @@ const TRANSITION_ONLY: TransitionRow[] = [
     workflow: LOOPED, task: inReview, work: "caller", code: 200, after: { status: "open", work: null } },
   { name: "a work claimant's move from review to the initial state needs the claim scope", by: "caller", body: { status: "open" },
     workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, work: "caller", code: 403, error: "forbidden" },
+  { name: "a move from review to the initial state with both claims needs the claim scope", by: "caller", body: { status: "open" },
+    workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, work: "caller", review: "caller", code: 403, error: "forbidden" },
   { name: "a work claimant's move from a terminal state to the initial one needs the claim scope", by: "caller", body: { status: "open" },
     workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: { ...PR, status: "done" }, work: "caller", code: 403, error: "forbidden" },
   { name: "an agent cannot force", by: "caller", body: { status: "review", force: true, forceReason: "no pull request" },
@@ -531,6 +549,12 @@ describe("the audit trail", () => {
       actorId: human ? admin.userId : undefined,
       payload: { actorType: human ? "human" : "agent", actorId: human ? admin.userId : caller.tokenId, via: "task_start", foldedBranchName: "feat/y" },
     }));
+  });
+
+  it.each([["start", {}], ["transition", { status: "in_progress" }]])("/%s without write access is refused before the start decision records anything", async (path, body) => {
+    await expectOutcome({ project: { enforcementMode: "BLOCK" }, foreignViewer: true }, "caller", path, body,
+      { code: 403, error: "forbidden", answer: { message: "Requires write access (PROJECT_VIEWER is read-only)" } });
+    expect(events()).toEqual([]);
   });
 
   it("a start on /transition names the gates it skipped", async () => {

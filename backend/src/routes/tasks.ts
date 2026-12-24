@@ -8023,6 +8023,12 @@ taskRouter.post(
       return forbidden(c, "Access denied to this project");
     }
 
+    // An agent gets the write tier answered here, as on the v2 verbs, ahead of
+    // every other decision. A human session gets it with the edge's role below.
+    if (actor.type === "agent" && !(await requireProjectWrite(actor, task.projectId))) {
+      return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+    }
+
     const { status, force, forceReason } = c.req.valid("json");
     const previousStatus = task.status;
     let forcedRules: TransitionRule[] = [];
