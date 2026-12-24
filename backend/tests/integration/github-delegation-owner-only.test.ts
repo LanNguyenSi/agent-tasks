@@ -187,14 +187,18 @@ describe("a member without own consent", () => {
         { name: "review", label: "Review", terminal: false },
         { name: "done", label: "Done", terminal: true },
       ],
-      transitions: [{ from: "review", to: "done", requires: ["prMerged"] }],
+      transitions: [{ from: "review", to: "done", requires: ["ciGreen", "prMerged"] }],
     };
     await db.workflow.create({ data: { projectId: task.projectId, name: "w", isDefault: true, definition } });
     const res = await post(`/tasks/${taskId}/transition`, { status: "done" });
     expect({ status: res.status, error: res.body.error, sent }).toEqual({ status: 422, error: "precondition_failed", sent: [] });
-    expect(res.body.message).toContain(
-      "The check runs only when the acting user (for an agent token, its creator) is a team member with GitHub connected and 'Allow agents to create PRs on my behalf' enabled under Settings.",
-    );
+    const hint =
+      "The check runs only when the acting user (for an agent token, its creator) is a team member with GitHub connected and 'Allow agents to create PRs on my behalf' enabled under Settings.";
+    const failed = res.body.failed as { rule: string; message: string }[];
+    expect(failed.map((f) => [f.rule, f.message.includes(hint)])).toEqual([
+      ["ciGreen", true],
+      ["prMerged", true],
+    ]);
   });
 
   it.each<[Action]>([["PR create"], ["PR comment"]])(
