@@ -128,9 +128,11 @@ This repository does not ship a GitHub token helper. When the project has a link
 
 - The caller holds the work claim, else `403`. The review claim does not count.
 - The task is in a work state. A state the workflow does not define, the initial state, a review state and a terminal state answer `409 bad_state`. An author who linked the wrong pull request on a task in review needs a request for changes (which moves the task back to a work state) or a human project admin.
-- URL and number match. A GitHub pull URL sent without `prNumber` sets the number it names; a `prNumber` sent alone must be the one of the stored URL; `prUrl: null` clears the number. A differing pair answers `400 pr_number_mismatch`. A URL that is not a GitHub pull URL (PATCH only) has no number to compare: a `prNumber` is stored as sent, and a new such URL sent without one clears the stored number.
-- A task that changed between the request's read and its write answers `409 conflict`, or `409 merge_in_progress` while a merge holds the task. Nothing is written; reload and retry.
+- URL and number match. A GitHub pull URL sent without `prNumber` sets the number it names; a `prNumber` sent alone must be the one of the stored URL; `prUrl: null` clears the number. A differing pair answers `400 pr_number_mismatch`. A `prUrl` on github.com has to be a pull request URL (`https://github.com/{owner}/{repo}/pull/{number}`, optionally with more path), with a number from 1 to 2147483647, else `400 invalid_pr_url`. A URL on another host (PATCH only) has no number to compare: a `prNumber` is stored as sent, and a new such URL sent without one clears the stored number.
+- A task that changed between the request's read and its write answers `409 conflict`, or `409 merge_in_progress` while a merge holds the task. Nothing is written; reload and retry. Another writer of these fields can get there first, and the retry then succeeds.
 - A successful write leaves an audit event with the old and the new values: `task.pr_submitted` for `submit-pr`, `task.pr_fields_updated` for the PATCH (see [events.md](events.md)).
+
+One exception: an agent can record the branch on a task in the initial state before it claims it. A PATCH that names `branchName` and none of `prUrl`, `prNumber` or `result` is written there as long as no other actor holds the work claim, so a start edge gated on `branchPresent` can be met. `submit-pr` has no such exception.
 
 An agent PATCH that names none of the four fields is not refused by this rule.
 

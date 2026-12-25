@@ -2025,14 +2025,9 @@ describe("PATCH /tasks/:id — backlog promote/discard (T-002)", () => {
     expect(logAuditEvent).not.toHaveBeenCalled();
   });
 
-  // F-1 fix: the webhook path was closed by excluding "backlog" from
-  // findTasksByPr / pickMergeTargetStatus / the issues.closed query, but the
-  // agent PATCH lane that SETS branchName/prUrl/prNumber (the fields those
-  // webhook queries bind on) deliberately stays open — an agent may still
-  // report its branch/PR on a backlog task; only the webhook is barred from
-  // acting on that binding while the task is unpromoted. This pins that the
-  // PATCH write itself is unaffected by the fix: fields land, status is
-  // untouched (never sent in the update payload, stays "backlog").
+  // The agent PATCH writes these fields (the ones the webhook queries bind on)
+  // only under the work claim and in a work state, or as a branch name alone on
+  // an initial state. `backlog` is neither, so nothing is written.
   it("F-1: agent PATCH cannot set branchName/prUrl/prNumber on a backlog task, which nobody has claimed", async () => {
     prismaMocks.taskFindUnique.mockResolvedValueOnce(BACKLOG_TASK);
 
@@ -3735,7 +3730,9 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     const refusal = (await submitted.json()) as { error: string };
     expect(refusal.error).toBe(error);
 
-    for (const body of [{ prUrl: URL_8 }, { prNumber: 7 }, { branchName: "feat/y" }, { result: "done" }]) {
+    // The one difference: a branch name alone is written on an initial state.
+    const branchAlone = _name === "the initial state" ? [] : [{ branchName: "feat/y" }];
+    for (const body of [{ prUrl: URL_8 }, { prNumber: 7 }, ...branchAlone, { result: "done" }]) {
       const patched = await patch(body);
       expect({ body, status: patched.status }).toEqual({ body, status });
       expect(await patched.json()).toEqual(refusal);
@@ -3760,11 +3757,27 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["takes a non pull URL with a number as sent", {}, { prUrl: OTHER_URL, prNumber: 9 }, { prUrl: OTHER_URL, prNumber: 9 }],
     ["clears the number for a new non pull URL sent alone", {}, { prUrl: OTHER_URL }, { prUrl: OTHER_URL, prNumber: null }],
     ["keeps the number when the stored non pull URL is sent again", { prUrl: OTHER_URL }, { prUrl: OTHER_URL }, { prUrl: OTHER_URL }],
-    ["derives no number beyond the column range", {}, { prUrl: "https://github.com/acme/thing/pull/99999999999" }, { prUrl: "https://github.com/acme/thing/pull/99999999999", prNumber: null }],
     ["clears the number with the URL", {}, { prUrl: null }, { prUrl: null, prNumber: null }],
     ["refuses a number with a cleared URL", {}, { prUrl: null, prNumber: 7 }, null],
     ["leaves URL and number alone for a branch", {}, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["records no work actor for a result alone", {}, { result: "done" }, { result: "done" }],
+    ...[
+      ["an upper-case scheme and host", "HTTPS://GitHub.COM/acme/thing/pull/8"],
+      ["the www host", "https://www.github.com/acme/thing/pull/8"],
+      ["plain http", "http://github.com/acme/thing/pull/8"],
+      ["a port", "https://github.com:443/acme/thing/pull/8"],
+      ["userinfo", "https://user@github.com/acme/thing/pull/8"],
+      ["a trailing dot on the host", "https://github.com./acme/thing/pull/8"],
+      ["backslashes in the path", "https://github.com\\acme\\thing\\pull\\8"],
+      ["a trailing newline", "https://github.com/acme/thing/pull/8\n"],
+    ].flatMap<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>(([spelling, url]) => [
+      [`derives the number with ${spelling}`, {}, { prUrl: url }, { prUrl: url, prNumber: 8 }],
+      [`refuses a differing pair with ${spelling}`, {}, { prUrl: url, prNumber: 9 }, null],
+    ]),
+    ["accepts the lowest number", {}, { prUrl: "https://github.com/acme/thing/pull/1" }, { prUrl: "https://github.com/acme/thing/pull/1", prNumber: 1 }],
+    ["accepts the highest number", {}, { prUrl: "https://github.com/acme/thing/pull/2147483647" }, { prUrl: "https://github.com/acme/thing/pull/2147483647", prNumber: 2147483647 }],
+    ["leaves a stored non pull GitHub URL alone for a branch", { prUrl: "https://github.com/acme/thing/issues/3" }, { branchName: "feat/y" }, { branchName: "feat/y" }],
+    ["takes a number next to a stored text that is not a URL", { prUrl: "not a url" }, { prNumber: 9 }, { prNumber: 9 }],
   ])("agent PATCH %s", async (_name, stored, body, written) => {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...stored });
 
@@ -3781,6 +3794,115 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     expect(data).toEqual(written);
     // Naming a branch or PR field is work on the task; a result alone is not.
     expect(workActors !== undefined).toBe(!("result" in body));
+  });
+
+  // A GitHub URL that names no readable pull request is not stored.
+  it.each([
+    ["a doubled slash before the owner", "https://github.com//acme/thing/pull/8"],
+    ["a doubled slash before the number", "https://github.com/acme/thing/pull//8"],
+    ["a percent-encoded digit", "https://github.com/acme/thing/pull/%38"],
+    ["a percent-encoded owner", "https://github.com/a%63me/thing/pull/8"],
+    ["a percent-encoded repository", "https://github.com/acme/th%69ng/pull/8"],
+    ["number zero", "https://github.com/acme/thing/pull/0"],
+    ["a number above the column range", "https://github.com/acme/thing/pull/2147483648"],
+    ["an issue path", "https://github.com/acme/thing/issues/8"],
+    ["a suffix on the number", "https://github.com/acme/thing/pull/8x"],
+  ])("agent PATCH refuses a GitHub URL with %s", async (_name, prUrl) => {
+    // No bound repository, so the cross-repo guard does not answer first.
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, project: { ...claimed.project, githubRepo: null } });
+
+    for (const body of [{ prUrl }, { prUrl, prNumber: 8 }]) {
+      const res = await patch(body);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("invalid_pr_url");
+    }
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("agent PATCH takes no number next to a stored GitHub URL that is not a pull request", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, prUrl: "https://github.com/acme/thing/issues/3" });
+
+    const res = await patch({ prNumber: 3 });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("invalid_pr_url");
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["0", "2147483648"])("submit-pr refuses pull number %s", async (digits) => {
+    prismaMocks.taskFindUnique.mockResolvedValue(claimed);
+
+    const res = await submit({ ...submitBody, prUrl: `https://github.com/acme/thing/pull/${digits}` });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("invalid_pr_url");
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("submit-pr answers 403 before it looks at the body of a caller without the claim", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, claimedByAgentId: "someone-else" });
+
+    const res = await submit({ prUrl: "nonsense" });
+
+    expect(res.status).toBe(403);
+  });
+
+  it("submit-pr by a human claimant audits the user as actor", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, claimedByAgentId: null, claimedByUserId: "user-1" });
+
+    const res = await makeApp({ type: "human", userId: "user-1", teamId: "team-1" }).request("/tasks/task-1/submit-pr", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(submitBody),
+    });
+
+    expect(res.status).toBe(200);
+    expect(logAuditEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "task.pr_submitted", actorId: "user-1" }),
+    );
+  });
+
+  // The one difference from submit-pr: a branch name alone, before the claim.
+  describe("agent PATCH of a branch name before the claim", () => {
+    const open = { ...claimed, status: "open", claimedByAgentId: null, prUrl: null, prNumber: null };
+
+    it.each([
+      ["nobody holds the work claim", {}],
+      ["the caller holds the work claim", { claimedByAgentId: "agent-1" }],
+    ])("writes, audits and records it on an initial state when %s", async (_name, overrides) => {
+      prismaMocks.taskFindUnique.mockResolvedValue({ ...open, ...overrides });
+
+      const res = await patch({ branchName: "feat/y" });
+
+      expect(res.status).toBe(200);
+      expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].data).toEqual({
+        branchName: "feat/y",
+        workActors: { push: ["agent:agent-1"] },
+      });
+      expect(logAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "task.pr_fields_updated",
+          payload: expect.objectContaining({ branchName: "feat/y", previousBranchName: "feat/test-branch" }),
+        }),
+      );
+    });
+
+    it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+      ["another agent holds the work claim", { claimedByAgentId: "someone-else" }, {}],
+      ["a person holds the work claim", { claimedByUserId: "user-9" }, {}],
+      ["the body also names prUrl", {}, { prUrl: URL_8 }],
+      ["the body also names prNumber", {}, { prNumber: 8 }],
+      ["the body also names result", {}, { result: "done" }],
+      ["the task is in a work state", { status: "in_progress" }, {}],
+      ["the task is in the backlog", { status: "backlog" }, {}],
+    ])("is refused with 403 when %s", async (_name, overrides, extra) => {
+      prismaMocks.taskFindUnique.mockResolvedValue({ ...open, ...overrides });
+
+      const res = await patch({ branchName: "feat/y", ...extra });
+
+      expect(res.status).toBe(403);
+      expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+    });
   });
 
   it("submit-pr refuses a number that is not the URL's", async () => {

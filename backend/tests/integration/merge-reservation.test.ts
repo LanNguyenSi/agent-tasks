@@ -158,6 +158,7 @@ import { projectInviteAdminRouter } from "../../src/routes/invites.js";
 import { logAuditEvent } from "../../src/services/audit.js";
 import { findDelegationUser } from "../../src/services/github-delegation.js";
 import { reserveTaskForMerge } from "../../src/services/task-status-cas.js";
+import { findWorkflowTemplate } from "../../src/services/workflow-templates.js";
 import { MERGE_RESERVATION_TTL_MS, noLiveMergeReservation, releaseMergeReservation } from "../../src/services/task-merge-reservation.js";
 
 let store: Awaited<ReturnType<typeof groundingPostgres>>;
@@ -1076,6 +1077,8 @@ describe("claim and status writers refuse with 409 merge_in_progress while a mer
       { name: "the status made a round trip", change: { statusVersion: { increment: 2 } } },
       { name: "the work claim was released", change: { claimedByAgentId: null, claimedAt: null } },
       { name: "another write stored a PR link", change: { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 } },
+      { name: "another write stored a branch name", change: { branchName: "feat/other" } },
+      { name: "another write stored a result", change: { result: "Other." } },
     ];
 
     it.each(WRITERS.flatMap((writer) => RACES.map((race) => ({ ...writer, ...race, writer: writer.name, race: race.name }))))(
@@ -1105,6 +1108,22 @@ describe("claim and status writers refuse with 409 merge_in_progress while a mer
       expect(res.status).toBe(409);
       expect(((await res.json()) as { error: string }).error).toBe("merge_in_progress");
       expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).prNumber).toBe(1);
+    });
+
+    it("the branch-pr-merge-gated template: an agent records the branch on the open task by PATCH, then claims it", async () => {
+      const template = findWorkflowTemplate("branch-pr-merge-gated")!;
+      const workflow = await db.workflow.create({
+        data: { id: randomUUID(), projectId, name: "gated", definition: template.definition as object },
+      });
+      const agent = await seedAgent(MERGE_SCOPES);
+      const taskId = await seedTask({ workflowId: workflow.id });
+
+      expect((await post(agent, `/tasks/${taskId}/claim`)).status).toBe(422);
+      expect((await send(agent, "PATCH", `/tasks/${taskId}`, { branchName: "feat/y" })).status).toBe(200);
+      expect((await post(agent, `/tasks/${taskId}/claim`)).status).toBe(200);
+
+      const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+      expect(row).toMatchObject({ status: "in_progress", branchName: "feat/y" });
     });
 
     it.each(WRITERS)("$name by the claimant in a work state writes the fields and the work record", async ({ write }) => {

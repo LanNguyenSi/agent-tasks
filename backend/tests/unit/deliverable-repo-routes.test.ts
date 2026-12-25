@@ -480,8 +480,44 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
     });
     expect(res.status).toBe(200);
     expect(logAuditEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "task.foreign_pr_linked",
+        payload: expect.objectContaining({ prUrl: FOREIGN_PR_URL, via: "patch" }),
+      }),
+    );
+  });
+
+  it("writes no task.foreign_pr_linked for an agent PATCH that names no prUrl", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, status: "in_progress", claimedByAgentId: AGENT.tokenId, deliverableRepo: FOREIGN_REPO, project: baseProject });
+    const res = await makeApp(AGENT).request(`/tasks/${TASK_ID}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ branchName: "feat/y" }),
+    });
+    expect(res.status).toBe(200);
+    expect(logAuditEventMock).not.toHaveBeenCalledWith(
       expect.objectContaining({ action: "task.foreign_pr_linked" }),
     );
+  });
+
+  it.each([
+    `https://GitHub.com/${FOREIGN_REPO}/pull/9`,
+    `https://www.github.com/${FOREIGN_REPO}/pull/9`,
+    `https://github.com:443/${FOREIGN_REPO}/pull/9`,
+    `https://user@github.com/${FOREIGN_REPO}/pull/9`,
+    `https://github.com./${FOREIGN_REPO}/pull/9`,
+    `https://github.com\\foreign-org\\foreign-repo\\pull\\9`,
+    `https://github.com/${FOREIGN_REPO}/pull/9\n`,
+  ])("rejects the foreign pull request spelled %j on the agent PATCH lane", async (prUrl) => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, status: "in_progress", claimedByAgentId: AGENT.tokenId, deliverableRepo: null, project: baseProject });
+    const res = await makeApp(AGENT).request(`/tasks/${TASK_ID}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prUrl }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("cross_repo_pr_rejected");
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 });
 
