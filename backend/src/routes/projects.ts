@@ -1,4 +1,4 @@
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { z } from "zod";
 import { zValidate } from "../lib/z-validate.js";
 import { Prisma, type Project } from "@prisma/client";
@@ -34,7 +34,7 @@ import {
   CLAIM_EVALUATION_ACTIONS,
 } from "../services/confidence-telemetry.js";
 import { decryptGithubToken } from "../services/github-token-crypto.js";
-import { checkActorRepoAccess } from "../services/github-repo-access.js";
+import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { mutateGroundingContext } from "../services/grounding-context-mutation.js";
 import { GroundingAccessError, unavailable } from "../services/grounding-context.js";
 import { deleteProjectWithSafeguards, removeStoredAttachments, type ProjectDeletionResult } from "../services/project-deletion.js";
@@ -173,30 +173,6 @@ async function assertTeamMembership(actor: Actor, teamId: string): Promise<boole
     where: { teamId_userId: { teamId, userId: actor.userId } },
   });
   return !!membership;
-}
-
-/**
- * Linking a project to a repository needs the acting human's own GitHub
- * connection to be able to read it. Returns the refusal to send, or null when
- * the repository is readable. Every outcome other than readable refuses.
- */
-async function githubRepoRefusal(c: Context<{ Variables: AppVariables }>, userId: string, repo: string): Promise<Response | null> {
-  const access = await checkActorRepoAccess(userId, repo);
-  switch (access) {
-    case "readable":
-      return null;
-    case "not_connected":
-    case "token_invalid":
-      return c.json({ error: "github_not_connected", message: "Connect your GitHub account in settings before linking a repository" }, 403);
-    case "invalid_name":
-      return c.json({ error: "github_repo_invalid", message: "githubRepo must be owner/repo using letters, digits, '.', '-' or '_', and neither part may be . or .." }, 400);
-    case "unreadable":
-      return c.json({ error: "github_repo_unreadable", message: `Your GitHub account cannot read ${repo}` }, 422);
-    case "unavailable":
-    default:
-      // Anything not named above refuses as well.
-      return c.json({ error: "github_unavailable", message: `GitHub could not be reached to check access to ${repo}. Try again shortly.` }, 502);
-  }
 }
 
 // ── List projects ─────────────────────────────────────────────────────────────

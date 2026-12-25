@@ -1062,3 +1062,48 @@ it("a local finish in a repository whose fence another operation owns still reac
   expect(result.configured.status).toBe(403);
   expect(result.configured.body).not.toMatchObject({ error: expect.stringMatching(/^grounding_/) });
 });
+
+// PATCH deliverableRepo on an enrolled task is answered by the Grounding direct
+// route. It has two writes, one without and one with a status change. A restore
+// of an abandoned task is handed to the REST handler, which checks it instead.
+it.each([
+  { write: "without a status change", status: undefined, github: 404, role: "ADMIN", value: "acme/other", answer: 422, error: "github_repo_unreadable", requests: 1, stored: null },
+  { write: "without a status change", status: undefined, github: 200, role: "ADMIN", value: "acme/other", answer: 200, error: undefined, requests: 1, stored: "acme/other" },
+  { write: "with a status change", status: "backlog", github: 404, role: "ADMIN", value: "acme/other", answer: 422, error: "github_repo_unreadable", requests: 1, stored: null },
+  { write: "with a status change", status: "backlog", github: 200, role: "ADMIN", value: "acme/other", answer: 200, error: undefined, requests: 1, stored: "acme/other" },
+  { write: "without a status change", status: undefined, github: 200, role: "HUMAN_MEMBER", value: "acme/other", answer: 403, error: "forbidden", requests: 0, stored: null },
+  { write: "with a status change", status: "backlog", github: 200, role: "HUMAN_MEMBER", value: "acme/other", answer: 403, error: "forbidden", requests: 0, stored: null },
+  { write: "clearing", status: undefined, github: 404, role: "ADMIN", value: null, before: "acme/kept", answer: 200, error: undefined, requests: 0, stored: null },
+  { write: "repeating the stored value", status: undefined, github: 404, role: "ADMIN", value: "acme/kept", before: "acme/kept", answer: 200, error: undefined, requests: 0, stored: "acme/kept" },
+  { write: "with an invalid name", status: undefined, github: 200, role: "ADMIN", value: "acme/..", answer: 400, error: "github_repo_invalid", requests: 0, stored: null },
+  { write: "on an abandoned task without a status change", start: "abandoned", status: undefined, github: 404, role: "ADMIN", value: "acme/other", answer: 422, error: "github_repo_unreadable", requests: 1, stored: null },
+  { write: "restoring an abandoned task", start: "abandoned", status: "open", github: 404, role: "ADMIN", value: "acme/other", before: "acme/kept", answer: 422, error: "github_repo_unreadable", requests: 1, stored: "acme/kept" },
+  { write: "restoring an abandoned task", start: "abandoned", status: "open", github: 200, role: "ADMIN", value: "acme/other", before: "acme/kept", answer: 200, error: undefined, requests: 1, stored: "acme/other" },
+] as const)("direct PATCH deliverableRepo $write as $role with GitHub $github answers $answer", async row => {
+  const start = "start" in row ? row.start : "open";
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: start, claimedByAgentId: null, prUrl: null, prNumber: null, deliverableRepo: "before" in row ? row.before : null } });
+  await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: row.role } });
+  try {
+    const github = vi.fn(async () => new Response("{}", { status: row.github }));
+    vi.stubGlobal("fetch", github);
+    const humanToken = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
+    const response = await app().fetch(new Request(`http://localhost/api/tasks/${f.taskId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${humanToken}` },
+      body: JSON.stringify({ deliverableRepo: row.value, ...(row.status ? { status: row.status } : {}) }),
+    }));
+    const body = await response.json() as { error?: string; message?: string };
+    expect({ status: response.status, error: body.error }).toEqual({ status: row.answer, error: row.error });
+    expect(github).toHaveBeenCalledTimes(row.requests);
+    if (row.error === "github_repo_invalid") expect(body.message).toMatch(/^deliverableRepo /);
+    const task = await f.task();
+    expect({ repo: task.deliverableRepo, status: task.status }).toEqual({ repo: row.stored, status: row.answer === 200 && row.status ? row.status : start });
+    // A restore answers before its signal and audit writes finish; wait for
+    // them so none of them outlives this row.
+    if (start === "abandoned" && row.answer === 200) await vi.waitFor(async () => {
+      const actions = (await store.db.auditLog.findMany({ where: { taskId: f.taskId } })).map(entry => entry.action);
+      expect(actions).toEqual(expect.arrayContaining(["task.unabandoned", "task.created", "task.deliverable_repo_changed"]));
+    });
+  } finally {
+    await store.db.teamMember.update({ where: { teamId_userId: { teamId: ids.team, userId: ids.user } }, data: { role: "ADMIN" } });
+  }
+});
