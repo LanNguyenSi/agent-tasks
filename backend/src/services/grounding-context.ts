@@ -6,7 +6,7 @@ import type { GroundingBinding, Prisma, Project, Task } from "@prisma/client";
 import { z } from "zod";
 import type { Actor } from "../types/auth.js";
 import { approveTarget, defaultWorkflowDefinition, finishTargetFrom, isReviewState, isTerminalState, isWorkState, sanitizeStoredDefinition } from "./default-workflow.js";
-import { checkReviewApprovalGate, checkSelfMergeGate, type DistinctReviewerRejection } from "./review-gate.js";
+import { checkReviewApprovalGate, checkSelfMergeGate, distinctReviewerRejectionMessage, selfMergeRejectionMessage, type DistinctReviewerRejection, type SelfMergeRejection } from "./review-gate.js";
 import { resolveGovernanceMode } from "../lib/governance-mode.js";
 import { findDelegationUser } from "./github-delegation.js";
 import { hasProjectRole, requireProjectWrite, type ProjectRole } from "./team-access.js";
@@ -86,9 +86,15 @@ export const KEY_OTHER_ACTOR_REFUSAL = "This Idempotency-Key was already used on
 export const ATTEMPT_OTHER_ACTOR_REFUSAL = "The active grounding attempt was issued to a different caller; issue a new one with task_grounding_attempt_create";
 export function roleRefusal(to: string, role: string): string { return `The transition to ${to} requires the ${role} project role`; }
 export function reviewApprovalRefusal(reason: DistinctReviewerRejection | undefined): string {
+  if (reason === "no_work_actor") return distinctReviewerRejectionMessage(reason);
   if (reason === "no_review_lock") return "Review approval is blocked: no review lock is held on this task";
   if (reason === "review_lock_held_by_claimant") return "Review approval is blocked: the review lock is held by the work claimant";
   return "Review approval is blocked: the work claimant cannot approve their own work";
+}
+
+/** The merge refusal; a task nobody is recorded for gets the text the merge routes answer. */
+export function selfMergeRefusal(reason: SelfMergeRejection | undefined): string {
+  return reason === "no_work_actor" ? selfMergeRejectionMessage(reason) : SELF_MERGE_REFUSAL;
 }
 
 /** Installed standalone route policy; never selected by a receipt-supplied flag. */
@@ -96,7 +102,8 @@ export async function resolveTaskMergeTarget(db: Prisma.TransactionClient, task:
   await requireTaskMergeActor(db, task, actor, authority);
   const { definition, def, workflowId } = await groundingWorkflow(db, task);
   if (!isReviewState(def, task.status)) throw new GroundingAccessError("bad_state", 409);
-  if (!checkSelfMergeGate(task, actor, task.project).allowed) throw new GroundingAccessError("forbidden", 403, SELF_MERGE_REFUSAL);
+  const selfMerge = checkSelfMergeGate(task, actor, task.project);
+  if (!selfMerge.allowed) throw new GroundingAccessError("forbidden", 403, selfMergeRefusal(selfMerge.reason));
   const approval = checkReviewApprovalGate(task, actor, task.project);
   if (!approval.allowed) throw new GroundingAccessError("forbidden", 403, reviewApprovalRefusal(approval.reason));
   const candidates = def.transitions.filter(t => t.from === task.status && isTerminalState(def, t.to));
@@ -135,8 +142,9 @@ export async function resolveGroundingTarget(
     if (!isWorkState(def, task.status) || review) throw new GroundingAccessError("bad_state", 409);
     if (!holdsWork || holdsReview) throw new GroundingAccessError("forbidden", 403, WORK_CLAIM_REFUSAL);
   }
-  if (intent === "merge" && !checkSelfMergeGate(task, actor, task.project).allowed)
-    throw new GroundingAccessError("forbidden", 403, SELF_MERGE_REFUSAL);
+  const selfMerge = checkSelfMergeGate(task, actor, task.project);
+  if (intent === "merge" && !selfMerge.allowed)
+    throw new GroundingAccessError("forbidden", 403, selfMergeRefusal(selfMerge.reason));
   const outgoing = def.transitions.filter(t => t.from === task.status);
   const reviewEdges = outgoing.filter(t => isReviewState(def, t.to));
   const candidates = intent === "finish" && reviewEdges.length > 0

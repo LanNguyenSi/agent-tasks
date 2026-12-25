@@ -28,7 +28,7 @@ export {
 
 export const distinctReviewerGate: Gate = {
   code: GateCode.DistinctReviewer,
-  name: "Distinct reviewer required for review→done",
+  name: "Distinct reviewer required to end a task",
   appliesTo: ["task_finish", "tasks_transition"],
   describe(project) {
     const mode = resolveGovernanceMode(project);
@@ -36,7 +36,7 @@ export const distinctReviewerGate: Gate = {
       return {
         active: true,
         because:
-          "governanceMode=REQUIRES_DISTINCT_REVIEWER; the work-claimant cannot approve their own task (a different actor must hold the review lock).",
+          "governanceMode=REQUIRES_DISTINCT_REVIEWER; a task ends only through a review, and nobody who worked on it can approve it (a different actor must hold the review lock).",
       };
     }
     if (mode === GovernanceMode.AUTONOMOUS) {

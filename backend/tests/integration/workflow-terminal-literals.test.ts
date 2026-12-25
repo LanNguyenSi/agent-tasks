@@ -422,7 +422,7 @@ describe("the dependency gate follows the blocker's workflow", () => {
       const worker = await seedAgent();
       const blocker = await seedTask({ status: "build" });
       const otherAgent = await seedAgent();
-      const reviewTask = await seedTask({ status: "qa", createdByAgentId: otherAgent.tokenId });
+      const reviewTask = await seedTask({ status: "qa", createdByAgentId: otherAgent.tokenId, claimedByAgentId: otherAgent.tokenId });
       await db.task.update({ where: { id: reviewTask }, data: { blockedBy: { connect: { id: blocker } } } });
       expect(await (await post(worker, "/tasks/pickup")).json()).toMatchObject({ kind: "idle" });
 
@@ -471,7 +471,7 @@ describe("POST /tasks/:id/merge on a custom vocabulary", () => {
   });
 
   it("keeps the terminal state of an already finished task on the idempotent retry", async () => {
-    const taskId = await seedTask({ status: "shipped", ...PR_FIELDS });
+    const taskId = await seedTask({ status: "shipped", ...PR_FIELDS, autoMergeSha: "deadbeef" });
     const res = await post(reviewer, `/tasks/${taskId}/merge`);
     expect(res.status).toBe(200);
     expect((await row(taskId)).status).toBe("shipped");

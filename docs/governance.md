@@ -62,7 +62,7 @@ A project admin (team `ADMIN`, or a per-project `PROJECT_ADMIN` with no team-lev
 
 - **Force a status transition** past a failed precondition. Picking a target state that a blocked transition would reject surfaces the failing rules inline with a "force" affordance; confirming requires a non-empty reason and is audited as `task.transitioned.forced`.
 - **Release a work or review claim held by anyone** — a stuck agent, an absent teammate, or their own claim — via an admin-only release control next to the assignee/reviewer, audited as `task.claim_released_by_admin` / `task.review_claim_released_by_admin`.
-- **Reassign a work or review claim to a specific actor**: hand the claim from its current holder straight to a chosen human or agent with the reassign picker next to the release control (`POST /tasks/:id/admin-reassign`), without releasing it first. The candidates come from `GET /projects/:id/eligible-actors` (project and team members who can write, plus the team's live agent tokens). Both calls are human-project-admin-only; an agent token is refused. An agent target must not already hold another active claim, and on a project that requires a distinct reviewer the review claim cannot go to the work claimant nor the work claim to the review holder. Audited as `task.claim_reassigned`.
+- **Reassign a work or review claim to a specific actor**: hand the claim from its current holder straight to a chosen human or agent with the reassign picker next to the release control (`POST /tasks/:id/admin-reassign`), without releasing it first. The candidates come from `GET /projects/:id/eligible-actors` (project and team members who can write, plus the team's live agent tokens). Both calls are human-project-admin-only; an agent token is refused. An agent target must not already hold another active claim, and on a project that requires a distinct reviewer the review claim cannot go to the work claimant nor to anyone else who worked on the task, nor the work claim to the review holder. Audited as `task.claim_reassigned`.
 
 Non-admin humans see the force and release controls disabled with the reason; the reassign picker is shown only to project admins and not on `done` tasks. See [docs/workflow-preconditions.md](workflow-preconditions.md#forcing-a-transition-past-a-failed-precondition) for the forced-transition wire format.
 
@@ -82,9 +82,36 @@ Off by default. With `requireGroundingForDebug: true` on the project, finishing 
 |------|-----------------------|---------------------|----------|
 | `AUTONOMOUS` (formerly `soloMode: true`) | Task moves straight to `done`, no review state | Yes | Solo projects, agent demos, low-stakes batches |
 | `AWAITS_CONFIRMATION` (formerly `soloMode: false`, `requireDistinctReviewer: false`) | Task moves to `review`; emits `self_merge_notice` to humans on subsequent self-merge to `done` | Yes, but everyone gets a signal | Default for most teams |
-| `REQUIRES_DISTINCT_REVIEWER` (formerly `requireDistinctReviewer: true`) | Task moves to `review`; `checkSelfMergeGate` blocks the author from merging their own work | No | Regulated / two-person-rule contexts |
+| `REQUIRES_DISTINCT_REVIEWER` (formerly `requireDistinctReviewer: true`) | Task moves to `review`; ending or merging a task takes someone who did not work on it, whatever state it is in | No | Regulated / two-person-rule contexts |
 
 See [docs/review-automation-policy.md](review-automation-policy.md) for the full rule set (a webhook merge picks the same target for default and custom workflows), and [docs/signal-payload-design.md](signal-payload-design.md) for the `self_merge_notice` signal schema.
+
+### Who worked on a task
+
+Under `REQUIRES_DISTINCT_REVIEWER` an approval or a merge is judged against everyone who worked on the task, not only against the current work claimant. The task keeps that list (`workActors`, append-only); releasing, reassigning or clearing a claim does not shorten it. Listed is every token or user that:
+
+- held the work claim, also one that gave it back at once,
+- submitted the PR, created it through `POST /github/pull-requests`, or, as an agent, patched `branchName`, `prUrl` or `prNumber`,
+- moved the task from the initial state or a work state to another state without force, agent or human. A human who does this from the task page counts as a worker. A move back into the initial state counts too, so a person who moves a task back for someone else cannot review it afterwards.
+
+Not listed are a reviewer who approves or requests changes, an admin who forces a move, and a human who only edits the PR fields. Entries are tokens and users, not persons: two tokens of one person are two actors, and so are a person and their token. Hand out tokens accordingly.
+
+Nobody on the list, and nobody who holds the work claim now, can take the review claim, approve, or merge. `task_pickup` does not offer them the review.
+
+**The mode needs a review state in the workflow.** Every unforced move into a terminal state is an approval and takes a review claim by someone else. This includes a terminal state that a workflow reaches straight from a work state, such as a `cancelled` state: the work claimant gets `403 forbidden` there and can give the task back with `task_abandon`, which clears the claim and returns the task to the initial state, or have a project admin force the move. In a workflow without a review state `task_finish` answers `403 forbidden`. Add a review state, or have a project admin force the move.
+
+**A task nobody is recorded for.** A task that carries no work claim and no recorded worker, for example one whose claims were cleared before the list existed, or an unclaimed task that a PR merged on GitHub moved to `review`, refuses the review claim, because nothing shows that the reviewer is not its author. Two ways out:
+
+- a project admin forces the move to the terminal state, or
+- a human moves it back to `in_progress` and then to `open`, and it is started again with `task_start`.
+
+Reassigning a claim does not help: it needs a current holder. A task in review that still has its work claimant can be reviewed as usual: the claimant counts while the claim is held, and stays known afterwards if they are on the list.
+
+**A finished task nobody is recorded for** can only have its recorded merge repeated; a PR that is still open there has to be merged on GitHub.
+
+**Upgrading a database that has claimed tasks.** The migration image and `npm run db:push` add the list and then run `backend/prisma/record-work-claimants.sql`, which puts the holder of every live work claim on it. The script only adds missing entries, so running it again is safe. It skips, with a notice, a task that a Grounding hold or a repository fence refuses to write; the next run takes that task. One gap is left: a work claim taken through the old version after the script ran and before the new version serves is not on the list until the script runs again (repeat `npm run db:push` or the migration one-shot). Such a claim counts while it is held, but once an approval has cleared it the task has nobody on record and a separate merge is refused; the ways out are the ones above.
+
+**Exception: closing a GitHub issue.** The `issues.closed` webhook moves the matching `[GH #n]` task to its terminal state in every mode, without a review. It records what happened on GitHub, so the right to close issues there is the right to end these tasks.
 
 ## Audit
 

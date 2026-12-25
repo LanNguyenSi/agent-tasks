@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { Prisma, type GroundingCohort, type GroundingOperation, type PrismaClient, type Signal } from "@prisma/client";
 import type { Actor } from "../types/auth.js";
 import { GroundingReceiptVerificationError, verifyGroundingReceipt } from "./grounding-receipt.js";
-import { ATTEMPT_OTHER_ACTOR_REFUSAL, NO_CLAIM_REFUSAL, REVIEW_CLAIM_REFUSAL, reviewApprovalRefusal, canonicalGroundingJson, fetchGroundingHead, groundingAuthority, groundingWorkflow, resolveGroundingTarget, projectGroundingContext, SELF_MERGE_REFUSAL, tokenScopeMessage, GroundingAccessError, mismatch, unavailable, type GroundingAuthority, type GroundingHeadProvider, type GroundingTask, type GroundingTarget } from "./grounding-context.js";
+import { ATTEMPT_OTHER_ACTOR_REFUSAL, NO_CLAIM_REFUSAL, REVIEW_CLAIM_REFUSAL, reviewApprovalRefusal, canonicalGroundingJson, fetchGroundingHead, groundingAuthority, groundingWorkflow, resolveGroundingTarget, projectGroundingContext, selfMergeRefusal, tokenScopeMessage, GroundingAccessError, mismatch, unavailable, type GroundingAuthority, type GroundingHeadProvider, type GroundingTask, type GroundingTarget } from "./grounding-context.js";
 import { groundingSettings, groundingTime } from "./grounding-verification.js";
 import type { GroundingAttemptsConfig } from "./grounding-attempts.js";
 import { requireGroundingCohort } from "./grounding-cohort.js";
@@ -20,7 +20,7 @@ import { isReviewState, isWorkState, isTerminalState, requestChangesTarget } fro
 import { groundingMergeConsent, mergeIdentitySchema, type MergeIdentity } from "./grounding-merge-provider.js";
 import { githubPrUrlMatches } from "./grounding-github-fence.js";
 import { logGroundingDecision } from "./audit.js";
-import { checkReviewApprovalGate, checkSelfMergeGate } from "./review-gate.js";
+import { checkReviewApprovalGate, checkSelfMergeGate, recordWorkActors, terminalWithoutReviewMessage } from "./review-gate.js";
 import { buildGroundingRoutePlan, applyGroundingRoutePlan, type GroundingRoutePlan } from "./grounding-route-effects.js";
 import { maybeDeliverSignalWebhooks } from "./signal.js";
 import { logger } from "../lib/logger.js";
@@ -41,6 +41,8 @@ export interface GroundingDecision {
   routePlan?: GroundingRoutePlan;
   action: OperationRequest["action"]; mode: string; protected: boolean; from: string; to: string;
   target: GroundingTarget | null; data: { status: string; result?: string | null; claimedByUserId?: null; claimedByAgentId?: null; claimedAt?: null; reviewClaimedByUserId?: null; reviewClaimedByAgentId?: null; reviewClaimedAt?: null; priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"; dueAt?: string | null; externalRef?: string | null; title?: string; description?: string | null; templateData?: Prisma.JsonValue; branchName?: string | null; prUrl?: string | null; prNumber?: number | null; deliverableRepo?: string | null; labels?: string[] };
+  /** Actors the status write appends to the task's recorded work actors. */
+  workActors?: { push: string[] };
   localDigest: string; contextDigest: string; receiptId: string | null; attemptId: string | null; contextRevision: number | null;
   expiresAt: number | null; overrideReason: string | null; reason: string | null; skippedRules: string[]; ciHeadSha: string | null;
 }
@@ -120,9 +122,15 @@ export class GroundingCompletionService {
       }
     } else if (success) {
       if (remote && request.action === "finish" && resolveGovernanceMode(task.project) !== GovernanceMode.AUTONOMOUS) badState();
-      if (remote && !checkSelfMergeGate(task, actor, task.project).allowed) forbidden(SELF_MERGE_REFUSAL);
+      const selfMerge = checkSelfMergeGate(task, actor, task.project);
+      if (remote && !selfMerge.allowed) forbidden(selfMergeRefusal(selfMerge.reason));
       const resolved = standalone ? await resolveTaskMergeTarget(db, task, actor, this.authority) : await resolveGroundingTarget(db, task, actor, request.action as "finish" | "approve" | "merge", this.authority);
       target = resolved.target;
+      // A finish into a terminal state (a workflow without a review state) is an approval too.
+      if (request.action === "finish" && isTerminalState(def, target.to)) {
+        const approval = checkReviewApprovalGate(task, actor, task.project);
+        if (!approval.allowed) forbidden(terminalWithoutReviewMessage());
+      }
       ({ skippedRules, ciHeadSha } = await (standalone ? taskMergeCompletionGates : completionGates)(db, task, actor, target, definition, this.authority, remote, head));
       data = { status: target.to, ...clearReview, ...(isTerminalState(def, target.to) ? clearWork : {}), ...(request.result !== null ? { result: request.result } : {}) };
     } else if (request.action === "request_changes") {
@@ -167,7 +175,9 @@ export class GroundingCompletionService {
       if (holdsWork && !holdsReview && isReviewState(def, task.status)) badState();
       data = { status: holdsWork && isWorkState(def, task.status) ? def.initialState : task.status, ...(holdsWork ? clearWork : {}), ...(holdsReview ? clearReview : {}) };
     }
-    const decision: GroundingDecision = { action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
+    // A move out of the initial state or a work state is work; a backlog move, a restore, a forced move and a review decision are not.
+    const isWorkMove = (success || request.action === "transition") && !isReviewState(def, task.status) && !isTerminalState(def, task.status) && !directResolved?.special && !direct?.force;
+    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(task, actor) : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
       target, data, localDigest: groundingDecisionDigest(task, cohort, definition, target), contextDigest: groundingDecisionDigest(task, cohort, definition, target),
       receiptId: null, attemptId: null, contextRevision: null, expiresAt: null, overrideReason: request.overrideReason, reason: request.reason, skippedRules, ciHeadSha };
     if (!success || request.overrideReason !== null || !cohort.protected) return decision;
@@ -218,7 +228,7 @@ export class GroundingCompletionService {
   protected async applyDecision(db: Prisma.TransactionClient, task: GroundingTask, operation: GroundingOperation, mergeCommitSha?: string) {
     const decision = operation.decision as unknown as GroundingDecision;
     const { templateData, ...taskData } = decision.data;
-    const changed = await db.task.updateMany({ where: withNoLiveMergeReservation({ id: task.id, status: decision.from, claimedByUserId: task.claimedByUserId, claimedByAgentId: task.claimedByAgentId, reviewClaimedByUserId: task.reviewClaimedByUserId, reviewClaimedByAgentId: task.reviewClaimedByAgentId }), data: { ...taskData, ...STATUS_VERSION_BUMP, ...(templateData !== undefined ? { templateData: templateData === null ? Prisma.JsonNull : templateData } : {}), ...(mergeCommitSha ? { autoMergeSha: mergeCommitSha } : {}) } });
+    const changed = await db.task.updateMany({ where: withNoLiveMergeReservation({ id: task.id, status: decision.from, claimedByUserId: task.claimedByUserId, claimedByAgentId: task.claimedByAgentId, reviewClaimedByUserId: task.reviewClaimedByUserId, reviewClaimedByAgentId: task.reviewClaimedByAgentId }), data: { ...taskData, ...STATUS_VERSION_BUMP, ...(decision.workActors ? { workActors: decision.workActors } : {}), ...(templateData !== undefined ? { templateData: templateData === null ? Prisma.JsonNull : templateData } : {}), ...(mergeCommitSha ? { autoMergeSha: mergeCommitSha } : {}) } });
     if (changed.count !== 1) {
       // A legacy merge path holding a merge reservation on the task refuses the
       // write (the claims the merge gates decided from must not move); name it.

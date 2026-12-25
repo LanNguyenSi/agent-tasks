@@ -57,7 +57,7 @@ export async function resolveDirectGroundingTarget(db: Prisma.TransactionClient,
     const holdsReview = actor.type === "agent" ? task.reviewClaimedByAgentId === actor.tokenId : task.reviewClaimedByUserId === actor.userId;
     if ((task.reviewClaimedByAgentId || task.reviewClaimedByUserId) && !holdsReview) throw new GroundingAccessError("bad_state", 409);
     if (!checkReviewApprovalGate(task, actor, task.project).allowed) throw new GroundingAccessError("forbidden", 403);
-  } else if (fromReview && terminal && !force && !checkReviewApprovalGate(task, actor, task.project).allowed) throw new GroundingAccessError("forbidden", 403);
+  } else if (terminal && !discard && !force && !checkReviewApprovalGate(task, actor, task.project).allowed) throw new GroundingAccessError("forbidden", 403);
   const action = success ? fromReview ? "approve" as const : "finish" as const : "transition" as const;
   return { target: { workflowId, from: task.status, to, action: action === "transition" ? "approve" as const : action }, definition, def, action, success, terminal, special: discard ? "task.backlog_discarded" as const : promote ? "task.backlog_promoted" as const : reopen ? "task.unabandoned" as const : demote ? "task.backlog_demoted" as const : null };
 }

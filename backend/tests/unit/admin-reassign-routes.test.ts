@@ -341,7 +341,7 @@ describe("POST /tasks/:id/admin-reassign: reassigning claims", () => {
     expect(prismaMocks.taskUpdateMany).toHaveBeenCalledTimes(1);
     const call = prismaMocks.taskUpdateMany.mock.calls[0]![0];
     expect(call.where).toMatchObject({ id: TASK_ID, claimedByAgentId: "agent-77" });
-    expect(call.data).toEqual({ claimedByUserId: "user-2", claimedByAgentId: null, claimedAt: expect.any(Date) });
+    expect(call.data).toEqual({ claimedByUserId: "user-2", claimedByAgentId: null, claimedAt: expect.any(Date), workActors: { push: ["agent:agent-77", "user:user-2"] } });
     expect(call.data.status).toBeUndefined();
 
     expect(logAuditEventMock).toHaveBeenCalledTimes(1);
@@ -492,6 +492,7 @@ describe("POST /tasks/:id/admin-reassign: refused reassignments", () => {
       claimedByUserId: null,
       claimedByAgentId: "agent-new",
       claimedAt: expect.any(Date),
+      workActors: { push: ["user:user-3", "agent:agent-new"] },
     });
   });
 

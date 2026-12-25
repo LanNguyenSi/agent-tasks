@@ -100,8 +100,8 @@ function makeApp(actor: Actor) {
   return app;
 }
 
-function mergeRequest() {
-  return makeApp(MERGE_ACTOR).request("/pull-requests/42/merge", {
+function mergeRequest(actor: Actor = MERGE_ACTOR) {
+  return makeApp(actor).request("/pull-requests/42/merge", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ taskId: TASK_ID, owner: "acme", repo: "thing", merge_method: "squash" }),
@@ -128,6 +128,8 @@ function taskIn(status: string, overrides: Record<string, unknown> = {}) {
     prNumber: 42,
     claimedByUserId: null,
     claimedByAgentId: "agent-claimant",
+    workActors: [] as string[],
+    autoMergeSha: null as string | null,
     reviewClaimedByUserId: null,
     reviewClaimedByAgentId: null,
     project: DISTINCT_REVIEWER_PROJECT,
@@ -184,7 +186,7 @@ describe("merge route on a custom state vocabulary", () => {
     expect(body.task.status).toBe("shipped");
     expect(performPrMergeMock).toHaveBeenCalledTimes(1);
     expect(prismaMocks.taskUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: "shipped" }) }),
+      expect.objectContaining({ data: expect.objectContaining({ status: "shipped", autoMergeSha: "deadbeef" }) }),
     );
   });
 
@@ -205,6 +207,56 @@ describe("merge route on a custom state vocabulary", () => {
 
     expect(res.status).toBe(403);
     expect(((await res.json()) as { message: string }).message).toBe(distinctReviewerRejectionMessage());
+  });
+});
+
+describe("merge route on a finished task without claims", () => {
+  const formerClaimant: Actor = { ...MERGE_ACTOR, tokenId: "agent-claimant" };
+  const recorded = ["agent:agent-claimant"];
+
+  it.each([
+    { name: "someone who worked on it", caller: formerClaimant, workActors: recorded, autoMergeSha: "deadbeef", refused: "self_merge_blocked" },
+    { name: "someone else", caller: MERGE_ACTOR, workActors: recorded, autoMergeSha: null, refused: null },
+    { name: "a caller nobody can tell from the author", caller: MERGE_ACTOR, workActors: [], autoMergeSha: null, refused: "no_work_actor" },
+    { name: "a caller that replays the recorded merge", caller: MERGE_ACTOR, workActors: [], autoMergeSha: "deadbeef", refused: null },
+  ])("merged by $name", async ({ caller, workActors, autoMergeSha, refused }) => {
+    prismaMocks.taskFindUnique.mockResolvedValue(taskIn("shipped", { claimedByAgentId: null, workActors, autoMergeSha }));
+
+    const res = await mergeRequest(caller);
+
+    expect(res.status).toBe(refused ? 403 : 200);
+    expect(performPrMergeMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+    if (refused) {
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe("self_merge_blocked");
+      expect(body.message.includes("Nobody is recorded")).toBe(refused === "no_work_actor");
+      expect(logAuditEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "task.pr_merged.blocked_self_merge", payload: expect.objectContaining({ reason: refused }) }),
+      );
+    }
+  });
+});
+
+describe("a pull request created through the API", () => {
+  it("records its creator as someone who worked on the task", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue(taskIn("build", { prNumber: null }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ number: 7, html_url: "https://github.com/acme/thing/pull/7", title: "Add x" }), { status: 201 }),
+    );
+    try {
+      const res = await makeApp({ ...MERGE_ACTOR, scopes: ["tasks:update", "github:pr_create"] }).request("/pull-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId: TASK_ID, owner: "acme", repo: "thing", head: "feat/x", title: "Add x" }),
+      });
+      expect(res.status).toBe(201);
+    } finally {
+      fetchMock.mockRestore();
+    }
+    expect(prismaMocks.taskUpdate).toHaveBeenCalledWith({
+      where: { id: TASK_ID },
+      data: expect.objectContaining({ prNumber: 7, workActors: { push: ["agent:agent-merger"] } }),
+    });
   });
 });
 

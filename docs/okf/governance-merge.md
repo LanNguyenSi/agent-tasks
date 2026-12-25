@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-24T23:46:57Z
+timestamp: 2026-12-25T02:09:32Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -41,9 +41,14 @@ When it is null, the legacy flags resolve in this order: `soloMode=true` selects
 `REQUIRES_DISTINCT_REVIEWER`, otherwise the mode is `AWAITS_CONFIRMATION`.
 `governanceFlags(mode)` derives convenience flags from that result.
 
-`checkSelfMergeGate` and the distinct-reviewer approval gates prevent the work
-claimant from merging or approving their own work in
-`REQUIRES_DISTINCT_REVIEWER`. `AWAITS_CONFIRMATION` allows self-merge and emits
+`checkSelfMergeGate` and the distinct-reviewer approval gates prevent everyone
+who worked on a task from merging or approving it in
+`REQUIRES_DISTINCT_REVIEWER`: the live work claimant and every entry of
+`Task.workActors` (see [claim model](claim-model.md)). Every unforced move into a
+terminal state is an approval, so this mode needs a review state in the workflow.
+With no known worker the review claim and the approval are refused (reason
+`no_work_actor`), and a merge is refused unless the task has an `autoMergeSha`.
+The `issues.closed` webhook below ends a task without these gates. `AWAITS_CONFIRMATION` allows self-merge and emits
 the existing notice; `AUTONOMOUS` allows self-merge. These gates are separate
 from grounding evidence: an assessment or grounding-only override cannot grant
 missing project access, merge scope, delegation consent or workflow authority.
@@ -126,7 +131,7 @@ number, or the path number parsed with `parseInt` when the task has none),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:304`, `routes/github.ts:931`). The check
+(`routes/github.ts:305`, `routes/github.ts:936`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -147,11 +152,11 @@ GitHub UI, other apps) is not governed by the check. Grouped merge discovery and
 ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:319`,
-`backend/src/routes/github.ts:941`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:320`,
+`backend/src/routes/github.ts:946`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`services/github-merge.ts:195`, `routes/github.ts:334`,
-`routes/github.ts:954`). The configured GitHub create and merge
+followed (`services/github-merge.ts:195`, `routes/github.ts:335`,
+`routes/github.ts:959`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy
@@ -324,13 +329,13 @@ reaches from the current state (`done` in the built-in workflow; a task already
 in a terminal state keeps it) after the merge helper succeeds, with both claims
 cleared. It admits a review-like or terminal state of the task's effective
 workflow (`review` and `done` in the built-in one), retains the self-merge gate
-on retries, and runs distinct-reviewer approval while the task is in a
+on retries (from the recorded work actors, since the claims are cleared), and runs distinct-reviewer approval while the task is in a
 review-like state. The GitHub merge
 route judges the task on its effective workflow by the same status rule (a
 review-like or terminal state
 passes its status gate, and the distinct-reviewer gate runs for every review-like
 state) and writes the workflow's first terminal state (`done` in the built-in
-workflow), with both claims cleared, through the same post-merge compare-and-swap (`workflow-gates.md`). The helper can
+workflow) and the merge sha, with both claims cleared, through the same post-merge compare-and-swap (`workflow-gates.md`). The helper can
 recognize an already-merged PR. Historical finish with `autoMerge` requires
 AUTONOMOUS mode for a work-claim finish; review finish or permitted self-approval
 still runs the ordinary self-merge gate. These compatibility paths are not the

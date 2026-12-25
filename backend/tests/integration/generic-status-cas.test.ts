@@ -508,6 +508,28 @@ describe.each([
   });
 });
 
+describe("PATCH /tasks/:id into a terminal state", () => {
+  type Actors = { me: string; someone: string };
+  it.each([
+    { name: "by the work claimant", mode: "REQUIRES_DISTINCT_REVIEWER", code: 403, task: ({ me }: Actors) => ({ status: "in_progress", claimedByUserId: me }) },
+    { name: "by someone without a claim", mode: "REQUIRES_DISTINCT_REVIEWER", code: 403, task: ({ someone }: Actors) => ({ status: "in_progress", claimedByUserId: someone }) },
+    { name: "by a reviewer who worked on the task before", mode: "REQUIRES_DISTINCT_REVIEWER", code: 403,
+      task: ({ me, someone }: Actors) => ({ status: "review", claimedByUserId: someone, reviewClaimedByUserId: me, workActors: [`user:${me}`] }) },
+    { name: "by the work claimant", mode: "AWAITS_CONFIRMATION", code: 200, task: ({ me }: Actors) => ({ status: "in_progress", claimedByUserId: me }) },
+    { name: "by the work claimant", mode: "AUTONOMOUS", code: 200, task: ({ me }: Actors) => ({ status: "in_progress", claimedByUserId: me }) },
+  ] as const)("$name under $mode: $code", async ({ mode, code, task }) => {
+    await db.project.update({ where: { id: projectId }, data: { governanceMode: mode } });
+    const seeded = task({ me: userId, someone: await seedUser() });
+    const taskId = await seedTask({ ...PR_FIELDS, claimedAt: new Date(), ...seeded });
+
+    const res = await patchStatus(taskId, "done");
+
+    expect(res.status).toBe(code);
+    if (code === 403) expect(((await res.json()) as { error: string }).error).toBe("forbidden");
+    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).status).toBe(code === 200 ? "done" : seeded.status);
+  });
+});
+
 describe("every status write bumps the status version", () => {
   it("transition, PATCH and a status-less PATCH: the first two add one each, the last adds none", async () => {
     const taskId = await seedTask({ status: "open" });
@@ -650,6 +672,19 @@ describe("POST /tasks/:id/finish compare-and-swaps its status write", () => {
     expect(logAuditEvent).not.toHaveBeenCalledWith(expect.objectContaining({ action: "task.merge_webhook_first" }));
   });
 
+  it("autoMerge recovery under a distinct reviewer: the work claimant does not end the task", async () => {
+    await requireDistinctReviewer();
+    github.prMergedPostCheckPasses = true;
+    const taskId = await seedTask({ status: "in_progress", claimedByUserId: userId, claimedAt: new Date(), autoMergeSha: "cafebabe", ...PR_FIELDS });
+
+    const res = await postJson(`/tasks/${taskId}/finish`, { autoMerge: true });
+
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("autonomous_mode_required");
+    const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(row).toMatchObject({ status: "in_progress", claimedByUserId: userId });
+  });
+
   it("work-finish (in_progress -> review): a status change in the window answers 409 and writes nothing", async () => {
     const taskId = await seedTask({
       status: "in_progress",
@@ -736,6 +771,19 @@ describe("POST /tasks/:id/merge compare-and-swaps its done write", () => {
     expect(row.autoMergeSha).toBe("deadbeef");
     expect(row.claimedByUserId).toBeNull();
     expect(logAuditEvent).not.toHaveBeenCalledWith(expect.objectContaining({ action: "task.merge_webhook_first" }));
+  });
+});
+
+describe("POST /tasks/:id/merge under the governance mode alone, without the legacy flags", () => {
+  it.each([
+    { mode: "REQUIRES_DISTINCT_REVIEWER", code: 403 },
+    { mode: "AWAITS_CONFIRMATION", code: 200 },
+  ] as const)("the work claimant's merge under $mode answers $code", async ({ mode, code }) => {
+    await db.project.update({ where: { id: projectId }, data: { governanceMode: mode, requireDistinctReviewer: false, soloMode: false } });
+    const taskId = await seedTask({ status: "review", claimedByUserId: userId, claimedAt: new Date(), ...PR_FIELDS });
+
+    expect((await postJson(`/tasks/${taskId}/merge`, {})).status).toBe(code);
+    expect(github.performPrMerge).toHaveBeenCalledTimes(code === 200 ? 1 : 0);
   });
 });
 

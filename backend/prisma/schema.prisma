@@ -431,6 +431,16 @@ model Task {
   mergeReservedByAgentId String?
   mergeReservedAt        DateTime?
 
+  // Everyone who worked on the task, as `agent:<token id>` and
+  // `user:<user id>` (see `recordWorkActors` in services/review-gate.ts).
+  // Append-only: the write that takes the work claim, sets the PR fields or
+  // moves the task out of the initial state or a work state adds its actor, and
+  // no write that clears a claim touches the list. The distinct-reviewer and
+  // self-merge gates decide from this list and the live work claim. Plain ids
+  // without a relation, like the reservation above: a user or token deletion
+  // must not remove who did the work.
+  workActors String[] @default([])
+
   // Template data (structured task info for agents)
   templateData Json? // { goal?, acceptanceCriteria?, context?, constraints?, scope?, outOfScope?, dependencies?, risk?, agentPrompt?, prefers?, taskType? }
 

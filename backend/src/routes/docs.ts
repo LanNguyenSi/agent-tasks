@@ -350,12 +350,12 @@ export const openApiSpec = {
             example: GateCode.DistinctReviewer,
             description: "Stable wire identifier — part of the public API (services/gates/types.ts); renaming requires a deprecation cycle.",
           },
-          name: { type: "string", example: "Distinct reviewer required for review→done" },
+          name: { type: "string", example: "Distinct reviewer required to end a task" },
           active: { type: "boolean", example: true },
           because: {
             type: "string",
             example:
-              "governanceMode=REQUIRES_DISTINCT_REVIEWER; the work-claimant cannot approve their own task (a different actor must hold the review lock).",
+              "governanceMode=REQUIRES_DISTINCT_REVIEWER; a task ends only through a review, and nobody who worked on it can approve it (a different actor must hold the review lock).",
             description: "Human-readable reason, safe to surface to an agent or the UI.",
           },
           appliesTo: {
@@ -558,6 +558,11 @@ export const openApiSpec = {
           claimedByUserId: { type: "string", format: "uuid", nullable: true },
           claimedByAgentId: { type: "string", format: "uuid", nullable: true },
           claimedAt: { type: "string", format: "date-time", nullable: true },
+          workActors: {
+            type: "array",
+            items: { type: "string" },
+            description: "Everyone recorded as having worked on the task; an entry is `agent:<token id>` for an agent token or `user:<user id>` for a person.",
+          },
           dueAt: { type: "string", format: "date-time", nullable: true },
           branchName: { type: "string", nullable: true, example: "fix/issue-42" },
           prUrl: { type: "string", format: "uri", nullable: true, example: "https://github.com/owner/repo/pull/123" },
@@ -1002,7 +1007,7 @@ export const openApiSpec = {
                     effectiveGates: {
                       distinct_reviewer: {
                         code: "distinct_reviewer",
-                        name: "Distinct reviewer required for review→done",
+                        name: "Distinct reviewer required to end a task",
                         active: false,
                         because:
                           "governanceMode=AUTONOMOUS (legacy soloMode=true) — single-actor project, no distinct reviewer needed.",
@@ -1010,7 +1015,7 @@ export const openApiSpec = {
                       },
                       self_merge: {
                         code: "self_merge",
-                        name: "Work-claimant cannot merge their own PR",
+                        name: "Nobody who worked on a task can merge its PR",
                         active: false,
                         because: "governanceMode=AUTONOMOUS — single-actor project, self-merge permitted by design.",
                         appliesTo: ["pull_requests_merge", "task_merge", "task_finish"],
@@ -1563,7 +1568,7 @@ export const openApiSpec = {
     "/api/tasks/{id}/merge": {
       post: {
         tags: ["Tasks", "Grounding"], summary: "Merge a task pull request", security: [{ bearerAuth: [] }],
-        description: "Provisioned external-grounding merge requires Idempotency-Key. Reuse it only for an identical retry.",
+        description: "Provisioned external-grounding merge requires Idempotency-Key. Reuse it only for an identical retry. In a project with governanceMode REQUIRES_DISTINCT_REVIEWER the call is refused with 403 self_merge_blocked for anyone who worked on the task, also when the task is already finished; a finished task nobody is recorded for only repeats a merge it has on record.",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }, { name: "Idempotency-Key", in: "header", required: false, schema: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" }, description: "Required for a provisioned task." }],
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { mergeMethod: { type: "string", enum: ["squash", "merge", "rebase"] } } } } } },
         responses: { "200": { description: "Merged task route result" }, "202": { description: "Pending remote merge; retry with the same key." }, "400": { description: "Missing or invalid operation key for a provisioned task" }, "409": { description: "merged_but_status_changed: the pull request was merged on GitHub, but the task was changed by another writer before this request could record it, so the task was not updated. mergeSha is the merge commit and currentStatus the status the task has now; the system's own PR-merge webhook having moved the task to done first is not an error (200). Other 409 causes use the ErrorResponse shape: bad_state (the task is not in a mergeable state) and foreign_deliverable_merge_refused. merge_in_progress: another merge of the task holds its reservation, so this merge was refused before the GitHub call. grounding_github_fence_conflict: the task is under an active GitHub repository fence, so the reservation write was refused, nothing was merged and GitHub was not called; retry once the fenced operation has finished.", content: { "application/json": { schema: { oneOf: [{ type: "object", properties: { error: { type: "string", enum: ["merged_but_status_changed"] }, message: { type: "string" }, mergeSha: { type: "string", nullable: true }, currentStatus: { type: "string", nullable: true } }, required: ["error", "message", "mergeSha", "currentStatus"] }, { $ref: "#/components/schemas/MergeInProgressResponse" }, { $ref: "#/components/schemas/ErrorResponse" }] } } } } },
@@ -1881,7 +1886,7 @@ export const openApiSpec = {
       post: {
         tags: ["Tasks"],
         summary: "Transition task status",
-        description: "Agent tokens require scope: tasks:transition.",
+        description: "Agent tokens require scope: tasks:transition. In a project with governanceMode REQUIRES_DISTINCT_REVIEWER every unforced move into a terminal state is an approval, from any state: it is refused with 403 unless a review claim is held and neither its holder nor the caller worked on the task.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -2010,7 +2015,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Merge a pull request",
-        description: "Merges a GitHub PR and transitions the task to done. Requires agent token with scope: tasks:transition. The user who created the token must be a team member with GitHub connected and 'Allow agents to merge PRs' enabled.",
+        description: "Merges a GitHub PR and transitions the task to done. Requires agent token with scope: tasks:transition. The user who created the token must be a team member with GitHub connected and 'Allow agents to merge PRs' enabled. In a project with governanceMode REQUIRES_DISTINCT_REVIEWER the call is refused with 403 self_merge_blocked for anyone who worked on the task, also when the task is already finished; a finished task nobody is recorded for only repeats a merge it has on record.",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "prNumber", in: "path", required: true, schema: { type: "integer" } },

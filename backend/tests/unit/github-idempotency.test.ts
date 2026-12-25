@@ -97,6 +97,7 @@ vi.mock("../../src/services/review-gate.js", () => ({
   distinctReviewerRejectionMessage: vi.fn().mockReturnValue("self-review"),
   checkSelfMergeGate: vi.fn().mockReturnValue({ allowed: true }),
   selfMergeRejectionMessage: vi.fn().mockReturnValue("self-merge"),
+  recordWorkActors: vi.fn().mockReturnValue({}),
 }));
 
 vi.mock("../../src/config/index.js", () => ({

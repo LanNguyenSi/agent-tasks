@@ -64,6 +64,7 @@ every row below: an agent token without it gets `403 forbidden`, as on the verbs
 | Back to the initial state from any other state | `task_abandon`, for the scope | In addition to the row for the state it leaves, the caller that holds the work claim, which it gives up with the move, needs the `tasks:claim` scope next to `tasks:transition` (`403 forbidden`). A caller without the work claim does not: the holder of the review lock returns a task from review with `tasks:transition` alone, as on `task_finish` with `request_changes` |
 | Out of a review-like state | `task_finish` | The review lock or the work claim (`403 forbidden`); a work claimant without the lock is refused with `403 forbidden` in a project that requires a distinct reviewer, and with `409 reviewer_conflict` while someone else holds the lock in a project that allows self-review |
 | Into a review-like or terminal state, not from review | `task_finish` | The debug-grounding finish gate (`409 grounding_required`, see [governance.md](governance.md#debug-grounding-finish-gate-opt-in)). An edge from the initial state straight into a terminal one does not classify the task, so the gate applies there only to a task that already carries the debug flavor |
+| Into a terminal state, under a required distinct reviewer | `task_finish` | An approval, from whatever state: the review lock is held, and neither the caller nor the holder of the lock worked on the task (`403 forbidden`, audited as `task.review_rejected_self_reviewer`). The built-in `in_progress → done` is therefore refused to the work claimant; in the other governance modes it goes through. See [governance.md](governance.md#who-worked-on-a-task) |
 | Out of a terminal state (custom workflow) | none | No matching verb and no claim rule beyond the scope for giving up a held work claim: the claim, the blockers and the single-claim limit are not checked |
 
 The holder of a review lock on a task in a work stage is the exception to "same
@@ -79,8 +80,8 @@ state, where `task_abandon` answers `409 bad_state` for a task in review and
 A work claimant that moves its task back to the initial state gives up the work
 claim with the same write, as `task_abandon` does.
 
-A human session needs no claim, takes none and keeps the one it holds; none of
-the rows above apply to it. `force` stays reserved for project admins.
+A human session needs no claim, takes none and keeps the one it holds; of the
+rows above only the one on a required distinct reviewer applies to it. `force` stays reserved for project admins.
 
 ### Status through `PATCH`
 

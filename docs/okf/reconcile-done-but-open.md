@@ -3,7 +3,7 @@ type: runbook
 title: "Reconciling a task whose PR merged but the record is stuck open"
 description: "Recover a configured merge with its original operation and exact GitHub proof; retain the separate historical task lifecycle repair flow."
 tags: [reconcile, task-lifecycle, idempotency, runbook]
-timestamp: 2026-12-24T23:46:57Z
+timestamp: 2026-12-25T02:09:32Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/services/default-workflow.ts
@@ -173,6 +173,9 @@ in-progress task needs the separate claim/admin procedure described in the
 
 1. Call `task_start` (`POST /api/tasks/:id/start`) to take the work claim from
    the initial state, or the review claim from a review state.
+   Under `REQUIRES_DISTINCT_REVIEWER` the review claim is refused to everyone
+   who worked on the task, and to everyone while nobody is recorded as having
+   worked on it (see [claim model](claim-model.md)).
 2. Ensure `branchName` is set. The default workflow's finish edge requires a
    branch and PR; start can set the branch with the claim write.
 3. Call `task_finish` (`POST /api/tasks/:id/finish`) with the authoritative

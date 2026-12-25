@@ -1,6 +1,6 @@
 /**
  * Unit tests for `checkSelfMergeGate`. This is the rule that prevents an
- * actor from merging a PR on a task it holds the work claim for, when the
+ * actor from merging a PR on a task it worked on, when the
  * project opts into `requireDistinctReviewer` and is not in soloMode.
  *
  * The gate is shared by three call sites (the task-scoped `/tasks/:id/merge`
@@ -30,8 +30,12 @@ const task = (
   overrides: Partial<{
     claimedByUserId: string | null;
     claimedByAgentId: string | null;
+    workActors: string[];
+    autoMergeSha: string | null;
   }> = {},
 ) => ({
+  workActors: [] as string[],
+  autoMergeSha: null,
   claimedByUserId: null,
   claimedByAgentId: null,
   ...overrides,
@@ -87,16 +91,13 @@ describe("checkSelfMergeGate", () => {
     expect(r.allowed).toBe(true);
   });
 
-  it("allows merge when there is no work claim on the task", () => {
-    // Edge case: task created without a claim (e.g. imported from GitHub).
-    // The gate is purely about "caller == claimant"; absent a claimant, no
-    // one is structurally blocked.
-    const r = checkSelfMergeGate(
-      task(),
-      agentActor("agent-1"),
-      { requireDistinctReviewer: true, soloMode: false },
-    );
-    expect(r.allowed).toBe(true);
+  it.each([
+    { name: "nobody known, no recorded merge", row: task(), project: { requireDistinctReviewer: true }, expected: { allowed: false, reason: "no_work_actor" } },
+    { name: "nobody known, distinct-reviewer off", row: task(), project: { requireDistinctReviewer: false }, expected: { allowed: true } },
+    { name: "an agent recorded under the caller's token id", row: task({ workActors: ["agent:same-uuid"] }), project: { requireDistinctReviewer: true }, expected: { allowed: false, reason: "self_merge_blocked" } },
+    { name: "a user recorded under the caller's token id", row: task({ workActors: ["user:same-uuid"] }), project: { requireDistinctReviewer: true }, expected: { allowed: true } },
+  ])("without a work claim: $name", ({ row, project, expected }) => {
+    expect(checkSelfMergeGate(row, agentActor("same-uuid"), project)).toEqual(expected);
   });
 
   it("does not cross-match agent tokenId against human claimedByUserId", () => {

@@ -6,6 +6,9 @@
  * against its own freshly seeded team, and expects one status code, one error
  * code and one resulting task row for both.
  *
+ * A task enrolled in Grounding takes its own routes; a third table holds the
+ * distinct-reviewer rule and the work-actor record there.
+ *
  * A second table holds what only /transition can do: the uses by a human
  * session, which needs no claim, and the edges no verb takes.
  *
@@ -20,6 +23,8 @@ import { Hono } from "hono";
 import type { AppVariables } from "../../src/types/hono.js";
 import type { Actor } from "../../src/types/auth.js";
 import { groundingPostgres } from "../helpers/grounding-postgres.js";
+import { completionActor, completionFixture, completionStore } from "../helpers/grounding-completion-fixtures.js";
+import { ids } from "../helpers/grounding-fixtures.js";
 
 const shared = vi.hoisted(() => ({ db: undefined as PrismaClient | undefined, githubToken: null as string | null }));
 
@@ -55,7 +60,8 @@ vi.mock("../../src/services/self-merge-notice.js", () => ({
 }));
 vi.mock("../../src/services/github-merge.js", () => ({ performPrMerge: vi.fn() }));
 vi.mock("../../src/services/github-delegation.js", () => ({
-  findDelegationUser: async () => (shared.githubToken ? { githubAccessToken: shared.githubToken } : null),
+  findDelegationUser: async (_teamId: string, _consent: string, { preferUserId }: { preferUserId: string }) =>
+    shared.githubToken ? { userId: preferUserId, githubAccessToken: shared.githubToken } : null,
 }));
 // GitHub never answers; only a call with a delegation token gets this far.
 vi.mock("../../src/services/github-checks.js", async (importOriginal) => ({
@@ -74,7 +80,13 @@ vi.mock("../../src/services/grounding-client.js", () => ({
 }));
 
 import { taskRouter } from "../../src/routes/tasks.js";
+import { createGroundingRouter } from "../../src/routes/grounding.js";
+import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-direct-tasks.js";
+import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
 import { logAuditEvent } from "../../src/services/audit.js";
+import { createGroundingRemoteTargetGuard } from "../../src/services/grounding-scope.js";
+import { GroundingGithubCreateService } from "../../src/services/grounding-github-create.js";
+import { githubCreateCorrelationMarker } from "../../src/services/grounding-github-create-provider.js";
 
 let store: Awaited<ReturnType<typeof groundingPostgres>>;
 let db: PrismaClient;
@@ -111,6 +123,12 @@ const STAGED = {
     { from: "review", to: "implement" },
     { from: "review", to: "done" },
   ],
+};
+/** No state between the work and the end. */
+const NO_REVIEW = {
+  initialState: "open",
+  states: states("open", "in_progress", "done"),
+  transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }],
 };
 const BRANCH_GATED_START = {
   initialState: "open",
@@ -156,6 +174,8 @@ interface Seed {
   task?: Partial<Prisma.TaskUncheckedCreateInput>;
   work?: Holder;
   review?: Holder;
+  /** Who is recorded as having worked on the task. */
+  worked?: Holder[];
   /** An open task that blocks the one under test. */
   blocked?: boolean;
   /** The caller holds the claim of another task: its work, or its review. */
@@ -179,6 +199,8 @@ interface Outcome {
   answer?: Record<string, unknown>;
   /** The task row afterwards; without it the row must be as it was seeded. */
   after?: { status: string; work: Holder; review?: Holder; debugFlavor?: boolean; session?: string | null };
+  /** Who is recorded as having worked on the task afterwards. */
+  workers?: Holder[];
 }
 
 async function seedWorld(seed: Seed) {
@@ -236,6 +258,10 @@ async function seedWorld(seed: Seed) {
     reviewClaimedByAgentId: review.agent,
     reviewClaimedByUserId: review.human,
     reviewClaimedAt: seed.review ? new Date() : null,
+    workActors: (seed.worked ?? []).map((holder) => {
+      const { agent, human } = columns(holder);
+      return agent ? `agent:${agent}` : `user:${human}`;
+    }),
     ...seed.task,
   });
   if (seed.groundingOff) {
@@ -264,7 +290,14 @@ async function seedWorld(seed: Seed) {
       session: metadata?.groundingSessionId ?? null,
     };
   };
-  return { taskId, caller, admin, read };
+  const workers = async () => {
+    const { workActors } = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    return workActors.map((entry) => {
+      const [type, id] = entry.split(":");
+      return holderOf(type === "agent" ? id! : null, type === "user" ? id! : null);
+    });
+  };
+  return { taskId, caller, admin, read, workers };
 }
 
 async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" | "admin", path: string, body: Record<string, unknown>) {
@@ -298,6 +331,7 @@ async function expectOutcome(seed: Seed, by: "caller" | "admin", path: string, b
   expect(await world.read()).toEqual(
     expected.after ? { review: null, debugFlavor: before.debugFlavor, session: before.session, ...expected.after } : before,
   );
+  if (expected.workers) expect(await world.workers()).toEqual(expected.workers);
   return world;
 }
 
@@ -384,9 +418,15 @@ const PARITY: ParityRow[] = [
   { name: "in_progress -> done without the work claim", to: "done", verb: "finish", body: { autoMerge: true },
     task: inProgress, work: "other", code: 403, error: "forbidden" },
 
+  { name: "in_progress -> done by the work claimant in a workflow without a review state", to: "done", verb: "finish",
+    workflow: NO_REVIEW, task: inProgress, work: "caller", code: 200, after: { status: "done", work: null } },
+  { name: "in_progress -> done by the work claimant in a workflow without a review state under a distinct reviewer", to: "done", verb: "finish",
+    project: DISTINCT_REVIEWER, workflow: NO_REVIEW, task: inProgress, work: "caller", code: 403, error: "forbidden",
+    answer: { message: expect.stringContaining("add a review state to the workflow") } },
+
   // Back to the initial state.
   { name: "in_progress -> open by the work claimant gives the claim back", to: "open", verb: "abandon",
-    task: inProgress, work: "caller", code: 200, after: { status: "open", work: null } },
+    task: inProgress, work: "caller", worked: ["caller"], code: 200, after: { status: "open", work: null }, workers: ["caller"] },
   { name: "in_progress -> open without the work claim", to: "open", verb: "abandon",
     task: inProgress, work: "other", code: 403, error: "forbidden" },
   { name: "in_progress -> open by the work claimant without the claim scope", to: "open", verb: "abandon",
@@ -406,6 +446,12 @@ const PARITY: ParityRow[] = [
     task: inReview, work: "caller", code: 200, after: { status: "done", work: null } },
   { name: "review -> done by the work claimant under a distinct reviewer", to: "done", verb: "finish", body: APPROVE,
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
+  { name: "review -> done by a reviewer that worked on the task before", to: "done", verb: "finish", body: APPROVE,
+    project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["caller", "other"], review: "caller", code: 403, error: "forbidden",
+    answer: { message: expect.stringContaining("everyone else who worked on it") } },
+  { name: "review -> done of a task nobody is recorded for", to: "done", verb: "finish", body: APPROVE,
+    project: DISTINCT_REVIEWER, task: inReview, review: "caller", code: 403, error: "forbidden",
+    answer: { message: expect.stringContaining("nobody is recorded") } },
   { name: "review -> done by the work claimant while a reviewer holds the lock", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "caller", review: "other", code: 409, error: "reviewer_conflict" },
   { name: "review -> done by the work claimant while a human holds the lock", to: "done", verb: "finish", body: APPROVE,
@@ -432,12 +478,12 @@ const PARITY: ParityRow[] = [
 ];
 
 describe("a status change by an agent: /transition answers like the v2 verb", () => {
-  describe.each(PARITY)("$name", ({ name: _name, to, verb, body, code, error, skipped, answer, after, ...seed }) => {
+  describe.each(PARITY)("$name", ({ name: _name, to, verb, body, code, error, skipped, answer, after, workers, ...seed }) => {
     it.each([
       ["transition", { status: to }],
       [verb, body ?? {}],
     ])("/%s", async (path, payload) => {
-      await expectOutcome(seed, "caller", path, payload, { code, error, skipped, answer, after });
+      await expectOutcome(seed, "caller", path, payload, { code, error, skipped, answer, after, workers });
     });
   });
 
@@ -500,12 +546,34 @@ const TRANSITION_ONLY: TransitionRow[] = [
     workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: { ...PR, status: "done" }, work: "caller", code: 403, error: "forbidden" },
   { name: "an agent cannot force", by: "caller", body: { status: "review", force: true, forceReason: "no pull request" },
     task: { status: "in_progress" }, work: "caller", code: 403, error: "forbidden" },
+  { name: "an agent's in_progress -> done is refused under a distinct reviewer", by: "caller", body: { status: "done" },
+    project: DISTINCT_REVIEWER, task: inProgress, work: "caller", code: 403, error: "forbidden",
+    answer: { message: expect.stringContaining("a task ends only through a review") } },
+  { name: "an agent's in_progress -> done lands where the merge awaits confirmation", by: "caller", body: { status: "done" },
+    task: inProgress, work: "caller", code: 200, after: { status: "done", work: null }, workers: ["caller"] },
+  { name: "an agent's in_progress -> done lands in an autonomous project", by: "caller", body: { status: "done" },
+    project: { governanceMode: "AUTONOMOUS" }, task: inProgress, work: "caller", code: 200, after: { status: "done", work: null } },
+  { name: "an agent's open -> done is refused under a distinct reviewer", by: "caller", body: { status: "done" },
+    project: DISTINCT_REVIEWER, workflow: DIRECT_CLOSE, code: 403, error: "forbidden" },
+  { name: "an agent that requests changes is not recorded as a worker", by: "caller", body: { status: "in_progress" },
+    project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["other"], review: "caller",
+    code: 200, after: { status: "in_progress", work: "other" }, workers: ["other"] },
 
   // A human session.
+  { name: "a human's in_progress -> done is refused under a distinct reviewer without a review lock", by: "admin", body: { status: "done" },
+    project: DISTINCT_REVIEWER, task: inProgress, work: "other", code: 403, error: "forbidden" },
+  { name: "an admin forces in_progress -> done under a distinct reviewer and is not recorded as a worker", by: "admin",
+    body: { status: "done", force: true, forceReason: "closed by hand" },
+    project: DISTINCT_REVIEWER, task: inProgress, work: "other", worked: ["other"],
+    code: 200, after: { status: "done", work: null }, workers: ["other"] },
+  { name: "a human's approval is refused while the review lock is held by someone who worked on the task", by: "admin", body: { status: "done" },
+    project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["caller"], review: "caller", code: 403, error: "forbidden" },
+  { name: "a human who reopens a finished task is not recorded as a worker", by: "admin", body: { status: "open" },
+    workflow: LOOPED, task: { ...PR, status: "done" }, code: 200, after: { status: "open", work: null }, workers: [] },
   { name: "a human moves a blocked, low-confidence open task and takes no claim", by: "admin", body: { status: "in_progress" },
     project: { enforcementMode: "BLOCK" }, blocked: true, code: 200, after: { status: "in_progress", work: null } },
   { name: "a human moves a task another actor has claimed", by: "admin", body: { status: "review" },
-    task: inProgress, work: "other", code: 200, after: { status: "review", work: "other" } },
+    task: inProgress, work: "other", code: 200, after: { status: "review", work: "other" }, workers: ["admin"] },
   { name: "a human's move into review does not run the grounding gate", by: "admin", body: { status: "review" },
     project: DEBUG_GATED, task: debugWork, work: "admin", code: 200, after: { status: "review", work: "admin" } },
   { name: "a human's move back to open keeps the work claim", by: "admin", body: { status: "open" },
@@ -518,8 +586,8 @@ const TRANSITION_ONLY: TransitionRow[] = [
 ];
 
 describe("POST /tasks/:id/transition beyond the v2 verbs", () => {
-  it.each(TRANSITION_ONLY)("$name", async ({ name: _name, by, body, code, error, skipped, after, ...seed }) => {
-    await expectOutcome(seed, by, "transition", body, { code, error, skipped, after });
+  it.each(TRANSITION_ONLY)("$name", async ({ name: _name, by, body, code, error, skipped, answer, after, workers, ...seed }) => {
+    await expectOutcome(seed, by, "transition", body, { code, error, skipped, answer, after, workers });
   });
 });
 
@@ -568,11 +636,154 @@ describe("the audit trail", () => {
     });
   });
 
-  it("a work claimant's approval on /transition under a distinct reviewer records the refusal", async () => {
-    await expectOutcome({ project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other" }, "caller", "transition",
-      { status: "done" }, { code: 403, error: "forbidden" });
+  it.each([
+    { name: "a work claimant's approval on /transition", seed: { task: inReview, work: "caller", review: "other" } as Seed,
+      path: "transition", body: { status: "done" }, reason: "self_review" },
+    { name: "an approval of a task nobody is recorded for", seed: { task: inReview, review: "caller" } as Seed,
+      path: "transition", body: { status: "done" }, reason: "no_work_actor" },
+    { name: "a finish that skips the review", seed: { workflow: NO_REVIEW, task: inProgress, work: "caller" } as Seed,
+      path: "finish", body: {}, reason: "self_review" },
+  ])("$name under a distinct reviewer records the refusal", async ({ seed, path, body, reason }) => {
+    await expectOutcome({ project: DISTINCT_REVIEWER, ...seed }, "caller", path, body, { code: 403, error: "forbidden" });
     expect(events()).toEqual([
-      { action: "task.review_rejected_self_reviewer", payload: expect.objectContaining({ reason: "self_review", endpoint: "transition" }) },
+      { action: "task.review_rejected_self_reviewer", payload: expect.objectContaining({ reason, endpoint: path === "finish" ? "task_finish" : path }) },
     ]);
+  });
+});
+
+describe("a task enrolled in Grounding", () => {
+  let enrolled: Awaited<ReturnType<typeof completionStore>>;
+  const WORKER = `agent:${ids.agent}`;
+  const REVIEWER = "00000000-0000-4000-8000-0000000000b2";
+  const worker: Actor = completionActor;
+  const reviewer: Actor = { ...completionActor, tokenId: REVIEWER };
+  const human: Actor = { type: "human", userId: ids.user, teamId: ids.team };
+  const DISCARDED_IS_TERMINAL = { ...NO_REVIEW, states: [...states("backlog", "open", "in_progress", "done"), { name: "abandoned", label: "abandoned", terminal: true }] };
+
+  beforeAll(async () => {
+    enrolled = await completionStore();
+    shared.db = enrolled.db;
+    await enrolled.db.agentToken.create({ data: { id: REVIEWER, teamId: ids.team, createdById: ids.user, name: "Reviewer", tokenHash: REVIEWER, scopes: completionActor.scopes } });
+  }, 60000);
+  afterAll(async () => {
+    shared.db = db;
+    if (enrolled) await enrolled.close();
+  });
+
+  interface EnrolledRow {
+    name: string;
+    by: Actor;
+    method?: "PATCH";
+    path?: string;
+    body: Record<string, unknown>;
+    mode?: "AWAITS_CONFIRMATION";
+    workflow?: Record<string, unknown>;
+    task?: Partial<Prisma.TaskUncheckedUpdateInput>;
+    code: number;
+    message?: string;
+    /** The request leaves the task row as it was. */
+    unwritten?: true;
+    status: string;
+    workers: string[];
+  }
+  const inReviewBy = (token: string) => ({ status: "review", reviewClaimedByAgentId: token, reviewClaimedAt: new Date() });
+  const SUBMITTED = { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 };
+  const ROWS: EnrolledRow[] = [
+    { name: "the work claimant does not end it from a work state", by: worker, path: "/transition", body: { status: "done" }, code: 403, status: "in_progress", workers: [] },
+    { name: "the work claimant ends it where the merge awaits confirmation", by: worker, path: "/transition", body: { status: "done" }, mode: "AWAITS_CONFIRMATION",
+      code: 200, status: "done", workers: [WORKER] },
+    { name: "the finish of a workflow without a review state is refused", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, code: 403, status: "in_progress", workers: [] },
+    { name: "the finish of a workflow without a review state lands where the merge awaits confirmation", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, mode: "AWAITS_CONFIRMATION",
+      code: 200, status: "done", workers: [WORKER] },
+    { name: "a move into review records the actor", by: worker, path: "/transition", body: { status: "review" }, code: 200, status: "review", workers: [WORKER] },
+    { name: "an agent that moves an open task to a work state is recorded", by: worker, path: "/transition", body: { status: "in_progress" },
+      task: { status: "open", claimedByAgentId: null }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "a human who moves it back to the initial state is recorded", by: human, method: "PATCH", body: { status: "open" }, code: 200, status: "open", workers: [`user:${ids.user}`] },
+    { name: "a distinct reviewer approves and is not recorded", by: reviewer, path: "/transition", body: { status: "done" }, task: inReviewBy(REVIEWER), code: 200, status: "done", workers: [] },
+    { name: "a reviewer who worked on it before does not approve", by: reviewer, path: "/transition", body: { status: "done" },
+      task: { ...inReviewBy(REVIEWER), workActors: [`agent:${REVIEWER}`] }, code: 403, status: "review", workers: [`agent:${REVIEWER}`] },
+    { name: "a reviewer who requests changes is not recorded", by: reviewer, path: "/transition", body: { status: "in_progress" }, task: inReviewBy(REVIEWER), code: 200, status: "in_progress", workers: [] },
+    { name: "an admin forces it to the end and is not recorded", by: human, path: "/transition", body: { status: "done", force: true, forceReason: "closed by hand" },
+      code: 200, status: "done", workers: [] },
+    { name: "a backlog discard is no approval, and no work", by: human, method: "PATCH", body: { status: "abandoned" }, workflow: DISCARDED_IS_TERMINAL,
+      task: { status: "backlog", claimedByAgentId: null }, code: 200, status: "abandoned", workers: [] },
+    { name: "a promotion from the backlog is no work", by: human, method: "PATCH", body: { status: "open" },
+      task: { status: "backlog", claimedByAgentId: null }, code: 200, status: "open", workers: [] },
+    { name: "a submitted pull request records the actor", by: worker, path: "/submit-pr",
+      body: { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "a repeated submission writes nothing", by: worker, path: "/submit-pr", task: { workActors: [WORKER], ...SUBMITTED }, unwritten: true,
+      body: SUBMITTED, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "an approval of a task nobody is recorded for says so", by: reviewer, path: "/finish", body: { outcome: "approve" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
+      code: 403, message: "nobody is recorded as having worked on this task", status: "review", workers: [] },
+    { name: "a merge by someone who worked on it is refused as a self-merge", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), workActors: [`agent:${REVIEWER}`] },
+      code: 403, message: "Self-merge is blocked: a distinct reviewer must merge", status: "review", workers: [`agent:${REVIEWER}`] },
+    { name: "a merge of a task nobody is recorded for says so", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
+      code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
+    { name: "a merge attempt on a task nobody is recorded for says so", by: reviewer, path: "/grounding-attempts", body: { intent: "merge" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
+      code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
+    { name: "an agent that patches the PR number is recorded", by: worker, method: "PATCH", body: { prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "an agent that patches the PR url is recorded", by: worker, method: "PATCH", body: { prUrl: "https://github.com/acme/repo/pull/42" }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "an agent that patches the branch is recorded", by: worker, method: "PATCH", body: { branchName: "branch" }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "an agent that patches only the result is not recorded", by: worker, method: "PATCH", body: { result: "notes" }, code: 200, status: "in_progress", workers: [] },
+    { name: "a human who patches the PR number is not recorded", by: human, method: "PATCH", body: { prNumber: 43 }, code: 200, status: "in_progress", workers: [] },
+  ];
+
+  it.each(ROWS)("$name", async (row) => {
+    const f = await completionFixture(enrolled, "OFF");
+    await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: row.mode ?? "REQUIRES_DISTINCT_REVIEWER" } });
+    if (row.workflow) {
+      await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: row.workflow as Prisma.InputJsonValue } });
+    }
+    if (row.task) await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
+    const before = await f.task();
+    const app = new Hono<{ Variables: AppVariables }>();
+    app.use("*", async (c, next) => {
+      c.set("actor", row.by);
+      c.set("groundingRemoteTargetGuard", null);
+      await next();
+    });
+    const scope = { projectIds: new Set([f.projectId]), repos: new Set<string>() };
+    const deps = { db: enrolled.db, service: f.service, scope, remoteGuard: createGroundingRemoteTargetGuard({ db: enrolled.db, scope }) };
+    app.route("/", createGroundingRouter(f.attempts));
+    app.route("/", createGroundingDirectTaskRouter(deps));
+    app.route("/", createGroundingTaskCompletionRouter(deps, false));
+    app.route("/", taskRouter);
+
+    const res = await app.request(`/tasks/${f.taskId}${row.path ?? ""}`, {
+      method: row.method ?? "POST",
+      headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
+      body: JSON.stringify(row.body),
+    });
+
+    const answer = await res.text();
+    expect(res.status, answer).toBe(row.code);
+    if (row.message) expect(answer).toContain(row.message);
+    const { status, workActors, updatedAt } = await f.task();
+    if (row.unwritten) expect(updatedAt).toEqual(before.updatedAt);
+    expect({ status, workers: workActors }).toEqual({ status: row.status, workers: row.workers });
+  });
+
+  it("records the creator of a pull request", async () => {
+    shared.githubToken = "token";
+    const f = await completionFixture(enrolled, "OFF");
+    const creator = { ...completionActor, tokenId: randomUUID(), scopes: ["tasks:update", "github:pr_create"] };
+    await enrolled.db.agentToken.create({ data: { id: creator.tokenId, teamId: ids.team, createdById: ids.user, name: "Creator", tokenHash: creator.tokenId, scopes: creator.scopes } });
+    const repo = { full_name: "acme/repo", owner: { login: "acme" } };
+    const pullRequest = (operationId: string) => ({
+      body: `\n\n${githubCreateCorrelationMarker(operationId)}`, number: 7, html_url: "https://github.com/acme/repo/pull/7", title: "Create PR",
+      head: { label: "acme:work/feature", ref: "work/feature", sha: "a".repeat(40), repo }, base: { ref: "main", repo },
+    });
+    const service = new GroundingGithubCreateService({
+      db: enrolled.db,
+      provider: {
+        create: async (_request, _token, operationId) => pullRequest(operationId),
+        read: async (_request, _token, operationId) => ({ complete: true, pullRequests: [pullRequest(operationId)] }),
+      },
+    });
+
+    const result = await service.createOrResume(f.taskId, creator, "create", { owner: "acme", repo: "repo", head: "work/feature", base: "main", title: "Create PR" });
+
+    expect(result.status, JSON.stringify(result.body)).toBe(201);
+    expect(await f.task()).toMatchObject({ prNumber: 7, workActors: [`agent:${creator.tokenId}`] });
   });
 });
