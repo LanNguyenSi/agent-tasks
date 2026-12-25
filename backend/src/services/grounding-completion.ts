@@ -176,7 +176,7 @@ export class GroundingCompletionService {
     }
     // A move out of the initial state or a work state is work; a backlog move, a restore, a forced move and a review decision are not.
     const isWorkMove = (success || request.action === "transition") && !isReviewState(def, task.status) && !isTerminalState(def, task.status) && !directResolved?.special && !direct?.force;
-    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(actor) : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
+    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(task, actor) : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
       target, data, localDigest: groundingDecisionDigest(task, cohort, definition, target), contextDigest: groundingDecisionDigest(task, cohort, definition, target),
       receiptId: null, attemptId: null, contextRevision: null, expiresAt: null, overrideReason: request.overrideReason, reason: request.reason, skippedRules, ciHeadSha };
     if (!success || request.overrideReason !== null || !cohort.protected) return decision;

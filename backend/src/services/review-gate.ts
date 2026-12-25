@@ -72,13 +72,21 @@ function workActorsOf(task: WorkActorsTask): Set<string> {
 
 /**
  * The part of a task write that records workers. Spread it into the `data` of
- * the write that does the work, so both land together. The gates compare by
- * membership, so an actor may be on the list more than once. The work side of
- * /finish and /advance adds no entry: only the holder of the work claim can
- * call them, and taking the claim recorded the holder.
+ * the write that does the work, so both land together. `task` is the row the
+ * handler read: an actor already on its list is not added again, and with
+ * nobody to add the write leaves the list alone. No write removes an entry, so
+ * what was read as recorded stays recorded. Two concurrent writes can still add
+ * the same actor twice, which changes nothing: the gates compare by membership.
+ * The work side of /finish and /advance adds no entry: only the holder of the
+ * work claim can call them, and taking the claim recorded the holder.
  */
-export function recordWorkActors(...actors: Actor[]): { workActors: { push: string[] } } {
-  return { workActors: { push: actors.map(workActorEntry) } };
+export function recordWorkActors(
+  task: Pick<WorkActorsTask, "workActors">,
+  ...actors: Actor[]
+): { workActors?: { push: string[] } } {
+  const recorded = new Set(task.workActors);
+  const missing = actors.map(workActorEntry).filter((entry) => !recorded.has(entry));
+  return missing.length > 0 ? { workActors: { push: missing } } : {};
 }
 
 /**

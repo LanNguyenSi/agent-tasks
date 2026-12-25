@@ -61,7 +61,8 @@ export async function mutateDirectTask(client: PrismaClient, task: GroundingTask
       }
       // Setting the PR fields is work on the task: a submission always counts, an agent's PATCH when it names one.
       const setsPr = kind === "submit-pr" || (kind === "patch" && actor.type === "agent" && ["branchName", "prUrl", "prNumber"].some(key => body[key as "branchName"] !== undefined));
-      const updated = Object.keys(data).length || setsPr ? await db.task.update({ where: { id: task.id }, data: { ...data, ...(setsPr ? recordWorkActors(actor) : {}) }, include: groundingRouteTaskInclude }) : await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });
+      const record = setsPr ? recordWorkActors(fresh, actor) : {};
+      const updated = Object.keys(data).length || record.workActors ? await db.task.update({ where: { id: task.id }, data: { ...data, ...record }, include: groundingRouteTaskInclude }) : await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });
       if (Object.keys(data).length) {
         const audit = async (action: string, payload: Prisma.InputJsonObject) => db.auditLog.create({ data: { taskId: task.id, projectId: fresh.projectId, actorId: actor.type === "human" ? actor.userId : null, action, payload } });
         if (kind !== "patch") await audit(kind === "respec" ? "task.respec" : "task.pr_submitted", { actorType: actor.type, actorId: actor.type === "human" ? actor.userId : actor.tokenId, changes: Object.fromEntries(Object.keys(data).map(key => [key, { from: fresh[key as keyof GroundingTask], to: body[key as keyof typeof body] }])) as Prisma.InputJsonObject });

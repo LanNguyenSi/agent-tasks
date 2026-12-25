@@ -419,7 +419,7 @@ githubRouter.post(
             branchName: body.head,
             prUrl: pr.html_url,
             prNumber: pr.number,
-            ...recordWorkActors(actor),
+            ...recordWorkActors(task, actor),
           },
         });
 

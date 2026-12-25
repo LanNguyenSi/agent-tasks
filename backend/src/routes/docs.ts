@@ -558,6 +558,11 @@ export const openApiSpec = {
           claimedByUserId: { type: "string", format: "uuid", nullable: true },
           claimedByAgentId: { type: "string", format: "uuid", nullable: true },
           claimedAt: { type: "string", format: "date-time", nullable: true },
+          workActors: {
+            type: "array",
+            items: { type: "string" },
+            description: "Everyone recorded as having worked on the task; an entry is `agent:<token id>` for an agent token or `user:<user id>` for a person.",
+          },
           dueAt: { type: "string", format: "date-time", nullable: true },
           branchName: { type: "string", nullable: true, example: "fix/issue-42" },
           prUrl: { type: "string", format: "uri", nullable: true, example: "https://github.com/owner/repo/pull/123" },

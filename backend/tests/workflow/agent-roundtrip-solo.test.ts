@@ -170,6 +170,13 @@ function makeApp(actor: Actor) {
   return app;
 }
 
+/** Applies a Prisma update to the in-memory row, with the list `push` of the work-actor record. */
+function applyWrite(row: TaskRow, data: Record<string, unknown>): TaskRow {
+  const { workActors, ...columns } = data as { workActors?: { push: string[] } };
+  const recorded = (row as TaskRow & { workActors?: string[] }).workActors ?? [];
+  return { ...row, ...columns, workActors: [...recorded, ...(workActors?.push ?? [])], updatedAt: new Date() } as TaskRow;
+}
+
 describe("workflow round-trip — soloMode path (task 47cc3e43)", () => {
   // Shared task-state holder. Each step in the round-trip mutates this
   // via taskUpdate; subsequent findUnique calls return the mutated state.
@@ -205,7 +212,7 @@ describe("workflow round-trip — soloMode path (task 47cc3e43)", () => {
     prismaMocks.taskUpdate.mockImplementation(
       ({ where, data }: { where: { id: string }; data: Partial<TaskRow> }) => {
         if (where.id !== currentTask.id) return Promise.reject(new Error("task not found"));
-        currentTask = { ...currentTask, ...data, updatedAt: new Date() };
+        currentTask = applyWrite(currentTask, data);
         return Promise.resolve(currentTask);
       },
     );
@@ -226,7 +233,7 @@ describe("workflow round-trip — soloMode path (task 47cc3e43)", () => {
         ) {
           return Promise.resolve({ count: 0 });
         }
-        currentTask = { ...currentTask, ...data, updatedAt: new Date() };
+        currentTask = applyWrite(currentTask, data);
         return Promise.resolve({ count: 1 });
       },
     );

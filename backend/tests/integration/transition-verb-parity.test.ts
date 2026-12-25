@@ -291,7 +291,7 @@ async function seedWorld(seed: Seed) {
   };
   const workers = async () => {
     const { workActors } = await db.task.findUniqueOrThrow({ where: { id: taskId } });
-    return [...new Set(workActors)].map((entry) => {
+    return workActors.map((entry) => {
       const [type, id] = entry.split(":");
       return holderOf(type === "agent" ? id! : null, type === "user" ? id! : null);
     });
@@ -679,6 +679,7 @@ describe("a task enrolled in Grounding", () => {
     workflow?: Record<string, unknown>;
     task?: Partial<Prisma.TaskUncheckedUpdateInput>;
     code: number;
+    message?: string;
     status: string;
     workers: string[];
   }
@@ -703,6 +704,10 @@ describe("a task enrolled in Grounding", () => {
       task: { status: "backlog", claimedByAgentId: null }, code: 200, status: "open", workers: [] },
     { name: "a submitted pull request records the actor", by: worker, path: "/submit-pr",
       body: { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "a repeated submission leaves the actor on the list once", by: worker, path: "/submit-pr", task: { workActors: [WORKER] },
+      body: { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "an approval of a task nobody is recorded for says so", by: reviewer, path: "/finish", body: { outcome: "approve" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
+      code: 403, message: "nobody is recorded as having worked on this task", status: "review", workers: [] },
     { name: "an agent that patches the PR number is recorded", by: worker, method: "PATCH", body: { prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the PR url is recorded", by: worker, method: "PATCH", body: { prUrl: "https://github.com/acme/repo/pull/42" }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the branch is recorded", by: worker, method: "PATCH", body: { branchName: "branch" }, code: 200, status: "in_progress", workers: [WORKER] },
@@ -735,9 +740,11 @@ describe("a task enrolled in Grounding", () => {
       body: JSON.stringify(row.body),
     });
 
-    expect(res.status, await res.text()).toBe(row.code);
+    const answer = await res.text();
+    expect(res.status, answer).toBe(row.code);
+    if (row.message) expect(answer).toContain(row.message);
     const { status, workActors } = await f.task();
-    expect({ status, workers: [...new Set(workActors)] }).toEqual({ status: row.status, workers: row.workers });
+    expect({ status, workers: workActors }).toEqual({ status: row.status, workers: row.workers });
   });
 
   it("records the creator of a pull request", async () => {

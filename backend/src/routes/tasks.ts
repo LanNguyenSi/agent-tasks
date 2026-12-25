@@ -2582,7 +2582,7 @@ async function claimAndStart(
           claimedByUserId: actor.type === "human" ? actor.userId : null,
           claimedByAgentId: actor.type === "agent" ? actor.tokenId : null,
           claimedAt: new Date(), status: target, ...STATUS_VERSION_BUMP,
-          ...recordWorkActors(actor),
+          ...recordWorkActors(lockedTask, actor),
           ...(foldedBranchName !== undefined ? { branchName: foldedBranchName } : {}),
           ...(flavor.isFresh || reclassify ? { metadata: flavor.mergedMetadata as Prisma.InputJsonValue } : {}),
         },
@@ -4747,7 +4747,7 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
 
   const updated = await prisma.task.update({
     where: { id: task.id },
-    data: { branchName, prUrl, prNumber, ...recordWorkActors(actor) },
+    data: { branchName, prUrl, prNumber, ...recordWorkActors(task, actor) },
     include: taskInclude,
   });
 
@@ -5713,7 +5713,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
         ...(body.prNumber !== undefined ? { prNumber: body.prNumber } : {}),
         ...(body.result !== undefined ? { result: body.result } : {}),
         ...(body.branchName !== undefined || body.prUrl !== undefined || body.prNumber !== undefined
-          ? recordWorkActors(actor)
+          ? recordWorkActors(task, actor)
           : {}),
         updatedAt: new Date(),
       },
@@ -6140,7 +6140,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
             }
           : {};
       if (isWorkMove(effectiveDef, previousStatus)) {
-        statusClaimPatch = { ...statusClaimPatch, ...recordWorkActors(actor) };
+        statusClaimPatch = { ...statusClaimPatch, ...recordWorkActors(task, actor) };
       }
     }
   }
@@ -7626,7 +7626,7 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
     mutate: async (db, lockedTask) => {
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
-        data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: decision.target, ...STATUS_VERSION_BUMP, ...recordWorkActors(actor) },
+        data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: decision.target, ...STATUS_VERSION_BUMP, ...recordWorkActors(lockedTask, actor) },
       });
       return { value, changed: value.count === 1 };
     },
@@ -7972,7 +7972,7 @@ taskRouter.post(
           throw new GroundingAccessError("bad_state", 409);
         }
       },
-      mutate: async (db, _lockedTask): Promise<{ value: ReassignOutcome; changed: boolean }> => {
+      mutate: async (db, lockedTask): Promise<{ value: ReassignOutcome; changed: boolean }> => {
         // Single-active-claim rule, agent branches of /tasks/pickup and
         // /tasks/:id/start: an agent holds at most one active claim. Humans
         // are exempt. This task is excluded: it is the claim being moved.
@@ -7995,7 +7995,7 @@ taskRouter.post(
         const result = await db.task.updateMany({
           where: withNoLiveMergeReservation({ id: task.id, ...pinnedHolder }),
           data: isWork
-            ? { claimedByUserId: holderColumns.human, claimedByAgentId: holderColumns.agent, claimedAt: now, ...recordWorkActors(targetAsGateActor(priorHolder), targetAsGateActor(target)) }
+            ? { claimedByUserId: holderColumns.human, claimedByAgentId: holderColumns.agent, claimedAt: now, ...recordWorkActors(lockedTask, targetAsGateActor(priorHolder), targetAsGateActor(target)) }
             : { reviewClaimedByUserId: holderColumns.human, reviewClaimedByAgentId: holderColumns.agent, reviewClaimedAt: now },
         });
         return result.count === 1
@@ -8445,7 +8445,7 @@ taskRouter.post(
               }
             : {}),
         ...(isReturnByAgent ? clearWork : {}),
-        ...(!force && isWorkMove(effectiveDef, previousStatus) ? recordWorkActors(actor) : {}),
+        ...(!force && isWorkMove(effectiveDef, previousStatus) ? recordWorkActors(task, actor) : {}),
       },
     });
     if (written.count === 0) return conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE);

@@ -109,6 +109,17 @@ Reassigning a claim does not help: it needs a current holder. A task in review t
 
 **A finished task nobody is recorded for** can only have its recorded merge repeated; a PR that is still open there has to be merged on GitHub.
 
+**Upgrading a database that has claimed tasks.** `prisma db push` adds the list empty. A work claim that is live at that moment counts for as long as it is held, but it is not on the list, so giving it back would lose its holder. Once `prisma db push` has run and the new backend version is serving, run this statement once; it puts the live work claimant of every task on the list:
+
+```sql
+UPDATE "tasks"
+SET "workActors" = array_remove(ARRAY['user:' || "claimedByUserId", 'agent:' || "claimedByAgentId"], NULL)
+WHERE cardinality("workActors") = 0
+  AND ("claimedByUserId" IS NOT NULL OR "claimedByAgentId" IS NOT NULL);
+```
+
+It only touches tasks with an empty list and a live work claim, so running it again changes nothing. It is a manual step: the migration image does not run it.
+
 **Exception: closing a GitHub issue.** The `issues.closed` webhook moves the matching `[GH #n]` task to its terminal state in every mode, without a review. It records what happened on GitHub, so the right to close issues there is the right to end these tasks.
 
 ## Audit

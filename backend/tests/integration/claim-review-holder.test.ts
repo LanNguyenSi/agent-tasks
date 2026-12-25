@@ -374,6 +374,19 @@ describe("reviewing a task after having worked on it", () => {
     expect(await answers(worker, taskId)).toEqual(REFUSED);
   });
 
+  it("lists an actor once, however often it works on the task", async () => {
+    const taskId = await seedTask({}, workflowProject);
+    const steps = [
+      ["POST", "/start", {}], ["POST", "/submit-pr", PR], ["POST", "/submit-pr", PR], ["PATCH", "", { prNumber: 1 }],
+      ["POST", "/release", {}], ["POST", "/claim", {}], ["POST", "/transition", { status: "review" }],
+    ] as const;
+    for (const [method, path, body] of steps) {
+      expect((await request(worker, taskId, method, path, body)).status, path).toBe(200);
+    }
+    const { workActors } = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(workActors).toEqual([`agent:${worker.type === "agent" ? worker.tokenId : ""}`]);
+  });
+
   it("refuses everyone while nobody is recorded as having worked on the task, and says how to go on", async () => {
     const taskId = await seedTask({ status: "review", ...PR }, workflowProject);
     const refused = await request(actorOf(otherId), taskId, "POST", "/review/claim");

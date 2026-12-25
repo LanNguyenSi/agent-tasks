@@ -203,7 +203,7 @@ export class GroundingGithubCreateService {
         const owner = fence(operation, request); const body = success(taskId, request, frozen);
         await withGithubFenceWrites(db, owner, taskId, async tx => {
           await assertNoGroundingReservation(tx, taskId);
-          await tx.task.update({ where: { id: taskId }, data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(actor) } });
+          await tx.task.update({ where: { id: taskId }, data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(task, actor) } });
           await invalidateGroundingContext(tx, taskId);
           await logGroundingContextMutation(tx, { projectId: task.projectId, actorType: actor.type, actorId: actor.tokenId, taskIds: [taskId], reason: "github_pr_create_binding" });
           await tx.auditLog.create({ data: { action: "github.pr_created", actorId: operation.delegateUserId, projectId: task.projectId, taskId,
