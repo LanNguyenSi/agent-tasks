@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-25T03:37:17Z
+timestamp: 2026-12-25T05:21:56Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -52,6 +52,22 @@ The `issues.closed` webhook below ends a task without these gates. `AWAITS_CONFI
 the existing notice; `AUTONOMOUS` allows self-merge. These gates are separate
 from grounding evidence: an assessment or grounding-only override cannot grant
 missing project access, merge scope, delegation consent or workflow authority.
+
+The legacy merge is bound to the review pin of the task (see
+[claim model](claim-model.md)). `performPrMerge` refuses with
+`409 reviewed_pr_changed` when the task's PR number is not the pinned one (or
+exists where the pin has none), refuses with `409 reviewed_head_unknown` when
+the pin has a number and no head, and sends the pinned head as `sha`; GitHub's
+`409` to that is answered as `409 reviewed_head_changed`, a definite refusal
+that gives the merge reservation back. A task without a pin merges unbound. An
+`autoMerge` without a review lock approves and merges in one step and stores
+the pin of what it merged, or no pin when the head cannot be read afterwards
+(`readMergedPin`). The GitHub-keyed route refuses a path number other
+than the task's, and a task without a PR number, with
+`409 pr_number_mismatch` before its idempotency block; where Grounding is
+configured the target check answers first. The governance
+gates above run before all of this, and a finished task repeats its recorded
+merge only for the pinned number.
 
 ## Configured merge operations
 
@@ -124,14 +140,16 @@ handler, including without an operation key
 legacy governance gates above are unchanged and run first. The legacy merge
 path is unchanged except for a target check at its effect boundary: with
 configuration enabled, `performPrMerge` checks the exact repository and PR
-number it merges right before the GitHub call (`services/github-merge.ts:143`;
+number it merges right before the GitHub call (`services/github-merge.ts:157`;
 the merge reservation of `workflow-gates.md` is taken right after that check),
 which covers the GitHub merge route (project repository and the task's PR
-number, or the path number parsed with `parseInt` when the task has none),
+number; when the path names another number or the task has none, the route asks
+the same check itself, for the task's number or else the path number, before it
+refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:305`, `routes/github.ts:936`). The check
+(`routes/github.ts:305`, `routes/github.ts:958`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -152,11 +170,11 @@ GitHub UI, other apps) is not governed by the check. Grouped merge discovery and
 ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:320`,
-`backend/src/routes/github.ts:946`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:176`, `backend/src/routes/github.ts:320`,
+`backend/src/routes/github.ts:968`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`services/github-merge.ts:195`, `routes/github.ts:335`,
-`routes/github.ts:959`). The configured GitHub create and merge
+followed (`services/github-merge.ts:209`, `routes/github.ts:335`,
+`routes/github.ts:981`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy

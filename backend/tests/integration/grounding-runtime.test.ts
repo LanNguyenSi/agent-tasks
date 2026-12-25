@@ -169,7 +169,7 @@ it("enabled config with empty trust and creationPolicy routes all three remote p
   // A done task passes the legacy status gates, so the legacy merge reaches
   // GitHub at the project repository and the task's own PR.
   await store.db.task.update({ where: { id: task.id }, data: { status: "done" } });
-  const direct = await target.request(request(`/github/pull-requests/1/merge`, { taskId: task.id, owner: "acme", repo: "irrelevant" }));
+  const direct = await target.request(request(`/github/pull-requests/5/merge`, { taskId: task.id, owner: "acme", repo: "irrelevant" }));
   expect(direct.status).toBe(502); expect(await direct.json()).toMatchObject({ error: "github_error", message: "GitHub API unreachable: unexpected network request" });
   expect(vi.mocked(fetch).mock.calls.map(call => String(call[0]))).toEqual([`https://api.github.com/repos/${repo}/pulls/5/merge`]);
   expect(await store.db.groundingOperation.count({ where: { taskId: task.id } })).toBe(0);

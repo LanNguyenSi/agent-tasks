@@ -574,6 +574,9 @@ githubRouter.post(
     // endpoint. The escape hatch lives in exactly one place — the
     // transition handler — instead of being duplicated here where the
     // actor is always an agent and can never satisfy `isProjectAdmin`.
+    // Without a held review lock that move is the approval that records the
+    // pull request head, read with the admin's own GitHub connection and merge
+    // consent; without them the merge is refused (`reviewed_head_unknown`).
     const definition = await resolveEffectiveDefinition(task, prisma);
     const statusGate = checkTaskStatusForMerge(task, definition);
     if (!statusGate.ok) {
@@ -657,6 +660,28 @@ githubRouter.post(
       );
     }
 
+    // The path has to name the task's own pull request, so a task without one
+    // is refused too. Where Grounding is configured its refusal keeps
+    // precedence, as on the comment route: it is asked for the task's pull
+    // request, or for the one in the path when the task has none.
+    if (task.prNumber !== prNumber) {
+      const groundingGuard = groundingRemoteGuardFor(c);
+      if (groundingGuard && task.project.githubRepo) {
+        const refused = await groundingGuard({ repo: task.project.githubRepo, prNumber: task.prNumber ?? prNumber, kind: "merge", taskId: task.id });
+        if (refused) return c.json({ error: refused.error, message: refused.message }, refused.status);
+      }
+      return c.json(
+        {
+          error: "pr_number_mismatch",
+          message:
+            task.prNumber == null
+              ? "This task names no pull request. Nothing was merged. The worker puts one on the task by submitting it (POST /tasks/:id/submit-pr) or by creating it through POST /github/pull-requests."
+              : `This task's pull request is #${task.prNumber}, not #${prNumber}. Nothing was merged. Call the merge with the task's own pull request number.`,
+        },
+        409,
+      );
+    }
+
     // Side-effect block: GitHub merge + DB status bump + signal ack +
     // notice emission. Wrapped for idempotency so a retry after a network
     // timeout doesn't double-run `performPrMerge` or double-emit the
@@ -669,10 +694,8 @@ githubRouter.post(
         verb: "pull_requests_merge",
         idempotencyKey: body.idempotencyKey,
         // prNumber is a URL param, not a body field. Include it in the
-        // hash so reusing the same key against a different PR number
-        // doesn't accidentally replay an earlier merge — matters for
-        // tasks whose task.prNumber is null and performPrMerge falls
-        // back to the URL-supplied value.
+        // hash so reusing the same key after the task's PR number changed
+        // doesn't accidentally replay an earlier merge.
         payload: { ...body, prNumber },
       },
       async () => {
@@ -711,7 +734,7 @@ githubRouter.post(
           // task.project.githubRepo (cross-repo hardening, ADR-0010 §5b).
           // Body-supplied owner/repo fields are intentionally ignored.
           const mergeResult = await performPrMerge(
-            { ...task, prNumber: task.prNumber ?? prNumber },
+            task,
             body.merge_method,
             actor,
             groundingRemoteGuardFor(c),
@@ -859,13 +882,12 @@ githubRouter.post(
     }
 
     // Cross-repo guard (ADR-0010 §5b/§5c), same as PR-create: the comment is
-    // posted with a team member's delegated token to a body-supplied
-    // owner/repo, so it must be the task's effective deliverable repo
-    // (`deliverableRepo` when set, else `project.githubRepo`). Without this
-    // an agent on project A could post comments into any repo a team member's
-    // token can reach. Runs BEFORE the delegation lookup and the GitHub call,
-    // and nothing is stored for the idempotency key on this path (only 2xx
-    // answers are).
+    // posted with the acting user's own delegated token (for an agent token,
+    // its creator's) to a body-supplied owner/repo, so it must be the task's
+    // effective deliverable repo (`deliverableRepo` when set, else
+    // `project.githubRepo`), not just any repo that token can reach. Runs
+    // BEFORE the delegation lookup and the GitHub call, and nothing is stored
+    // for the idempotency key on this path (only 2xx answers are).
     //
     // The same fail-closed rule as PR-create applies first: a task with no
     // usable effective repo (nothing set, or not `owner/repo`) answers
@@ -905,8 +927,8 @@ githubRouter.post(
       );
     }
 
-    // 2. Find a user with comment consent. Prefer the token owner so the
-    //    comment attributes to the agent's user.
+    // 2. Look up the token owner's own GitHub connection and comment consent.
+    //    No other member's connection is used.
     const delegationUser = await findDelegationUser(task.project.teamId, "allowAgentPrComment", {
       preferUserId: actor.userId,
     });

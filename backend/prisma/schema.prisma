@@ -413,6 +413,15 @@ model Task {
   reviewClaimedByAgentId String?
   reviewClaimedAt        DateTime?
 
+  // Review pin (see services/review-pin.ts): the PR number and head commit the
+  // review is for, written with the review lock or with an approval that needs
+  // none. A merge is refused when the task's PR or its head differs. The time
+  // tells "nothing recorded" (null) from "reviewed without a pull request". It
+  // outlives the approval; a review that ends without one clears it.
+  reviewedPrNumber Int?
+  reviewedHeadSha  String?
+  reviewPinnedAt   DateTime?
+
   // Merge reservation (see services/task-merge-reservation.ts). Set by the
   // paths that merge the PR on GitHub (POST /tasks/:id/merge, the autoMerge
   // forms of /finish, POST /github/pull-requests/:n/merge) with one

@@ -3,7 +3,7 @@ type: overview
 title: "agent-tasks system architecture"
 description: "Four independently-deployable components around one PostgreSQL store, with a stdio MCP surface as the agent entry point."
 tags: [architecture, backend, frontend, mcp, monorepo]
-timestamp: 2026-12-25T02:09:32Z
+timestamp: 2026-12-25T05:21:56Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -34,7 +34,7 @@ sources:
 
 npm workspaces monorepo (`package.json` workspaces: `backend`, `frontend`, `mcp-server`, `mcp-bridge`, `cli`). This doc covers the four deployables; `@agent-tasks/cli` is a fifth workspace, a REST CLI client that is not deployed and is described in `cli.md`.
 
-1. **backend** (`@agent-tasks/backend`), a Hono HTTP API (`backend/src/app.ts`, served via `@hono/node-server` in `backend/src/server.ts`), Prisma ORM against PostgreSQL. All API routes mount under `/api`; the Swagger UI page is the one exception, served at `/docs` (`backend/src/app.ts:150`, `backend/src/routes/docs.ts:2147`; see `backend.md`). Owns all state.
+1. **backend** (`@agent-tasks/backend`), a Hono HTTP API (`backend/src/app.ts`, served via `@hono/node-server` in `backend/src/server.ts`), Prisma ORM against PostgreSQL. All API routes mount under `/api`; the Swagger UI page is the one exception, served at `/docs` (`backend/src/app.ts:150`, `backend/src/routes/docs.ts:2150`; see `backend.md`). Owns all state.
 2. **frontend** (`@agent-tasks/frontend`), Next.js 15 app (`frontend/package.json` pins `next@^15`), the human-facing UI. Talks to the backend over HTTP; has a couple of its own `app/api/*` route handlers only for GitHub OAuth redirects (`frontend/src/app/api/auth/github/*`).
 3. **mcp-server** (`@agent-tasks/mcp-server`), stdio MCP server wrapping the backend REST API with a fixed `Authorization: Bearer` token. Published to npm. See `mcp-server.md`.
 4. **mcp-bridge** (`@agent-tasks/mcp-bridge`), a thin CLI wrapper around mcp-server that resolves the bearer token (env var, OS keychain, or file) before handing off to the same stdio runtime. See `mcp-bridge.md`.
@@ -96,11 +96,11 @@ outside the scope reaches the legacy creator even with a key
 header or the body `idempotencyKey`. The historical handlers are unchanged
 except for a target check at their effect boundary: with configuration
 enabled, `performPrMerge` checks the exact repository and PR number right
-before the GitHub merge call (`services/github-merge.ts:143`, shared by the
+before the GitHub merge call (`services/github-merge.ts:157`, shared by the
 GitHub merge route, task merge and the review, self-approve and work
 finishes; the merge reservation of `workflow-gates.md` is taken right after
 that check), and the legacy PR creator and commenter check the repository (and
-PR) they post to (`routes/github.ts:305`, `routes/github.ts:936`). The check
+PR) they post to (`routes/github.ts:305`, `routes/github.ts:958`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (`grounding-scope.ts:60`), an
 enforced repository, or a protected/`EXTERNAL_V1`/bound/held task's PR,
@@ -117,11 +117,11 @@ requesting task stores included, since an agent can set a task's PR number and
 repository. Everything is read in one statement
 driven by the enrollment and hold tables (`grounding-scope.ts:71`). With
 configuration enabled the three legacy writes are sent with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:162`, `backend/src/routes/github.ts:320`,
-`backend/src/routes/github.ts:946`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:176`, `backend/src/routes/github.ts:320`,
+`backend/src/routes/github.ts:968`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`grounding-scope.ts:151`, `services/github-merge.ts:195`,
-`routes/github.ts:335`, `routes/github.ts:959`); the unconfigured app keeps
+followed (`grounding-scope.ts:151`, `services/github-merge.ts:209`,
+`routes/github.ts:335`, `routes/github.ts:981`); the unconfigured app keeps
 fetch's default redirect handling.
 `createApp` hands the check to every request (`backend/src/app.ts:50`,
 `backend/src/app.ts:62`); the unconfigured app hands none, so its handlers run

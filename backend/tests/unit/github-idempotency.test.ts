@@ -848,17 +848,13 @@ describe("pull_requests_merge idempotency", () => {
   });
 
   it("reusing the merge key against a different URL prNumber does NOT replay", async () => {
-    // Reviewer finding: prNumber is a URL param, not in the body. Before
-    // the fix it was excluded from the idempotency payload hash, so a
-    // caller that reused the same key for PR 42 and then PR 99 (on a
-    // task whose task.prNumber is null and falls back to the URL param)
-    // would replay the first merge. After the fix, prNumber is part of
-    // the hash and the second call hits the collision guard → 409.
+    // prNumber is a URL param, not in the body. The second call names another
+    // pull request than the task, so it is refused and gets no stored answer.
     prismaMocks.taskFindUnique.mockResolvedValue({
       id: TASK_ID,
       projectId: "proj-1",
       status: "review",
-      prNumber: null, // forces performPrMerge to fall back to URL prNumber
+      prNumber: 42,
       claimedByUserId: null,
       claimedByAgentId: "agent-claimant",
       reviewClaimedByUserId: null,
@@ -894,5 +890,8 @@ describe("pull_requests_merge idempotency", () => {
       body: JSON.stringify(shared),
     });
     expect(second.status).toBe(409);
+    expect(await second.json()).toMatchObject({ error: "pr_number_mismatch" });
+    expect(second.headers.get("X-Idempotent-Replay")).toBeNull();
+    expect(performPrMergeMock).toHaveBeenCalledOnce();
   });
 });
