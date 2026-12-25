@@ -1793,6 +1793,18 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect((await post(agent, `/tasks/${id}/merge`)).status).toBe(200);
   });
   it.each([
+    { form: "self-approve", seed: async () => { await noLockProject(); return seedUnlocked(); }, body: { outcome: "approve" } },
+    { form: "work finish", seed: () => seedWithoutReviewState(), body: {} },
+  ])("/finish without a merge ($form) records that the head cannot be read, and the merge is refused", async ({ seed, body }) => {
+    const id = await seed();
+    delete heads[1];
+    expect((await post(author, `/tasks/${id}/finish`, body)).status).toBe(200);
+    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
+    const res = await post(agent, `/tasks/${id}/merge`);
+    expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_head_unknown"]);
+    expect(puts).toEqual([]);
+  });
+  it.each([
     ...ONE_STEP.map((row) => ({ ...row, earlier: {}, sent: [{ prNumber: 1 }] })),
     { ...ONE_STEP[1]!, form: "work finish that records an earlier autoMerge", earlier: { autoMergeSha: "cafebabe" }, sent: [] },
   ])("/finish with autoMerge ($form) stores no pin when the head cannot be read after the merge, and the merge can be repeated", async ({ seed, body, earlier, sent }) => {
