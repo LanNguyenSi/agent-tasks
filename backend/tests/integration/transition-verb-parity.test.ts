@@ -715,6 +715,8 @@ describe("a task enrolled in Grounding", () => {
       body: SUBMITTED, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an approval of a task nobody is recorded for says so", by: reviewer, path: "/finish", body: { outcome: "approve" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
       code: 403, message: "nobody is recorded as having worked on this task", status: "review", workers: [] },
+    { name: "a merge by someone who worked on it is refused as a self-merge", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), workActors: [`agent:${REVIEWER}`] },
+      code: 403, message: "Self-merge is blocked: a distinct reviewer must merge", status: "review", workers: [`agent:${REVIEWER}`] },
     { name: "a merge of a task nobody is recorded for says so", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
       code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
     { name: "a merge attempt on a task nobody is recorded for says so", by: reviewer, path: "/grounding-attempts", body: { intent: "merge" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
