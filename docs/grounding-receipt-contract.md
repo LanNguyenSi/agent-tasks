@@ -615,11 +615,14 @@ These local compatibility writes still obey the repository fence. They do not
 permit configured unprovisioned remote merge initiation.
 
 PR-open can fill missing PR binding fields only when existing PR number and
-URL identity agree. It fills a missing branch and preserves an existing branch,
-including qualified fork refs. Actual binding changes and context invalidation
+URL identity agree. It fills a missing branch only from a head in the
+delivery's own repository and preserves an existing branch, including
+qualified fork refs. Actual binding changes and context invalidation
 commit together, or collide with an active reservation. No-op binding updates
-and comments leave attempts intact. Review changes requested preserve claims
-while moving review back to work and invalidating context. Reopen records an
+and comments leave attempts intact. Review changes requested from a counted
+reviewer clear the review claim and preserve the work claim while moving review
+back to work and invalidating context; from any other reviewer they change
+nothing. Reopen records an
 observation; it invalidates when an observed changed head alters an active
 CODE_HEAD assessment context, not merely because a new delivery arrived. It
 does not invent a new task status.
