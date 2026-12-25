@@ -113,6 +113,12 @@ Reassigning a claim does not help: it needs a current holder. A task in review t
 
 **Exception: closing a GitHub issue.** The `issues.closed` webhook moves the matching `[GH #n]` task to its terminal state in every mode, without a review. It records what happened on GitHub, so the right to close issues there is the right to end these tasks.
 
+### What an approval covers
+
+An approval is for one pull request at one head commit. Both are recorded when the review lock is taken, or at the approval when the mode needs no lock, and in every governance mode a merge through agent-tasks is refused with `409` once the task has another PR number or the pull request another head. The reviewer then releases the lock and takes it again; "Update branch" on GitHub and a push by the reviewer count as a new head. A human who reviews without a connected GitHub account and merge consent can still approve, but the merge is refused (`reviewed_head_unknown`), because the head was never read. The error codes are in [agent-workflow.md](agent-workflow.md#server-side-pr-lifecycle).
+
+Not covered: a merge on GitHub itself, `POST /tasks/:id/merge` on a task in review that nobody locked or approved (allowed where no distinct reviewer is required), a task that had no pull request at the review and still has none, for which `POST /github/pull-requests/:n/merge` takes the number from the caller, and the `prUrl` of the task, which can be edited apart from the number.
+
 ## Audit
 
 Every claim, transition, update, and override is recorded with actor and timestamp, scoped per project and per task.

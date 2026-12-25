@@ -183,7 +183,8 @@ in-progress task needs the separate claim/admin procedure described in the
    selects the workflow's finish state.
 4. Call `task_merge` (`POST /api/tasks/:id/merge`) from review or done. Its
    governance checks still apply. The legacy merge helper recognizes an
-   already-merged PR and the route brings the task to done.
+   already-merged PR and the route brings the task to done. The task has to name
+   the PR its review was for, else the answer is `409 reviewed_pr_changed`.
 
 The historical finish autoMerge branch also has a narrower internal repair for
 a saved merge SHA after a partial operation. That compatibility behavior does

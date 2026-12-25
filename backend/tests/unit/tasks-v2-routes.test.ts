@@ -335,6 +335,9 @@ beforeEach(() => {
   // Telemetry writers default to resolving cleanly; a test that makes one
   // reject must not leak that into the next test.
   prismaMocks.confidenceTelemetryUpsert.mockReset().mockResolvedValue({});
+  // A delegate one test set must not leak either: approvals read the PR head
+  // with it, and no test may reach GitHub.
+  findDelegationUserMock.mockResolvedValue(null);
   prismaMocks.confidenceTelemetryUpdateMany.mockReset().mockResolvedValue({ count: 0 });
   prismaMocks.auditLogFindFirst.mockReset().mockResolvedValue(null);
   accessMocks.hasProjectAccess.mockResolvedValue(true);
@@ -1416,7 +1419,7 @@ describe("PATCH /tasks/:id — status write goes through workflow-engine gates (
 
     expect(res.status).toBe(200);
     expect(prismaMocks.taskUpdateMany).toHaveBeenCalledTimes(1);
-    expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].where).toEqual(casWhereOf(readTask));
+    expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].where).toEqual({ ...casWhereOf(readTask), prNumber: 1 });
     expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].data).toMatchObject({
       status: "done",
       statusVersion: { increment: 1 },
@@ -4798,7 +4801,7 @@ describe("POST /tasks/:id/transition — project-default workflow resolution", (
     // Race won: the write is guarded on the status that was read.
     const won = await send();
     expect(won.status).toBe(200);
-    expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].where).toEqual(casWhereOf(task));
+    expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].where).toEqual({ ...casWhereOf(task), prNumber: null });
     expect(prismaMocks.taskUpdateMany.mock.calls[0]![0].data).toMatchObject({
       status: "done",
       statusVersion: { increment: 1 },

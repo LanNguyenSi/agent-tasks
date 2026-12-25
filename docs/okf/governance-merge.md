@@ -53,6 +53,20 @@ the existing notice; `AUTONOMOUS` allows self-merge. These gates are separate
 from grounding evidence: an assessment or grounding-only override cannot grant
 missing project access, merge scope, delegation consent or workflow authority.
 
+The legacy merge is bound to the review pin of the task (see
+[claim model](claim-model.md)). `performPrMerge` refuses with
+`409 reviewed_pr_changed` when the task's PR number is not the pinned one (or
+exists where the pin has none), refuses with `409 reviewed_head_unknown` when
+the pin has a number and no head, and sends the pinned head as `sha`; GitHub's
+`409` to that is answered as `409 reviewed_head_changed`, a definite refusal
+that gives the merge reservation back. A task without a pin merges unbound. An
+`autoMerge` without a review lock approves and merges in one step and stores
+the pin of what it merged. The GitHub-keyed route refuses a path number other
+than the task's with `409 pr_number_mismatch` before its idempotency block;
+where Grounding is configured the target check answers first. The governance
+gates above run before all of this, and a finished task repeats its recorded
+merge only for the pinned number.
+
 ## Configured merge operations
 
 The configured GitHub merge service uses one durable group for the requested

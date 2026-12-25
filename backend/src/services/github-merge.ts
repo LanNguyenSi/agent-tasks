@@ -22,6 +22,11 @@
  * there, so merge automation refuses outright — checked HERE, at the single
  * choke point every caller already goes through, so no call site can forget
  * the refusal.
+ *
+ * A merge is bound to the review of the task (services/review-pin.ts): the
+ * task's PR number has to be the reviewed one, and the reviewed head goes to
+ * GitHub as `sha`. GitHub then compares it with the head at the moment of the
+ * merge; a second read here would leave a window between the read and the merge.
  */
 import { findDelegationUser } from "./github-delegation.js";
 import { logAuditEvent } from "./audit.js";
@@ -31,11 +36,14 @@ import {
   isForeignDeliverable,
 } from "./gates/pr-repo-matches-project.js";
 import type { Actor } from "../types/auth.js";
+import { checkReviewedHeadKnown, checkReviewedPr, reviewedHeadChanged, type ReviewPin, type ReviewPinRefusal } from "./review-pin.js";
 import { groundingRedirectRefusal, isGithubRedirect, type GroundingRemoteRefusalCode, type GroundingRemoteTargetGuard } from "./grounding-scope.js";
 
-export interface MergeTask {
+export interface MergeTask extends Partial<ReviewPin> {
   id: string;
   prNumber: number | null;
+  /** The PR number the caller names, used only for a task that has none of its own. */
+  namedPrNumber?: number;
   deliverableRepo?: string | null;
   project: {
     id: string;
@@ -46,6 +54,7 @@ export interface MergeTask {
 
 export type MergeResult =
   | { ok: true; sha: string | null; alreadyMerged: boolean }
+  | (ReviewPinRefusal & { retryAfterSeconds?: undefined; outcomeUnknown?: undefined })
   | {
       ok: false;
       error: "no_delegation" | "github_error" | "foreign_deliverable_merge_refused" | "merge_in_progress" | "conflict" | "grounding_github_fence_conflict" | GroundingRemoteRefusalCode | typeof groundingRedirectRefusal.error;
@@ -113,7 +122,12 @@ export async function performPrMerge(
     };
   }
 
-  if (task.prNumber == null) {
+  // The comparison is with the task's own number, not with one the caller names.
+  const prRefusal = checkReviewedPr(task);
+  if (prRefusal) return prRefusal;
+
+  const prNumber = task.prNumber ?? task.namedPrNumber ?? null;
+  if (prNumber === null) {
     return {
       ok: false,
       error: "github_error",
@@ -136,8 +150,11 @@ export async function performPrMerge(
     };
   }
 
+  const headRefusal = checkReviewedHeadKnown(task);
+  if (headRefusal) return headRefusal;
+  const reviewedHead = task.reviewPinnedAt ? task.reviewedHeadSha : null;
+
   const { owner, repo } = parsed;
-  const prNumber = task.prNumber;
   // Grounding effect-boundary check on exactly the repository and PR number
   // sent below, immediately before the call.
   if (groundingGuard) {
@@ -166,7 +183,7 @@ export async function performPrMerge(
           "User-Agent": "agent-tasks-bot",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ merge_method: mergeMethod }),
+        body: JSON.stringify({ merge_method: mergeMethod, ...(reviewedHead ? { sha: reviewedHead } : {}) }),
         signal: AbortSignal.timeout(GITHUB_MERGE_TIMEOUT_MS),
       },
     );
@@ -253,6 +270,9 @@ export async function performPrMerge(
         githubMessage: ghError.message,
       },
     });
+    // With `sha` in the request, 409 is GitHub's answer for a head that is not
+    // that commit. It is a definite refusal: nothing was merged.
+    if (reviewedHead && ghResponse.status === 409) return reviewedHeadChanged(prNumber);
     return {
       ok: false,
       error: "github_error",

@@ -134,6 +134,7 @@ import {
   type MergeReservation,
 } from "../services/task-merge-reservation.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
+import { clearReviewPin, readApprovalPin, readReviewPin } from "../services/review-pin.js";
 import { emitForceTransitionedSignal } from "../services/force-transition-signal.js";
 import {
   recordWorkActors,
@@ -228,6 +229,8 @@ const STATUS_CHANGED_CONFLICT_MESSAGE =
 // texts name both.
 const CLAIM_LOST_CONFLICT_MESSAGE =
   "Task is already claimed, or its status changed before the request completed; reload the task and retry";
+const REVIEW_LOCK_LOST_CONFLICT_MESSAGE =
+  "Task is already being reviewed by another reviewer, or its pull request changed before the request completed; reload the task and retry";
 const CLAIM_RELEASE_LOST_CONFLICT_MESSAGE =
   "Your claim on this task is no longer held, or its status changed before the request completed";
 
@@ -238,7 +241,9 @@ const CLAIM_RELEASE_LOST_CONFLICT_MESSAGE =
  * completes when the system's own PR-merge webhook already moved the task to
  * the status this write targets, and otherwise answers a distinct 409 that
  * carries the merge sha and leaves an audit event for the operator. Without a
- * merge a lost race is the plain "reload and retry" 409 and nothing is written.
+ * merge a lost race is the plain "reload and retry" 409 and nothing is written;
+ * `extraWhere` is a further condition of that write (a merge cannot be undone,
+ * so it does not apply after one).
  */
 async function writeStatusCas<I extends Prisma.TaskInclude>(
   c: Context,
@@ -248,12 +253,13 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
   targetStatus: string,
   include: I,
   merge: { sha: string | null; via: string } | null,
+  extraWhere?: Prisma.TaskWhereInput,
 ): Promise<
   | { ok: true; task: Prisma.TaskGetPayload<{ include: I }>; resultKept: boolean }
   | { ok: false; response: Response }
 > {
   if (merge === null) {
-    const written = await casUpdateTaskStatus(prisma, task, data, include);
+    const written = await casUpdateTaskStatus(prisma, task, data, include, extraWhere);
     if (!written) {
       return { ok: false, response: await conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE) };
     }
@@ -3207,6 +3213,9 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
       // The null-check above is a fast path; two reviewers can both pass it
       // before either writes (TOCTOU). Guarding on `reviewClaimedBy* IS NULL`
       // makes exactly one writer win; the loser sees count===0 and gets a 409.
+      // The review pin is read from GitHub before the transaction and lands in
+      // the same write, only while the task still has the PR it was read for.
+      const pin = await readReviewPin(task, actor);
       const reviewMutation = await mutateGroundingRouteContext(prisma, {
         taskId: task.id, projectId: task.projectId, actor, reason: "task_start_review_claim",
         revalidate: async (db, lockedTask) => {
@@ -3220,15 +3229,15 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
         },
         mutate: async (db, lockedTask) => {
           const value = await db.task.updateMany({
-            where: withNoLiveMergeReservation({ id: lockedTask.id, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
-            data: { reviewClaimedByUserId: actor.type === "human" ? actor.userId : null, reviewClaimedByAgentId: actor.type === "agent" ? actor.tokenId : null, reviewClaimedAt: new Date() },
+            where: withNoLiveMergeReservation({ id: lockedTask.id, prNumber: task.prNumber, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
+            data: { reviewClaimedByUserId: actor.type === "human" ? actor.userId : null, reviewClaimedByAgentId: actor.type === "agent" ? actor.tokenId : null, reviewClaimedAt: new Date(), ...pin },
           });
           return { value, changed: value.count === 1 };
         },
       });
       const claimResult = reviewMutation.value;
       if (claimResult.count === 0) {
-        return conflictOrMergeInProgress(c, task.id, "Task is already being reviewed by another reviewer");
+        return conflictOrMergeInProgress(c, task.id, REVIEW_LOCK_LOST_CONFLICT_MESSAGE);
       }
 
       // updateMany cannot use `include`, so re-fetch the freshly claimed row.
@@ -3801,6 +3810,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       reviewClaimedByUserId: null,
       reviewClaimedByAgentId: null,
       reviewClaimedAt: null,
+      ...(outcome === "request_changes" ? clearReviewPin : {}),
       ...(result !== undefined ? { result } : {}),
       ...(reviewAutoMergeSha !== null ? { autoMergeSha: reviewAutoMergeSha } : {}),
     };
@@ -4029,7 +4039,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           403,
         );
       }
-      const mergeResult = await performReservedMerge(c, actor, task, task, selfApprMergeMethod);
+      // Approval and merge are one step here: no earlier review binds the merge,
+      // and a pin left on the task is of an ended one.
+      const mergeResult = await performReservedMerge(c, actor, task, { ...task, ...clearReviewPin }, selfApprMergeMethod);
       if (!mergeResult.ok) {
         const status = mergeResult.error === "no_delegation" ? 403 : (mergeResult.status ?? 502);
         return c.json(
@@ -4075,6 +4087,10 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       selfApprAutoMergeSha = mergeResult.sha;
     }
 
+    // An approval without a review lock records what it approved; after an
+    // autoMerge that is the pull request just merged and its final head.
+    const selfApprPin = selfApprOutcome === "approve" ? await readApprovalPin(task, actor) : null;
+
     const selfApprUpdateData: Prisma.TaskUncheckedUpdateInput = {
       status: selfApprTargetStatus,
       // Clear the review claim slot even though it was never set — keeps the
@@ -4082,6 +4098,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       reviewClaimedByUserId: null,
       reviewClaimedByAgentId: null,
       reviewClaimedAt: null,
+      ...(selfApprOutcome === "request_changes" ? clearReviewPin : selfApprPin),
       ...(selfApprResult !== undefined ? { result: selfApprResult } : {}),
       ...(selfApprAutoMergeSha !== null ? { autoMergeSha: selfApprAutoMergeSha } : {}),
     };
@@ -4103,6 +4120,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       selfApprTargetStatus,
       taskInclude,
       selfApprAutoMergeSha !== null ? { sha: selfApprAutoMergeSha, via: "task_finish_self_approve_auto_merge" } : null,
+      selfApprPin ? { prNumber: task.prNumber } : undefined,
     );
     if (!selfApprWrite.ok) return selfApprWrite.response;
     const selfApprUpdated = selfApprWrite.task;
@@ -4262,6 +4280,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           {
             status: recoveredStatus,
             ...clearAllClaims,
+            ...(await readApprovalPin(task, actor)),
             ...(result !== undefined ? { result } : {}),
           },
           recoveredStatus,
@@ -4462,7 +4481,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     }
     // Merge payload-derived prNumber onto task so performPrMerge sees it
     // even when prNumber is not yet in the DB (task_finish { prUrl } shorthand).
-    const mergeResult = await performReservedMerge(c, actor, task, { ...task, prNumber: prNumber ?? task.prNumber }, workMergeMethod);
+    // Approval and merge are one step here: no earlier review binds the merge,
+    // and a pin left on the task is of an ended one.
+    const mergeResult = await performReservedMerge(c, actor, task, { ...task, ...clearReviewPin, prNumber: prNumber ?? task.prNumber }, workMergeMethod);
     if (!mergeResult.ok) {
       const status = mergeResult.error === "no_delegation" ? 403 : (mergeResult.status ?? 502);
       return c.json(
@@ -4507,10 +4528,18 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     workAutoMergeSha = mergeResult.sha;
   }
 
+  // A work finish into a terminal state approves the task without a review
+  // lock, so it records what it approved: the PR this request names, else the
+  // task's. After an autoMerge that is the PR just merged and its final head.
+  const workPin = isTerminalState(effectiveDefinition, targetStatus)
+    ? await readApprovalPin({ ...task, prNumber: prNumber ?? task.prNumber }, actor)
+    : null;
+
   const updateData: Prisma.TaskUncheckedUpdateInput = {
     status: targetStatus,
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(prNumber !== null ? { prNumber } : {}),
+    ...workPin,
     ...(result !== undefined ? { result } : {}),
     ...(workAutoMergeSha !== null ? { autoMergeSha: workAutoMergeSha } : {}),
   };
@@ -4532,6 +4561,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     targetStatus,
     taskInclude,
     workAutoMergeSha !== null ? { sha: workAutoMergeSha, via: "task_finish_auto_merge" } : null,
+    workPin ? { prNumber: task.prNumber } : undefined,
   );
   if (!workWrite.ok) return workWrite.response;
   const updated = workWrite.task;
@@ -5006,6 +5036,7 @@ taskRouter.post("/tasks/:id/abandon", async (c) => {
     updateData.reviewClaimedByUserId = null;
     updateData.reviewClaimedByAgentId = null;
     updateData.reviewClaimedAt = null;
+    Object.assign(updateData, clearReviewPin);
     if (actor.type === "human") claimGuard.reviewClaimedByUserId = actor.userId;
     else claimGuard.reviewClaimedByAgentId = actor.tokenId;
   }
@@ -5944,6 +5975,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
   const previousStatus = task.status;
   let didStatusChange = false;
   let statusClaimPatch: Record<string, unknown> = {};
+  // Set when the write approves the task without a review lock.
+  let approvalPin: Awaited<ReturnType<typeof readApprovalPin>> = null;
   let isTerminalTransition = false;
   // Set by the generic transition lookup: the write moves the task into a
   // review state of its workflow from a state that is not one.
@@ -6250,8 +6283,16 @@ taskRouter.patch("/tasks/:id", async (c) => {
               reviewClaimedByUserId: null,
               reviewClaimedByAgentId: null,
               reviewClaimedAt: null,
+              ...clearReviewPin,
             }
           : {};
+      if (isTerminalTransition && !isTerminalState(effectiveDef, previousStatus)) {
+        approvalPin = await readApprovalPin(
+          { ...pendingDeliverableTask, prNumber: body.prNumber !== undefined ? body.prNumber : task.prNumber },
+          actor,
+        );
+        statusClaimPatch = { ...statusClaimPatch, ...approvalPin };
+      }
       if (isWorkMove(effectiveDef, previousStatus)) {
         statusClaimPatch = { ...statusClaimPatch, ...recordWorkActors(task, actor) };
       }
@@ -6336,7 +6377,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
       // round trip, matches zero rows, so the stale transition answers 409 and
       // leaves the row alone instead of writing over the newer state.
       const written = await prisma.task.updateMany({
-        where: taskStatusCasWhere(task),
+        where: taskStatusCasWhere(task, approvalPin ? { prNumber: task.prNumber } : undefined),
         data: patchData,
       });
       if (written.count === 0) return conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE);
@@ -7937,7 +7978,7 @@ taskRouter.post(
             priorHolder.type === "human"
               ? withNoLiveMergeReservation({ id: task.id, reviewClaimedByUserId: priorHolder.id })
               : withNoLiveMergeReservation({ id: task.id, reviewClaimedByAgentId: priorHolder.id }),
-          data: { reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null },
+          data: { ...clearReview, ...clearReviewPin },
         });
         if (result.count > 0) {
           released.reviewClaim = true;
@@ -8063,6 +8104,10 @@ taskRouter.post(
       );
     }
 
+    // Handing over the review lock starts a new review, so it gets a new pin,
+    // read with the acting admin's own GitHub connection.
+    const pin = isWork ? null : await readReviewPin(task, actor);
+
     const mutation = await mutateGroundingRouteContext(prisma, {
       taskId: task.id, projectId: task.projectId, actor, reason: "admin_reassign",
       revalidate: async (db, lockedTask) => {
@@ -8106,10 +8151,10 @@ taskRouter.post(
           agent: target.type === "agent" ? target.id : null,
         };
         const result = await db.task.updateMany({
-          where: withNoLiveMergeReservation({ id: task.id, ...pinnedHolder }),
+          where: withNoLiveMergeReservation({ id: task.id, ...pinnedHolder, ...(pin ? { prNumber: task.prNumber } : {}) }),
           data: isWork
             ? { claimedByUserId: holderColumns.human, claimedByAgentId: holderColumns.agent, claimedAt: now, ...recordWorkActors(lockedTask, targetAsGateActor(priorHolder), targetAsGateActor(target)) }
-            : { reviewClaimedByUserId: holderColumns.human, reviewClaimedByAgentId: holderColumns.agent, reviewClaimedAt: now },
+            : { reviewClaimedByUserId: holderColumns.human, reviewClaimedByAgentId: holderColumns.agent, reviewClaimedAt: now, ...pin },
         });
         return result.count === 1
           ? { value: { outcome: "reassigned" }, changed: true }
@@ -8131,7 +8176,7 @@ taskRouter.post(
       );
     }
     if (result.outcome === "lost") {
-      return conflictOrMergeInProgress(c, task.id, "The claim changed hands before the reassignment completed; reload and retry");
+      return conflictOrMergeInProgress(c, task.id, "The claim changed hands, or the task's pull request changed, before the reassignment completed; reload and retry");
     }
 
     // Audit before the re-fetch so a row that vanished in between still
@@ -8528,6 +8573,10 @@ taskRouter.post(
       !isTerminal &&
       status !== previousStatus &&
       isReviewState(effectiveDef, previousStatus);
+    // A move into a terminal state approves the task. Without a review lock it
+    // records which pull request and head it approved.
+    const approvalPin =
+      isTerminal && !isTerminalState(effectiveDef, previousStatus) ? await readApprovalPin(task, actor) : null;
     // Compare-and-swap on the state the checks above validated: the write
     // only lands while the row still has `previousStatus`, the status version
     // and the work claim / review lock it was read with (the distinct-reviewer
@@ -8536,7 +8585,7 @@ taskRouter.post(
     // zero rows, so the stale transition answers 409 before any claim change,
     // ack, audit event or signal happens, and the row keeps the newer state.
     const written = await prisma.task.updateMany({
-      where: taskStatusCasWhere(task),
+      where: taskStatusCasWhere(task, approvalPin ? { prNumber: task.prNumber } : undefined),
       data: {
         status,
         ...STATUS_VERSION_BUMP,
@@ -8549,12 +8598,14 @@ taskRouter.post(
               reviewClaimedByUserId: null,
               reviewClaimedByAgentId: null,
               reviewClaimedAt: null,
+              ...approvalPin,
             }
           : isLeavingReview
             ? {
                 reviewClaimedByUserId: null,
                 reviewClaimedByAgentId: null,
                 reviewClaimedAt: null,
+                ...clearReviewPin,
               }
             : {}),
         ...(isReturnByAgent ? clearWork : {}),
@@ -8668,7 +8719,7 @@ taskRouter.post(
     const task = await prisma.task.findUnique({
       where: { id: c.req.param("id") },
       include: {
-        project: { select: { requireDistinctReviewer: true, soloMode: true, governanceMode: true } },
+        project: { select: { teamId: true, githubRepo: true, requireDistinctReviewer: true, soloMode: true, governanceMode: true } },
       },
     });
     if (!task) return notFound(c);
@@ -8717,6 +8768,9 @@ taskRouter.post(
       ? terminalTargetFrom(effectiveDef, task.status)
       : requestChangesTarget(effectiveDef, task.status) ?? task.status;
 
+    // An approval without a review lock records what it approved.
+    const approvalPin = action === "approve" ? await readApprovalPin(task, actor) : null;
+
     // Complete review: transition status and clear review lock, and store the
     // review comment, in one transaction.
     // Compare-and-swap: the write lands only while the row still has the
@@ -8735,9 +8789,11 @@ taskRouter.post(
           // task_finish do; request-changes keeps the work claim so the
           // author can resume and clears only the review lock.
           ...(isTerminalState(effectiveDef, newStatus) ? clearAllClaims : clearReview),
+          ...(action === "request_changes" ? clearReviewPin : approvalPin),
           updatedAt: new Date(),
         },
         {},
+        approvalPin ? { prNumber: task.prNumber } : undefined,
       );
       if (!written) return null;
       if (reviewComment?.trim()) {
@@ -8804,7 +8860,7 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
   const task = await prisma.task.findUnique({
     where: { id: c.req.param("id") },
     include: {
-      project: { select: { requireDistinctReviewer: true, soloMode: true, governanceMode: true } },
+      project: { select: { teamId: true, githubRepo: true, requireDistinctReviewer: true, soloMode: true, governanceMode: true } },
     },
   });
   if (!task) return notFound(c);
@@ -8849,6 +8905,9 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
   // null-check above is a fast path; two reviewers can both pass it before
   // either writes (TOCTOU). Guarding on `reviewClaimedBy* IS NULL` makes
   // exactly one writer win; the loser sees count===0 and gets a 409.
+  // The review pin is read from GitHub before the transaction and lands in the
+  // same write, only while the task still has the PR it was read for.
+  const pin = await readReviewPin(task, actor);
   const reviewMutation = await mutateGroundingRouteContext(prisma, {
     taskId: task.id, projectId: task.projectId, actor, reason: "legacy_review_claim",
     revalidate: async (db, lockedTask) => {
@@ -8862,15 +8921,15 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
     },
     mutate: async (db, lockedTask) => {
       const value = await db.task.updateMany({
-        where: withNoLiveMergeReservation({ id: lockedTask.id, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
-        data: { reviewClaimedByUserId: actor.type === "human" ? actor.userId : null, reviewClaimedByAgentId: actor.type === "agent" ? actor.tokenId : null, reviewClaimedAt: new Date() },
+        where: withNoLiveMergeReservation({ id: lockedTask.id, prNumber: task.prNumber, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
+        data: { reviewClaimedByUserId: actor.type === "human" ? actor.userId : null, reviewClaimedByAgentId: actor.type === "agent" ? actor.tokenId : null, reviewClaimedAt: new Date(), ...pin },
       });
       return { value, changed: value.count === 1 };
     },
   });
   const claimResult = reviewMutation.value;
   if (claimResult.count === 0) {
-    return conflictOrMergeInProgress(c, task.id, "Task is already being reviewed by another reviewer");
+    return conflictOrMergeInProgress(c, task.id, REVIEW_LOCK_LOST_CONFLICT_MESSAGE);
   }
 
   // updateMany cannot use `include`, so re-fetch the freshly claimed row.
@@ -8928,7 +8987,7 @@ taskRouter.post("/tasks/:id/review/release", answerClaimWriteConflict(async (c) 
     mutate: async (db, lockedTask) => {
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ ...(actor.type === "human" ? { id: lockedTask.id, reviewClaimedByUserId: actor.userId } : { id: lockedTask.id, reviewClaimedByAgentId: actor.tokenId }) }),
-        data: { reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null },
+        data: { ...clearReview, ...clearReviewPin },
       });
       return { value, changed: value.count === 1 };
     },
