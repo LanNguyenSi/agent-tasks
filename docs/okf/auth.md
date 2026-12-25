@@ -3,7 +3,7 @@ type: invariant
 title: "Auth: MCP bridge token resolution and backend validation"
 description: "How mcp-bridge resolves and sends a bearer token and how backend/src/middleware/auth.ts hashes and validates it against a stored AgentToken."
 tags: [auth, token, mcp-bridge, backend, invariant]
-timestamp: 2026-12-24T20:26:06Z
+timestamp: 2026-12-25T02:09:32Z
 sources:
   - mcp-bridge/src/token-store.ts
   - mcp-bridge/src/cli.ts

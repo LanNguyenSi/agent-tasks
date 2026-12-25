@@ -704,6 +704,10 @@ verified); re-checked against the current file and corrected. The other
 docs carry only prose claims about `tasks.ts`/`tools.ts` with no line
 citations and needed no content change, only a timestamp bump.
 
+## 2026-12-25
+
+- 2026-12-25T02:09:32Z, re-stamp of `architecture.md`, `auth.md`, `backend.md`, `claim-model.md`, `cli.md`, `confidence-scorer.md`, `deploy.md`, `governance-merge.md`, `permissions-model.md`, `reconcile-done-but-open.md`, `signals-and-notification-delivery.md`, `task-lifecycle.md` and `workflow-gates.md` after the task row got the list of work actors (`Task.workActors` in `backend/prisma/schema.prisma`, written with `recordWorkActors` and read by the gates in `backend/src/services/review-gate.ts`) and the schema sync got the script `backend/prisma/record-work-claimants.sql` (`Dockerfile.migrate`, `db:push` in `backend/package.json`). `claim-model.md`, `governance-merge.md`, `workflow-gates.md`, `task-lifecycle.md`, `reconcile-done-but-open.md` and `deploy.md` describe the change; the others were read against it and their citations were re-pointed. `auth.md` was also read against the tool descriptions in `backend/src/routes/mcp.ts`, which name the connection of the user who created the token; it makes no claim about them.
+
 ## 2026-12-24
 
 - 2026-12-24T23:46:57Z, re-stamp of `architecture.md`, `backend.md`, `claim-model.md`, `confidence-scorer.md`, `governance-merge.md`, `permissions-model.md`, `reconcile-done-but-open.md`, `signals-and-notification-delivery.md`, `task-lifecycle.md` and `workflow-gates.md` after `PATCH /api/tasks/:id` started to check a new `deliverableRepo` with the acting admin's own GitHub connection (`githubRepoRefusal` in `backend/src/services/github-repo-refusal.ts`, called by the PATCH handler in `backend/src/routes/tasks.ts` and by the direct PATCH branch in `backend/src/routes/grounding-direct-tasks.ts`). Each doc was read against the change and its citations were re-pointed.
