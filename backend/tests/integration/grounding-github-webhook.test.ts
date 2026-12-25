@@ -210,6 +210,18 @@ it.each([false, true])("HOOK changes-requested invalidates changed status and re
   expect(after.attempts[0].state).toBe("SUPERSEDED"); expect(after.binding?.activeAttemptId).toBeNull(); expect(after.binding?.contextRevision).toBe(before.binding!.contextRevision + 1);
 });
 
+it.each([false, true])("HOOK changes requested by a reviewer who is not counted leaves a provisioned task in review and its attempt, with an active reservation=%s", async reserved => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } }); await f.evidence("merge");
+  const operationId = reserved ? (await f.service.reserveMerge(f.taskId, actor, "reserved")).operationId : null;
+  const before = await snapshot();
+  const body = payload("changes_requested") as unknown as { review: { author_association: string } };
+  body.review.author_association = "NONE";
+  expect((await request(body)).status).toBe(200);
+  const after = await snapshot();
+  expect(after.task).toEqual(before.task); expect(after.binding).toEqual(before.binding); expect(after.attempts).toEqual(before.attempts);
+  expect(after.observations).toMatchObject([{ state: "OBSERVED", reason: "reviewer_not_counted", matchKind: "EXACT", operationId }]);
+});
+
 it.each(["same", "changed", "reserved"])("HOOK reopen %s head observes without invented status and invalidates only changed authoritative context", async variant => {
   await f.evidence("merge"); if (variant === "reserved") await f.service.reserveMerge(f.taskId, actor, "reserved");
   const before = await snapshot(); const response = await request(payload("reopened", variant === "same" ? f.head : "c".repeat(40)));
@@ -538,11 +550,13 @@ it.each<[string, (own: string) => unknown, boolean]>([
 });
 
 it.each(["closed", "merged", "reopened", "changes_requested", "approved"] as const)("HOOK a %s delivery matches a task by branch name only from the repository itself", async kind => {
-  const task = await branchOnly("review");
+  const task = await store.db.task.update({ where: { id: (await branchOnly("review")).id }, data: { claimedAt: new Date(), reviewClaimedByUserId: ids.user, reviewClaimedAt: new Date() } });
   expect((await request(withHeadRepo(payload(kind), { full_name: "someone/fork" }), "fork")).status).toBe(200);
   expect(await observationsOf(task.id)).toHaveLength(0);
   expect((await request(payload(kind), "own")).status).toBe(200);
   expect(await observationsOf(task.id)).toHaveLength(1);
+  // A match by branch name alone is observed and changes neither status nor claims.
+  expect(await reload(task.id)).toEqual(task);
 });
 
 it.each([
@@ -598,4 +612,35 @@ it.each<[string, unknown, Membership, boolean, ((id: number) => unknown)?]>([
   expect(await reload(task.id)).toEqual(before);
   expect(comments[0].content).toContain("; not a counted reviewer, task not changed.");
   expect(await (await request(body)).json()).toMatchObject({ duplicate: true, changed: 0 });
+});
+
+// Both claims and an exact binding, unless a row takes the binding away.
+const claimedTask = async (status: string) => store.db.task.update({ where: { id: (await unprovisioned(status)).id }, data: { claimedAt: new Date(), reviewClaimedByUserId: ids.user, reviewClaimedAt: new Date() } });
+
+it.each([
+  ["a weakly bound task in review", "review", { prNumber: null, prUrl: null }, "WEAK"],
+  ["an exactly bound task in progress", "in_progress", {}, "EXACT"],
+])("HOOK changes requested by a reviewer who is not counted is recorded as such on %s", async (_name, status, binding, matchKind) => {
+  const task = await store.db.task.update({ where: { id: (await claimedTask(status)).id }, data: binding });
+  const body = payload("changes_requested") as unknown as { review: { author_association: string } };
+  body.review.author_association = "NONE";
+  expect((await request(body)).status).toBe(200);
+  expect(await observationsOf(task.id)).toMatchObject([{ state: "OBSERVED", reason: "reviewer_not_counted", matchKind }]);
+  expect(await reload(task.id)).toEqual(task);
+});
+
+it("HOOK changes requested by a member of one team moves only that team's task on a repository two teams share", async () => {
+  const own = await claimedTask("review");
+  const team = await store.db.team.create({ data: { name: "Second", slug: randomUUID() } });
+  const project = await store.db.project.create({ data: { teamId: team.id, name: "Second", slug: randomUUID(), githubRepo: repo } });
+  const other = await store.db.task.update({ where: { id: (await claimedTask("review")).id }, data: { projectId: project.id } });
+  const body = payload("changes_requested") as unknown as { review: { author_association: string; user: { login: string; id: number } } };
+  body.review.author_association = "NONE";
+  body.review.user = { login: "external-reviewer", id: await reviewerAccount("connected") };
+  const response = await request(body);
+  expect(await response.json()).toMatchObject({ received: true, changed: 1 });
+  expect((await reload(own.id)).status).toBe("in_progress");
+  expect(await observationsOf(own.id)).toMatchObject([{ reason: "external_observation" }]);
+  expect(await reload(other.id)).toEqual(other);
+  expect(await observationsOf(other.id)).toMatchObject([{ reason: "reviewer_not_counted" }]);
 });
