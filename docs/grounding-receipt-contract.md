@@ -201,7 +201,7 @@ call:
 
 | Legacy write | Checked target | Refusal |
 | --- | --- | --- |
-| Merge through `performPrMerge`: GitHub PR merge, task merge, review finish, self-approve finish and work finish with `autoMerge` | The project repository and the PR number sent: the task's PR number, or on the GitHub merge route the path number parsed with `parseInt` when the task has none, or on a work finish the number of the first `/pull/<n>` in the body `prUrl` | `409` with `{error, message}` |
+| Merge through `performPrMerge`: GitHub PR merge, task merge, review finish, self-approve finish and work finish with `autoMerge` | The project repository and the PR number sent: the task's PR number, or on a work finish the number of the first `/pull/<n>` in the body `prUrl`. The GitHub merge route merges only the task's own PR number; when the path names another number or the task has none, it runs this check for the task's number (for the path number when the task has none) and then refuses the call itself with `409 pr_number_mismatch` | `409` with `{error, message}` |
 | Legacy PR create (`POST /api/github/pull-requests`) | The body `owner/repo` the POST goes to; a create sends no PR number | `409` with `{error, message}` |
 | Legacy PR comment (`POST /api/github/pull-requests/:prNumber/comments`) | The body `owner/repo` and the path number parsed with `parseInt` | `409` with `{error, message}` |
 

@@ -1032,7 +1032,7 @@ it("a held peer whose PR URL names a percent-encoded alias guards that URL's PR 
 it("an unenrolled task whose repository is a percent-encoded alias does not guard a shared PR number", async () => {
   const canonical = canonicalRepo(); const pr = uniquePr();
   await unscopedAt(aliasOf(canonical), pr, "review");
-  const u = await unscopedAt(canonical, null);
+  const u = await unscopedAt(canonical, pr);
   const [owner, name] = canonical.split("/");
   const result = await app(f.service, undefined, emptyScope).fetch(request({ taskId: u.taskId, owner, repo: name }, `/api/github/pull-requests/${pr}/merge`, null));
   expect(result.status).toBe(502); expect(await result.json()).toMatchObject({ error: "github_error" });
