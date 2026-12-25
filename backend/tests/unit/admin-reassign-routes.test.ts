@@ -372,7 +372,7 @@ describe("POST /tasks/:id/admin-reassign: reassigning claims", () => {
 
   it("hands a review claim from a HUMAN to an AGENT: review columns only, work claim untouched, audited with a null reason", async () => {
     prismaMocks.taskFindUnique
-      .mockResolvedValueOnce(fresh({ status: "review", claimedByUserId: "user-3", reviewClaimedByUserId: "user-2" }))
+      .mockResolvedValueOnce(fresh({ status: "review", claimedByUserId: "user-3", reviewClaimedByUserId: "user-2", prNumber: 42 }))
       .mockResolvedValueOnce(fresh({ status: "review", claimedByUserId: "user-3", reviewClaimedByAgentId: "agent-new" }));
 
     const res = await postReassign(ADMIN, { claim: "review", target: { type: "agent", id: "agent-new" } });
@@ -388,7 +388,7 @@ describe("POST /tasks/:id/admin-reassign: reassigning claims", () => {
     const call = prismaMocks.taskUpdateMany.mock.calls[0]![0];
     expect(call.where).toMatchObject({ id: TASK_ID, reviewClaimedByUserId: "user-2" });
     expect(call.where.claimedByUserId).toBeUndefined();
-    expect(call.data).toEqual({ reviewClaimedByUserId: null, reviewClaimedByAgentId: "agent-new", reviewClaimedAt: expect.any(Date), reviewedPrNumber: undefined, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
+    expect(call.data).toEqual({ reviewClaimedByUserId: null, reviewClaimedByAgentId: "agent-new", reviewClaimedAt: expect.any(Date), reviewedPrNumber: 42, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
 
     expect(logAuditEventMock).toHaveBeenCalledTimes(1);
     expect(logAuditEventMock).toHaveBeenCalledWith(

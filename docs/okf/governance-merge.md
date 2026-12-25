@@ -61,7 +61,8 @@ the pin has a number and no head, and sends the pinned head as `sha`; GitHub's
 `409` to that is answered as `409 reviewed_head_changed`, a definite refusal
 that gives the merge reservation back. A task without a pin merges unbound. An
 `autoMerge` without a review lock approves and merges in one step and stores
-the pin of what it merged. The GitHub-keyed route refuses a path number other
+the pin of what it merged, or no pin when the head cannot be read afterwards
+(`readMergedPin`). The GitHub-keyed route refuses a path number other
 than the task's, and a task without a PR number, with
 `409 pr_number_mismatch` before its idempotency block; where Grounding is
 configured the target check answers first. The governance

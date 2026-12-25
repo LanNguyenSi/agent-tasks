@@ -134,7 +134,7 @@ import {
   type MergeReservation,
 } from "../services/task-merge-reservation.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
-import { clearReviewPin, readApprovalPin, readReviewPin } from "../services/review-pin.js";
+import { clearReviewPin, readApprovalPin, readMergedPin, readReviewPin } from "../services/review-pin.js";
 import { emitForceTransitionedSignal } from "../services/force-transition-signal.js";
 import {
   recordWorkActors,
@@ -4089,7 +4089,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
     // An approval without a review lock records what it approved; after an
     // autoMerge that is the pull request just merged and its final head.
-    const selfApprPin = selfApprOutcome === "approve" ? await readApprovalPin(task, actor) : null;
+    const readSelfApprPin = selfApprAutoMerge ? readMergedPin : readApprovalPin;
+    const selfApprPin = selfApprOutcome === "approve" ? await readSelfApprPin(task, actor) : null;
 
     const selfApprUpdateData: Prisma.TaskUncheckedUpdateInput = {
       status: selfApprTargetStatus,
@@ -4280,7 +4281,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           {
             status: recoveredStatus,
             ...clearAllClaims,
-            ...(await readApprovalPin(task, actor)),
+            ...(await readMergedPin(task, actor)),
             ...(result !== undefined ? { result } : {}),
           },
           recoveredStatus,
@@ -4531,8 +4532,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   // A work finish into a terminal state approves the task without a review
   // lock, so it records what it approved: the PR this request names, else the
   // task's. After an autoMerge that is the PR just merged and its final head.
+  const readWorkPin = workAutoMerge ? readMergedPin : readApprovalPin;
   const workPin = isTerminalState(effectiveDefinition, targetStatus)
-    ? await readApprovalPin({ ...task, prNumber: prNumber ?? task.prNumber }, actor)
+    ? await readWorkPin({ ...task, prNumber: prNumber ?? task.prNumber }, actor)
     : null;
 
   const updateData: Prisma.TaskUncheckedUpdateInput = {

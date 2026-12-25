@@ -115,9 +115,9 @@ Reassigning a claim does not help: it needs a current holder. A task in review t
 
 ### What an approval covers
 
-An approval is for one pull request at one head commit. Both are recorded when the review lock is taken, or at the approval when the mode needs no lock, and in every governance mode a merge through agent-tasks is refused with `409` once the task has another PR number or the pull request another head. The reviewer then releases the lock and takes it again; "Update branch" on GitHub and a push by the reviewer count as a new head. A human who reviews without a connected GitHub account and merge consent can still approve, but the merge is refused (`reviewed_head_unknown`), because the head was never read. The error codes are in [agent-workflow.md](agent-workflow.md#server-side-pr-lifecycle).
+An approval is for one pull request at one head commit. Both are recorded when the review lock is taken, or at the approval when the mode needs no lock, and in every governance mode a merge through agent-tasks is refused with `409` once the task has another PR number or the pull request another head. The reviewer then takes the lock again, releasing it first if it is held; "Update branch" on GitHub and a push by the reviewer count as a new head. The head is read with the GitHub connection and merge consent of whoever takes the lock, or approves without one (for an agent token its creator, for a forced move the admin). Without them the approval stands, and the merge through agent-tasks is refused (`reviewed_head_unknown`). The error codes are in [agent-workflow.md](agent-workflow.md#server-side-pr-lifecycle).
 
-The record covers merges through agent-tasks that follow a review. A merge on GitHub itself is outside it, and so is a merge where no review took place, which is possible only where no distinct reviewer is required. It holds the PR number and the head commit, not the `prUrl` shown on the task.
+The record covers merges through agent-tasks that follow a review. A merge on GitHub itself is outside it, and so is a merge where no review took place. It holds the PR number and the head commit, not the `prUrl` shown on the task.
 
 ## Audit
 

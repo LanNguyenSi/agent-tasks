@@ -9,8 +9,9 @@
  *
  * `reviewPinnedAt` tells the cases apart that the two other columns cannot:
  *
- *   - null: nothing was recorded (a lock taken before the columns existed, or a
- *     merge without a preceding review); the merge is not bound.
+ *   - null: nothing was recorded (a lock taken before the columns existed, a
+ *     merge without a preceding review, or an approval that merged in the same
+ *     request and could not read the head afterwards); the merge is not bound.
  *   - set, no number: the task had no pull request when it was reviewed.
  *   - set, a number and no head: the head could not be read. Taking the lock
  *     does not fail for that; the merge does.
@@ -82,6 +83,17 @@ export async function readApprovalPin(
   return readReviewPin(task, actor);
 }
 
+/**
+ * The pin of an approval whose pull request is merged already, by the same
+ * request or by the one it completes. A head that cannot be read any more is
+ * recorded as nothing: the merge is done, and a pin without a head would only
+ * refuse its repeat.
+ */
+export async function readMergedPin(...args: Parameters<typeof readApprovalPin>): Promise<ReviewPin | null> {
+  const pin = await readApprovalPin(...args);
+  return pin?.reviewedHeadSha === null ? clearReviewPin : pin;
+}
+
 export interface ReviewPinRefusal {
   ok: false;
   error: "reviewed_pr_changed" | "reviewed_head_unknown" | "reviewed_head_changed";
@@ -90,7 +102,7 @@ export interface ReviewPinRefusal {
 }
 
 const WAY_OUT =
-  "The reviewer has to release the review lock (POST /tasks/:id/review/release) and take it again (POST /tasks/:id/review/claim), which records the current pull request and its head. A finished task has no review lock to take: merge its pull request on GitHub.";
+  "The reviewer has to take the review lock (POST /tasks/:id/review/claim), which records the current pull request and its head; if a review lock is held, it has to be released first (POST /tasks/:id/review/release). A finished task has no review lock to take: merge its pull request on GitHub.";
 
 /** Refuses when the task no longer names the pull request that was reviewed. */
 export function checkReviewedPr(task: { prNumber: number | null } & Partial<ReviewPin>): ReviewPinRefusal | null {
