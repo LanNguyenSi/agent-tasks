@@ -3778,6 +3778,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["accepts the highest number", {}, { prUrl: "https://github.com/acme/thing/pull/2147483647" }, { prUrl: "https://github.com/acme/thing/pull/2147483647", prNumber: 2147483647 }],
     ["leaves a stored non pull GitHub URL alone for a branch", { prUrl: "https://github.com/acme/thing/issues/3" }, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["takes a number next to a stored text that is not a URL", { prUrl: "not a url" }, { prNumber: 9 }, { prNumber: 9 }],
+    ["takes a number as sent for a host that only ends in github.com", {}, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }],
   ])("agent PATCH %s", async (_name, stored, body, written) => {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...stored });
 
@@ -3807,6 +3808,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["a number above the column range", "https://github.com/acme/thing/pull/2147483648"],
     ["an issue path", "https://github.com/acme/thing/issues/8"],
     ["a suffix on the number", "https://github.com/acme/thing/pull/8x"],
+    ["an upper-case pull segment", "https://github.com/acme/thing/PULL/8"],
   ])("agent PATCH refuses a GitHub URL with %s", async (_name, prUrl) => {
     // No bound repository, so the cross-repo guard does not answer first.
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, project: { ...claimed.project, githubRepo: null } });
@@ -3893,6 +3895,9 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
       ["the body also names prUrl", {}, { prUrl: URL_8 }],
       ["the body also names prNumber", {}, { prNumber: 8 }],
       ["the body also names result", {}, { result: "done" }],
+      ["the body also names a null prUrl", {}, { prUrl: null }],
+      ["the body also names a null prNumber", {}, { prNumber: null }],
+      ["the body also names a null result", {}, { result: null }],
       ["the task is in a work state", { status: "in_progress" }, {}],
       ["the task is in the backlog", { status: "backlog" }, {}],
     ])("is refused with 403 when %s", async (_name, overrides, extra) => {
