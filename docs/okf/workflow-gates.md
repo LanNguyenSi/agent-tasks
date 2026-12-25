@@ -126,9 +126,9 @@ including without an operation key (`grounding-task-completion.ts:118`,
 gates run as before; the handler is unchanged except for a target check at its
 effect boundary (`grounding-scope.ts:103`): with configuration enabled,
 `performPrMerge` checks the exact repository and PR number right before the
-GitHub merge call (`services/github-merge.ts:160`), and the legacy PR creator
+GitHub merge call (`services/github-merge.ts:157`), and the legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:305`, `routes/github.ts:954`). The check refuses with
+(`routes/github.ts:305`, `routes/github.ts:955`). The check refuses with
 `409 grounding_enrollment_required` a repository string that is not exactly
 canonical, an enforced repository, a protected/`EXTERNAL_V1`/bound/held task's
 PR (including such a task whose own repository string is not canonical and
@@ -146,8 +146,8 @@ access outside agent-tasks (tokens, the GitHub UI, other apps) is not governed
 by the check. With configuration enabled a GitHub redirect on any of the
 three legacy writes (a renamed or transferred repository) is answered with
 `409 github_redirect_refused` instead of being followed
-(`services/github-merge.ts:212`, `routes/github.ts:335`,
-`routes/github.ts:977`). The configured GitHub create and merge routes check
+(`services/github-merge.ts:209`, `routes/github.ts:335`,
+`routes/github.ts:978`). The configured GitHub create and merge routes check
 the caller's project access with the legacy rule right after the task lookup,
 before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy
