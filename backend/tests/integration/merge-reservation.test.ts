@@ -1578,22 +1578,49 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect((await send(author, "PATCH", `/tasks/${id}`, { status: "done", prNumber: 2 })).status).toBe(200);
     expect(await rowOf(id)).toMatchObject({ prNumber: 2, reviewedPrNumber: 2, reviewedHeadSha: HEAD });
   });
-  it("a work finish straight into the terminal state pins the PR it names", async () => {
+  /** A task in work whose workflow has no review state, and two terminal states in a row. */
+  async function seedWithoutReviewState(overrides: Record<string, unknown> = {}) {
     await autonomousProject();
+    const states = ["open", "in_progress", "done", "archived"];
     const workflow = await db.workflow.create({
       data: {
         projectId,
         name: "No review",
         definition: {
           initialState: "open",
-          states: ["open", "in_progress", "done"].map((name) => ({ name, label: name, terminal: name === "done" })),
-          transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }],
+          states: states.map((name) => ({ name, label: name, terminal: name === "done" || name === "archived" })),
+          transitions: states.slice(1).map((to, index) => ({ from: states[index]!, to })),
         },
       },
     });
-    const id = await seedTask({ status: "in_progress", workflowId: workflow.id, claimedByUserId: authorId, claimedAt: new Date(), ...PR_FIELDS });
+    return seedTask({ status: "in_progress", workflowId: workflow.id, claimedByUserId: authorId, claimedAt: new Date(), ...PR_FIELDS, ...overrides });
+  }
+  it("a work finish straight into the terminal state pins the PR it names", async () => {
+    const id = await seedWithoutReviewState();
     expect((await post(author, `/tasks/${id}/finish`, { prUrl: "https://github.com/acme/thing/pull/2" })).status).toBe(200);
     expect(await rowOf(id)).toMatchObject({ status: "done", prNumber: 2, reviewedPrNumber: 2, reviewedHeadSha: HEAD });
+  });
+  it.each([
+    { move: "/transition", run: (id: string) => post(author, `/tasks/${id}/transition`, { status: "archived" }) },
+    { move: "PATCH", run: (id: string) => send(author, "PATCH", `/tasks/${id}`, { status: "archived" }) },
+  ])("a move by $move between two terminal states is no new approval: the pin stays", async ({ run }) => {
+    const id = await seedWithoutReviewState({ status: "done", claimedByUserId: null, claimedAt: null, reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date(0) });
+    heads[1] = PUSHED;
+    expect((await run(id)).status).toBe(200);
+    expect(await rowOf(id)).toMatchObject({ status: "archived", reviewedPrNumber: 1, reviewedHeadSha: HEAD });
+  });
+  it("the /finish that records an earlier autoMerge pins what was merged", async () => {
+    await autonomousProject();
+    const id = await seedTask({ status: "in_progress", claimedByUserId: authorId, claimedAt: new Date(), autoMergeSha: "cafebabe", ...PR_FIELDS });
+    expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(200);
+    expect(puts).toEqual([]);
+    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: HEAD });
+  });
+  it("the PR number of a foreign deliverable is not looked up in the project's repository", async () => {
+    const id = await seedReviewTask({ ...unlocked, workActors: [`user:${authorId}`], deliverableRepo: "other/repo" });
+    expect((await post(reviewer, `/tasks/${id}/review/claim`)).status).toBe(200);
+    expect(reads).toBe(0);
+    expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
   });
 
   it.each([
@@ -1692,6 +1719,13 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     duringHeadRead = () => setPr(id, 2);
     expect((await approve(author, id)).status).toBe(409);
     expect(await rowOf(id)).toMatchObject({ status: "review", ...PIN_CLEARED });
+  });
+
+  it("the PR number changes while a work finish into the terminal state reads the head: 409, and the task stays in work", async () => {
+    const id = await seedWithoutReviewState();
+    duringHeadRead = () => setPr(id, 2);
+    expect((await post(author, `/tasks/${id}/finish`, {})).status).toBe(409);
+    expect(await rowOf(id)).toMatchObject({ status: "in_progress", ...PIN_CLEARED });
   });
 
   it("a finished merge repeats as already merged, and is refused once the task names another pull request", async () => {
