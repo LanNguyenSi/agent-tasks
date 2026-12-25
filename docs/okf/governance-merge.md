@@ -149,7 +149,7 @@ refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:305`, `routes/github.ts:955`). The check
+(`routes/github.ts:305`, `routes/github.ts:958`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -171,10 +171,10 @@ ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
 `redirect: "manual"` (`backend/src/services/github-merge.ts:176`, `backend/src/routes/github.ts:320`,
-`backend/src/routes/github.ts:965`), and a GitHub redirect (a renamed or transferred
+`backend/src/routes/github.ts:968`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
 followed (`services/github-merge.ts:209`, `routes/github.ts:335`,
-`routes/github.ts:978`). The configured GitHub create and merge
+`routes/github.ts:981`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy
