@@ -3,11 +3,12 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-25T05:21:56Z
+timestamp: 2026-12-25T07:06:16Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
   - backend/src/services/github-webhook.ts
+  - backend/src/services/github-webhook-trust.ts
   - backend/src/services/workflow-status-filter.ts
   - backend/src/routes/tasks.ts
   - backend/src/routes/github.ts
@@ -222,7 +223,15 @@ unprovisioned issue-title matches retain the existing issue-close behavior.
 Invalid or partial enrollment cannot select that compatibility behavior.
 
 PR-open may fill missing PR fields when existing PR number and URL identity
-agree. It fills a missing branch and preserves an existing one. An actual
+agree. It fills a missing branch from a head in the delivery's repository and
+preserves an existing one. The configured service takes this own-repository rule
+and the counted-reviewer rule from `backend/src/services/github-webhook-trust.ts`,
+as the legacy handlers do: a head in another repository or without one binds no
+task by branch name, and a `changes_requested` review that is not counted is
+observed with `reason: reviewer_not_counted` and changes nothing (a held task or
+an invalid enrollment stays pending under its own reason). A counted one moves
+only an exactly bound task out of a review state, clearing the review claim and
+keeping the work claim. An actual
 binding change invalidates assessment context in the same transaction and
 conflicts with an active reservation. An identical binding leaves the current
 attempt intact. Review changes requested and an observed changed source head on

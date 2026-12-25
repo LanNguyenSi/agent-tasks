@@ -4,7 +4,7 @@ Defines when and how GitHub webhook events may transition task status, add comme
 
 Companion to [ADR 0014 — Webhook event model](adr/0014-webhook-event-model.md).
 
-This page describes the legacy webhook handlers. When the backend runs with `GROUNDING_RUNTIME_CONFIG`, the grounding webhook service handles deliveries instead; see [webhook-setup.md](webhook-setup.md#with-external-grounding-enabled).
+This page describes the legacy webhook handlers. When the backend runs with `GROUNDING_RUNTIME_CONFIG`, the grounding webhook service handles deliveries instead; it shares the rules for binding by branch name and for which reviews count, see [webhook-setup.md](webhook-setup.md#with-external-grounding-enabled).
 
 ## Guiding principles
 
@@ -12,7 +12,7 @@ This page describes the legacy webhook handlers. When the backend runs with `GRO
 2. **No surprise automation**: humans and agents must be able to predict what a webhook will do by reading this document.
 3. **Audit task effects**: webhook events that review, transition or close the PR of a task write an audit log entry, whether or not they trigger a transition. A `pull_request` opened that matches a task writes a timeline comment and, when it fills a PR field, an audit log entry; `push` only updates the project's sync timestamp.
 4. **Idempotent processing**: duplicate deliveries must not duplicate comments, oscillate state, or corrupt data.
-5. **Policy is consultable at runtime** (not implemented): the intent is that webhook handlers call a policy evaluation function rather than encoding rules inline. Today the handlers in `backend/src/services/github-webhook.ts` encode the policy inline; see [Implementation guidance](#implementation-guidance).
+5. **Policy is consultable at runtime** (not implemented): the intent is that webhook handlers call a policy evaluation function rather than encoding rules inline. Today the handlers in `backend/src/services/github-webhook.ts` encode the policy inline, apart from the branch-binding and reviewer rules in `backend/src/services/github-webhook-trust.ts`; see [Implementation guidance](#implementation-guidance).
 
 ## Event → side-effect matrix
 
@@ -77,7 +77,7 @@ The following are explicitly **not** automated in the default workflow:
 
 ## Implementation guidance
 
-The handlers in `backend/src/services/github-webhook.ts` encode the policy inline; there is no separate policy evaluator. The matrix above is the contract, and the handlers implement it. If the policy ever needs to vary per project, extract the matrix into one function that the handlers call, and execute all side effects (timeline entries, metadata updates, audit events) atomically with the transition.
+The handlers in `backend/src/services/github-webhook.ts` encode the policy inline; there is no separate policy evaluator. Two rules live in `backend/src/services/github-webhook-trust.ts`, shared with the grounding webhook service: which pull request head branch may bind a task, and whose changes-requested review counts. The matrix above is the contract, and the handlers implement it. If the policy ever needs to vary per project, extract the matrix into one function that the handlers call, and execute all side effects (timeline entries, metadata updates, audit events) atomically with the transition.
 
 ## ENGINEERING.md pattern
 

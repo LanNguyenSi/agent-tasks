@@ -13,6 +13,7 @@ import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
 import { GroundingDecisionError, groundingTransaction, lockGroundingProjects, lockGroundingTaskUnderProject } from "./grounding-transaction.js";
 import { applyGithubObservedContext, type GithubObservedContextChange } from "./grounding-github-observation-context.js";
 import { pickMergeTargetStatus } from "./github-webhook.js";
+import { isTrustedReviewer, ownRepoHeadBranch, type ReviewAuthor } from "./github-webhook-trust.js";
 import { createInitialStatus } from "./task-status-input.js";
 import { createTaskAvailableSignalsInTx } from "./task-signal.js";
 import { utcTimestampSql } from "./task-merge-reservation.js";
@@ -26,11 +27,11 @@ function conflict(): never { throw new GroundingDecisionError("grounding_operati
 const text = z.string().max(32768);
 const number = z.number().int().positive().max(2147483647);
 const repository = z.object({ full_name: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/) });
-const pr = z.object({ number, title: text, html_url: text, head: z.object({ ref: text.optional(), sha: z.string().regex(/^[0-9a-f]{40}$/).optional() }).optional() });
+const pr = z.object({ number, title: text, html_url: text, head: z.object({ ref: text.optional(), sha: z.string().regex(/^[0-9a-f]{40}$/).optional(), repo: z.object({ full_name: text.optional() }).nullish().catch(undefined) }).optional() });
 const issueSchema = z.object({ action: z.string(), repository, issue: z.object({ number, title: text, body: text.nullable(), html_url: text, state: z.enum(["open", "closed"]) }) });
 const prSchema = z.object({ action: z.string(), repository, pull_request: pr.extend({ state: z.enum(["open", "closed"]), merged: z.boolean(), merged_by: z.object({ login: text }).nullable().optional() }) });
-const reviewSchema = z.object({ action: z.string(), repository, pull_request: pr, review: z.object({ state: z.enum(["approved", "changes_requested", "commented", "dismissed"]), user: z.object({ login: text }), html_url: text }) });
-type Event = { deliveryId: string; event: string; kind: string; repo: string | null; number: number | null; url: string | null; title?: string; body?: string | null; branch?: string; head?: string; login?: string };
+const reviewSchema = z.object({ action: z.string(), repository, pull_request: pr, review: z.object({ state: z.enum(["approved", "changes_requested", "commented", "dismissed"]), user: z.object({ login: text, id: z.number().optional().catch(undefined) }), author_association: text.optional().catch(undefined), html_url: text }) });
+type Event = { deliveryId: string; event: string; kind: string; repo: string | null; number: number | null; url: string | null; title?: string; body?: string | null; branch?: string; head?: string; login?: string; review?: ReviewAuthor };
 type Match = { task: GroundingTask; strength: "EXACT" | "WEAK" | "AMBIGUOUS" };
 type EffectResult = { observed: number; changed: number };
 
@@ -49,16 +50,18 @@ function parse(input: { deliveryId: string; event: string; rawBody: string }): E
     const value = input.event === "pull_request" ? prSchema.safeParse(body) : reviewSchema.safeParse(body);
     if (!value.success) invalid();
     const data = value.data;
-    let kind = "ignored", login: string | undefined;
+    let kind = "ignored", login: string | undefined, review: ReviewAuthor | undefined;
+    const repo = canonicalGithubRepo(data.repository.full_name);
     if ("review" in data) {
       if (data.action === "submitted" || data.action === "dismissed") kind = `review_${data.action === "dismissed" ? "dismissed" : data.review.state}`;
       login = data.review.user.login;
+      review = data.review;
     } else {
       if (data.action === "closed") kind = data.pull_request.merged ? "pr_merged" : "pr_closed";
       if (data.action === "opened" || data.action === "reopened") kind = `pr_${data.action}`;
       login = data.pull_request.merged_by?.login;
     }
-    return exactEvent({ ...base, kind, repo: canonicalGithubRepo(data.repository.full_name), number: data.pull_request.number, url: data.pull_request.html_url, branch: data.pull_request.head?.ref, head: data.pull_request.head?.sha, login }, "pull");
+    return exactEvent({ ...base, kind, repo, number: data.pull_request.number, url: data.pull_request.html_url, branch: ownRepoHeadBranch(data.pull_request.head, repo), head: data.pull_request.head?.sha, login, review }, "pull");
   }
   if (input.event === "push") {
     const value = z.object({ repository }).safeParse(body); if (!value.success) invalid();
@@ -83,7 +86,10 @@ function prMatch(task: GroundingTask, event: Event): Match["strength"] | null {
     if (effective !== event.repo || (task.prNumber !== null && task.prNumber !== event.number) || (task.prUrl !== null && !strictUrl)) return "AMBIGUOUS";
     return "WEAK";
   }
-  if (effective === event.repo && ((event.branch && task.branchName === event.branch) || task.title.includes(`[PR #${event.number}]`))) return "WEAK";
+  // A title the issue handler built carries the issue's own text, which never
+  // binds a task to a pull request.
+  const titleHint = !task.title.startsWith("[GH #") && task.title.includes(`[PR #${event.number}]`);
+  if (effective === event.repo && ((event.branch && task.branchName === event.branch) || titleHint)) return "WEAK";
   return null;
 }
 
@@ -169,7 +175,8 @@ export class GroundingGithubWebhookService {
   private async observe(tx: Prisma.TransactionClient, match: Match, event: Event, pending: boolean, reason: string, operationId: string | null) {
     const issue = event.kind.startsWith("issue_");
     const fact = await tx.groundingGithubObservation.create({ data: { deliveryId: event.deliveryId, taskId: match.task.id, operationId, repo: event.repo!, prNumber: issue ? null : event.number, issueNumber: issue ? event.number : null, event: event.kind, matchKind: match.strength, state: pending ? "PENDING" : "OBSERVED", reason, observedHeadSha: event.head ?? null } });
-    await tx.comment.create({ data: { taskId: match.task.id, content: `[webhook] ${event.kind} observed for ${event.repo} ${issue ? "issue" : "PR"} #${event.number}${pending ? `; completion pending (${reason})` : ""}. Delivery ${event.deliveryId}.` } });
+    const note = pending ? `; completion pending (${reason})` : reason === "reviewer_not_counted" ? "; not a counted reviewer, task not changed" : "";
+    await tx.comment.create({ data: { taskId: match.task.id, content: `[webhook] ${event.kind} observed for ${event.repo} ${issue ? "issue" : "PR"} #${event.number}${note}. Delivery ${event.deliveryId}.` } });
     await tx.auditLog.create({ data: { taskId: match.task.id, projectId: match.task.projectId, actorId: null, action: pending ? "task.grounding.external_pending" : "task.github.observed", payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, observationId: fact.id, event: event.kind, repo: event.repo, number: event.number, reason, matchKind: match.strength, operationId, ...(event.login ? { githubLogin: event.login } : {}) } } });
   }
 
@@ -240,9 +247,12 @@ export class GroundingGithubWebhookService {
       // Every state this handler writes or compares comes from the task's own
       // effective workflow (pinned workflow, else the project default, else the
       // built-in one), as the legacy webhook does. This is deliberately the
-      // legacy resolver and not groundingWorkflow: a task that is not
-      // provisioned for Grounding is handled here exactly as the legacy webhook
-      // handles it, so both resolve the same definition for it.
+      // legacy resolver and not groundingWorkflow, so that a task that is not
+      // provisioned for Grounding resolves the same definition as under the
+      // legacy webhook. Who binds a task by branch name and whose review counts
+      // are the legacy webhook's rules too (github-webhook-trust.ts); unlike
+      // there, only an exact PR binding moves a task on a merge or on a
+      // changes-requested review.
       const def = await resolveEffectiveDefinition(task, tx);
       const enrollment = await this.enrollment(tx, task);
       if (!enrollment.provisioned && (isTerminalState(def, task.status) || task.status === BACKLOG_STATE)) continue;
@@ -267,13 +277,21 @@ export class GroundingGithubWebhookService {
         if (task.prUrl === null) patch.prUrl = event.url;
         if (!task.branchName && event.branch) patch.branchName = event.branch;
         changes.push({ task, patch });
-      } else if (event.kind === "review_changes_requested" && match.strength === "EXACT" && isReviewState(def, task.status)) {
-        // The workflow's request-changes edge out of the review state; a
-        // workflow without one leaves the status alone (the observation is
-        // still recorded below).
-        const target = requestChangesTarget(def, task.status);
-        if (target) changes.push({ task, patch: { status: target } });
-        else logger.warn({ component: "grounding-github-webhook", taskId: task.id, status: task.status, deliveryId: event.deliveryId }, "review changes requested but the task's workflow has no non-terminal edge out of its review state; status left as is");
+      } else if (event.kind === "review_changes_requested") {
+        // Only a trusted reviewer's request moves a task; any other is
+        // observed as not counted and changes nothing.
+        if (!(await isTrustedReviewer(event.review!, task.project.teamId, tx))) {
+          observations.push({ match, pending: false, reason: "reviewer_not_counted", operationId: enrollment.operationId });
+          continue;
+        }
+        if (match.strength === "EXACT" && isReviewState(def, task.status)) {
+          // The workflow's request-changes edge out of the review state; a
+          // workflow without one leaves the status alone (the observation is
+          // still recorded below).
+          const target = requestChangesTarget(def, task.status);
+          if (target) changes.push({ task, patch: { status: target }, endsReview: true });
+          else logger.warn({ component: "grounding-github-webhook", taskId: task.id, status: task.status, deliveryId: event.deliveryId }, "review changes requested but the task's workflow has no non-terminal edge out of its review state; status left as is");
+        }
       } else if (event.kind === "pr_reopened" && match.strength === "EXACT" && await this.changedHead(tx, task, event)) {
         changes.push({ task, patch: {}, headChanged: true });
       } else if (positive) {
