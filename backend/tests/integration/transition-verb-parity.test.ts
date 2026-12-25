@@ -680,10 +680,13 @@ describe("a task enrolled in Grounding", () => {
     task?: Partial<Prisma.TaskUncheckedUpdateInput>;
     code: number;
     message?: string;
+    /** The request leaves the task row as it was. */
+    unwritten?: true;
     status: string;
     workers: string[];
   }
   const inReviewBy = (token: string) => ({ status: "review", reviewClaimedByAgentId: token, reviewClaimedAt: new Date() });
+  const SUBMITTED = { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 };
   const ROWS: EnrolledRow[] = [
     { name: "the work claimant does not end it from a work state", by: worker, path: "/transition", body: { status: "done" }, code: 403, status: "in_progress", workers: [] },
     { name: "the work claimant ends it where the merge awaits confirmation", by: worker, path: "/transition", body: { status: "done" }, mode: "AWAITS_CONFIRMATION",
@@ -704,8 +707,8 @@ describe("a task enrolled in Grounding", () => {
       task: { status: "backlog", claimedByAgentId: null }, code: 200, status: "open", workers: [] },
     { name: "a submitted pull request records the actor", by: worker, path: "/submit-pr",
       body: { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
-    { name: "a repeated submission leaves the actor on the list once", by: worker, path: "/submit-pr", task: { workActors: [WORKER] },
-      body: { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "a repeated submission writes nothing", by: worker, path: "/submit-pr", task: { workActors: [WORKER], ...SUBMITTED }, unwritten: true,
+      body: SUBMITTED, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an approval of a task nobody is recorded for says so", by: reviewer, path: "/finish", body: { outcome: "approve" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
       code: 403, message: "nobody is recorded as having worked on this task", status: "review", workers: [] },
     { name: "an agent that patches the PR number is recorded", by: worker, method: "PATCH", body: { prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
@@ -722,6 +725,7 @@ describe("a task enrolled in Grounding", () => {
       await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: row.workflow as Prisma.InputJsonValue } });
     }
     if (row.task) await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
+    const before = await f.task();
     const app = new Hono<{ Variables: AppVariables }>();
     app.use("*", async (c, next) => {
       c.set("actor", row.by);
@@ -743,7 +747,8 @@ describe("a task enrolled in Grounding", () => {
     const answer = await res.text();
     expect(res.status, answer).toBe(row.code);
     if (row.message) expect(answer).toContain(row.message);
-    const { status, workActors } = await f.task();
+    const { status, workActors, updatedAt } = await f.task();
+    if (row.unwritten) expect(updatedAt).toEqual(before.updatedAt);
     expect({ status, workers: workActors }).toEqual({ status: row.status, workers: row.workers });
   });
 
