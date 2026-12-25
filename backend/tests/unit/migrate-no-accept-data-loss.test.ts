@@ -403,6 +403,16 @@ describe("migrate does not accept data loss", () => {
     expect(dockerfileCmdViolations(read("Dockerfile.migrate"))).toEqual([]);
   });
 
+  // An install that syncs with `npm run db:push` instead of the migration
+  // image gets the same steps in the same order.
+  it("npm run db:push in backend/package.json is exactly push, fence SQL, work claimant record, claim repair joined by &&", () => {
+    const { scripts } = JSON.parse(read("backend/package.json")) as { scripts: Record<string, string> };
+    const execute = (file: string) => `prisma db execute --schema prisma/schema.prisma --file prisma/${file}`;
+    expect(scripts["db:push"]).toBe(
+      ["prisma db push", execute("grounding-github-fence.sql"), execute("record-work-claimants.sql"), execute("clear-terminal-claims.sql")].join(" && "),
+    );
+  });
+
   it("docker-compose.prod.yml has no include and defines services migrate and backend", () => {
     expect(composeShapeViolations(load(read("docker-compose.prod.yml")))).toEqual([]);
   });
