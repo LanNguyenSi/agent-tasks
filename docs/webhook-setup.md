@@ -68,7 +68,9 @@ With `GITHUB_WEBHOOK_SECRET` left empty, the receiver rejects every delivery wit
 
 ## With external grounding enabled
 
-When `GROUNDING_RUNTIME_CONFIG` is set, the same URL and secret are served by the grounding webhook service instead of the handlers described below. A repeated delivery returns its stored result, and a database or audit failure rolls back and lets GitHub retry (`503 grounding_webhook_pending`). Merged-PR and issue-close events for provisioned tasks are recorded as pending observations instead of completing the task. The states the service writes come from the task's own workflow, as in the legacy handlers: the terminal state, the post-merge review state and the target of a changes-requested review (a review state with no non-terminal edge out keeps its status). A write into a terminal state clears the work and the review claim in the same transaction. See [grounding-receipt-contract.md, "Configured GitHub webhook observations"](grounding-receipt-contract.md#configured-github-webhook-observations).
+When `GROUNDING_RUNTIME_CONFIG` is set, the same URL and secret are served by the grounding webhook service instead of the handlers described below. A repeated delivery returns its stored result, and a database or audit failure rolls back and lets GitHub retry (`503 grounding_webhook_pending`). Merged-PR and issue-close events for provisioned tasks are recorded as pending observations instead of completing the task. The states the service writes come from the task's own workflow, as in the legacy handlers: the terminal state, the post-merge review state and the target of a changes-requested review (a review state with no non-terminal edge out keeps its status). A write into a terminal state clears the work and the review claim in the same transaction.
+
+Which pull request binds a task by branch name or title pattern (see [Task ↔ PR binding](#task--pr-binding)) and [which reviews count](#which-reviews-count) are decided as in the legacy handlers. What differs: a changes-requested review moves a task only on an exact binding (the task's repo, `prNumber` and `prUrl` all name the PR); a counted review that moves a task out of its review state clears the review claim and keeps the work claim; a review that is not counted is recorded as an observation (timeline entry ending "not a counted reviewer, task not changed", audit row `task.github.observed` with `reason: reviewer_not_counted`). For a held task, or one whose enrollment is not valid, a changes-requested review is recorded as pending under that reason. See [grounding-receipt-contract.md, "Configured GitHub webhook observations"](grounding-receipt-contract.md#configured-github-webhook-observations).
 
 ## Event → side-effect matrix
 
@@ -124,7 +126,7 @@ Delivery semantics:
 
 ## Task ↔ PR binding
 
-When a webhook event arrives, agent-tasks matches it to a task using this priority:
+When a webhook event arrives, agent-tasks matches it to a task using this priority. The rules for `branchName` (only the delivery's repository) and for the title pattern (never a `[GH #` title) hold for both the legacy and the grounding receiver:
 
 1. **`prNumber`**: strongest match, set by agents via `task_submit_pr` (`POST /api/tasks/:id/submit-pr`) or `PATCH /api/tasks/:id`. PR numbers repeat across repositories and a project can hold tasks that deliver into several repos, so this arm only matches a task whose PR lives in the delivery's repo: its `deliverableRepo` when set (compared with the delivery's `owner/repo` case-insensitively and literally), otherwise the project's own repo. The `branchName` and title arms apply the same scope; the `prUrl` arm does not (a full PR URL is repo-specific). The legacy handler does not look across projects: a task whose `deliverableRepo` differs from its project's repo is moved by neither repo's deliveries and is closed through the API; only the Grounding webhook path (mounted when Grounding is configured) reaches it
 2. **`prUrl`**: set by agents or backfilled from webhook
@@ -137,7 +139,7 @@ Results are deduplicated across all strategies. Only tasks that are not `done` o
 
 ## Which reviews count
 
-A "changes requested" review moves a task only when one of these holds:
+For both the legacy and the grounding receiver, a "changes requested" review moves a task only when one of these holds:
 
 - GitHub reports the reviewer's `author_association` with the repository as `OWNER`, `MEMBER` or `COLLABORATOR`;
 - a member of the project's team has connected the reviewer's GitHub account in agent-tasks. The account is matched by GitHub user id, never by login name.

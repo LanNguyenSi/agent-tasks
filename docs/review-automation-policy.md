@@ -4,7 +4,7 @@ Defines when and how GitHub webhook events may transition task status, add comme
 
 Companion to [ADR 0014 — Webhook event model](adr/0014-webhook-event-model.md).
 
-This page describes the legacy webhook handlers. When the backend runs with `GROUNDING_RUNTIME_CONFIG`, the grounding webhook service handles deliveries instead; see [webhook-setup.md](webhook-setup.md#with-external-grounding-enabled).
+This page describes the legacy webhook handlers. When the backend runs with `GROUNDING_RUNTIME_CONFIG`, the grounding webhook service handles deliveries instead; it shares the rules for binding by branch name and for which reviews count, see [webhook-setup.md](webhook-setup.md#with-external-grounding-enabled).
 
 ## Guiding principles
 

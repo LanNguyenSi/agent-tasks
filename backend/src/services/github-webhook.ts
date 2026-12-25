@@ -36,6 +36,7 @@ import {
 } from "./default-workflow.js";
 import { taskStatusByWorkflow } from "./workflow-status-filter.js";
 import { clearAllClaims, clearReview } from "./task-claim-fields.js";
+import { isTrustedReviewer, ownRepoHeadBranch } from "./github-webhook-trust.js";
 
 export type GitHubWebhookEvent = "push" | "issues" | "pull_request" | "pull_request_review" | "ping";
 
@@ -87,36 +88,6 @@ export interface GitHubPullRequestReviewPayload {
     head?: GitHubPullRequestHead;
   };
   repository: { full_name: string };
-}
-
-/**
- * The head branch of a pull request as a binding hint. Only a branch of the
- * delivery's own repository binds a task by name: for a head in another
- * repository (a fork) or without a repository this is undefined.
- */
-function ownRepoHeadBranch(head: GitHubPullRequestHead | undefined, repoFullName: string): string | undefined {
-  return head?.repo?.full_name?.toLowerCase() === repoFullName.toLowerCase() ? head.ref : undefined;
-}
-
-/** `author_association` values with which a review counts on the repository's say alone. */
-const TRUSTED_REVIEWER_ASSOCIATIONS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-
-/**
- * Whether a review may move a task of a project of team `teamId`: GitHub names
- * its author an owner, member or collaborator of the repository, or a member of
- * the team has connected the author's GitHub account. The team member is found
- * by GitHub user id, not by login: a local `User.login` is not a GitHub
- * identity.
- */
-async function isTrustedReviewer(review: GitHubPullRequestReviewPayload["review"], teamId: string): Promise<boolean> {
-  if (TRUSTED_REVIEWER_ASSOCIATIONS.has(review.author_association ?? "")) return true;
-  // Without a user id there is no account to look up.
-  if (typeof review.user.id !== "number") return false;
-  const member = await prisma.teamMember.findFirst({
-    where: { teamId, user: { githubId: String(review.user.id), githubConnectedAt: { not: null } } },
-    select: { id: true },
-  });
-  return member !== null;
 }
 
 /**
@@ -749,7 +720,7 @@ export async function handlePullRequestReviewEvent(payload: GitHubPullRequestRev
         case "changes_requested": {
           // Policy: only a trusted reviewer's request moves a task; any other
           // is recorded on the timeline and changes nothing.
-          if (!(await isTrustedReviewer(payload.review, project.teamId))) {
+          if (!(await isTrustedReviewer(payload.review, project.teamId, prisma))) {
             await addTimelineComment(
               task.id,
               `Changes requested by ${reviewer} (not a counted reviewer, task not changed)`,

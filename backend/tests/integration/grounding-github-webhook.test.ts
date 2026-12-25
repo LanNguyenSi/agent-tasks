@@ -27,12 +27,12 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(
 function app(db: PrismaClient = store.db) {
   return new Hono().route("/webhooks", createGroundingGithubWebhookRouter({ service: new GroundingGithubWebhookService(db) }));
 }
-function payload(kind: "merged" | "opened" | "reopened" | "changes_requested" | "approved" | "issue_closed" | "issue_reopened" | "issue_opened" = "merged", head = f.head) {
+function payload(kind: "merged" | "closed" | "opened" | "reopened" | "changes_requested" | "approved" | "issue_closed" | "issue_reopened" | "issue_opened" = "merged", head = f.head) {
   const repository = { full_name: repo };
-  const pull_request = { number: 42, title: "PR", html_url: `https://github.com/${repo}/pull/42`, head: { ref: "branch", sha: head } };
+  const pull_request = { number: 42, title: "PR", html_url: `https://github.com/${repo}/pull/42`, head: { ref: "branch", sha: head, repo: repository } };
   if (kind.startsWith("issue_")) return { repository, action: kind.slice(6), issue: { number: 17, title: "Issue", body: "Description", html_url: `https://github.com/${repo}/issues/17`, state: kind === "issue_closed" ? "closed" : "open" } };
-  if (kind === "changes_requested" || kind === "approved") return { repository, action: "submitted", pull_request, review: { state: kind, user: { login: "external-reviewer" }, html_url: `https://github.com/${repo}/pull/42#review` } };
-  return { repository, action: kind === "merged" ? "closed" : kind, pull_request: { ...pull_request, state: kind === "merged" ? "closed" : "open", merged: kind === "merged", merged_by: kind === "merged" ? { login: "external-merger" } : null } };
+  if (kind === "changes_requested" || kind === "approved") return { repository, action: "submitted", pull_request, review: { state: kind, author_association: "COLLABORATOR", user: { login: "external-reviewer" }, html_url: `https://github.com/${repo}/pull/42#review` } };
+  return { repository, action: kind === "merged" ? "closed" : kind, pull_request: { ...pull_request, state: kind === "merged" || kind === "closed" ? "closed" : "open", merged: kind === "merged", merged_by: kind === "merged" ? { login: "external-merger" } : null } };
 }
 function request(body: unknown = payload(), suffix = "event", target = app(), headers: Record<string, string> = {}) {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
@@ -338,8 +338,8 @@ it("HOOK changes requested moves a review task along the workflow's request-chan
   await customWorkflow();
   const legacy = await bothClaims("checking");
   expect((await request(payload("changes_requested"))).status).toBe(200);
-  // The write is not terminal: both claims stay.
-  expect(await reload(legacy.id)).toMatchObject({ status: "working", claimedByAgentId: ids.agent, reviewClaimedByUserId: ids.user });
+  // The write ends the review, not the task: the review claim goes, the work claim stays.
+  expect(await reload(legacy.id)).toMatchObject({ status: "working", claimedByAgentId: ids.agent, claimedAt: legacy.claimedAt, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null });
 });
 
 it("HOOK changes requested on a built-in review task still returns it to in_progress", async () => {
@@ -509,4 +509,93 @@ it.each(["America/Los_Angeles", "Pacific/Kiritimati"])("HOOK stores createdAt as
   } finally {
     await tz.$disconnect();
   }
+});
+
+// Whom a delivery is trusted on: a head branch binds by name only from the
+// delivery's own repository, and only a counted reviewer moves a task.
+const branchOnly = async (status = "in_progress") => store.db.task.update({ where: { id: (await unprovisioned(status)).id }, data: { prNumber: null, prUrl: null, title: "Branch only" } });
+const observationsOf = (taskId: string) => store.db.groundingGithubObservation.findMany({ where: { taskId } });
+function withHeadRepo(body: unknown, headRepo: unknown) {
+  (body as { pull_request: { head: { repo: unknown } } }).pull_request.head.repo = headRepo;
+  return body;
+}
+
+it.each<[string, (own: string) => unknown, boolean]>([
+  ["the repository itself", own => ({ full_name: own }), true],
+  ["the repository itself in another letter case", own => ({ full_name: own.toUpperCase() }), true],
+  ["a fork", () => ({ full_name: "someone/fork" }), false],
+  ["a deleted repository (null)", () => null, false],
+  ["not named", () => undefined, false],
+  ["a repository without a full name", () => ({}), false],
+  ["not a repository object", own => own, false],
+])("HOOK opened, head is %s: its branch name binds a task and is backfilled only for the repository itself", async (_name, headRepo, own) => {
+  const byBranch = await branchOnly();
+  const byNumber = await store.db.task.create({ data: { projectId: f.projectId, title: "Bound by number", status: "in_progress", prNumber: 42, prUrl: `https://github.com/${repo}/pull/42` } });
+  expect((await request(withHeadRepo(payload("opened"), headRepo(repo)))).status).toBe(200);
+  expect(await reload(byBranch.id)).toMatchObject(own ? { prNumber: 42, prUrl: `https://github.com/${repo}/pull/42`, branchName: "branch" } : { prNumber: null, prUrl: null, branchName: "branch" });
+  expect(await observationsOf(byBranch.id)).toHaveLength(own ? 1 : 0);
+  expect((await reload(byNumber.id)).branchName).toBe(own ? "branch" : null);
+});
+
+it.each(["closed", "merged", "reopened", "changes_requested", "approved"] as const)("HOOK a %s delivery matches a task by branch name only from the repository itself", async kind => {
+  const task = await branchOnly("review");
+  expect((await request(withHeadRepo(payload(kind), { full_name: "someone/fork" }), "fork")).status).toBe(200);
+  expect(await observationsOf(task.id)).toHaveLength(0);
+  expect((await request(payload(kind), "own")).status).toBe(200);
+  expect(await observationsOf(task.id)).toHaveLength(1);
+});
+
+it.each([
+  ["[GH #5] crash [PR #42]", false],
+  ["Follow-up [GH #5] [PR #42]", true],
+])("HOOK the [PR #N] title hint on a task titled %s binds it: %s", async (title, bound) => {
+  const task = await store.db.task.create({ data: { projectId: f.projectId, title, status: "in_progress" } });
+  expect((await request(payload("opened"))).status).toBe(200);
+  expect((await reload(task.id)).prNumber).toBe(bound ? 42 : null);
+  expect(await observationsOf(task.id)).toHaveLength(bound ? 1 : 0);
+});
+
+type Membership = "none" | "connected" | "not connected" | "connected in another team";
+async function reviewerAccount(membership: Membership) {
+  const githubId = Math.floor(Math.random() * 1e9) + 1;
+  if (membership === "none") return githubId;
+  const user = await store.db.user.create({ data: { login: `reviewer-${githubId}`, githubId: String(githubId), githubConnectedAt: membership === "not connected" ? null : new Date() } });
+  const teamId = membership === "connected in another team" ? (await store.db.team.create({ data: { name: "Other", slug: randomUUID() } })).id : ids.team;
+  await store.db.teamMember.create({ data: { teamId, userId: user.id } });
+  return githubId;
+}
+
+it.each<[string, unknown, Membership, boolean, ((id: number) => unknown)?]>([
+  ["OWNER", "OWNER", "none", true],
+  ["MEMBER", "MEMBER", "none", true],
+  ["COLLABORATOR", "COLLABORATOR", "none", true],
+  ["CONTRIBUTOR", "CONTRIBUTOR", "none", false],
+  ["NONE", "NONE", "none", false],
+  ["an author without an association", undefined, "none", false],
+  ["an association that is not a string", 1, "none", false],
+  ["NONE with a connected team member's account", "NONE", "connected", true],
+  ["NONE with a team member's account that is not connected", "NONE", "not connected", false],
+  ["NONE with the account of another team's member", "NONE", "connected in another team", false],
+  ["NONE with a user id that is not a number", "NONE", "connected", false, id => String(id)],
+])("HOOK changes requested by %s", async (_name, association, membership, counted, userId = id => id) => {
+  const task = await reload((await unprovisioned("review")).id);
+  await store.db.task.update({ where: { id: task.id }, data: { claimedAt: new Date(), reviewClaimedByUserId: ids.user, reviewClaimedAt: new Date() } });
+  const before = await reload(task.id);
+  const body = payload("changes_requested") as unknown as { review: Record<string, unknown> };
+  body.review.author_association = association;
+  body.review.user = { login: "external-reviewer", id: userId(await reviewerAccount(membership)) };
+  const response = await request(body);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ received: true, changed: counted ? 1 : 0 });
+  const comments = await store.db.comment.findMany({ where: { taskId: task.id } });
+  expect(comments).toHaveLength(1);
+  expect(await observationsOf(task.id)).toMatchObject([{ state: "OBSERVED", event: "review_changes_requested", reason: counted ? "external_observation" : "reviewer_not_counted" }]);
+  if (counted) {
+    expect(await reload(task.id)).toMatchObject({ status: "in_progress", claimedByAgentId: ids.agent, claimedAt: before.claimedAt, reviewClaimedByUserId: null, reviewClaimedAt: null });
+    expect(comments[0].content).not.toContain("not a counted reviewer");
+    return;
+  }
+  expect(await reload(task.id)).toEqual(before);
+  expect(comments[0].content).toContain("; not a counted reviewer, task not changed.");
+  expect(await (await request(body)).json()).toMatchObject({ duplicate: true, changed: 0 });
 });
