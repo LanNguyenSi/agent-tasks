@@ -2700,6 +2700,207 @@ function reviewExitRefusal(
   );
 }
 
+/** The PR fields an agent write sets, as the request names them. */
+type PrFields = {
+  branchName?: string | null;
+  prUrl?: string | null;
+  prNumber?: number | null;
+  result?: string | null;
+};
+
+/** The pull request number of a GitHub pull URL, null for any other URL. */
+function pullNumberOf(url: string): number | null {
+  const digits = url.match(/^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#].*)?$/i)?.[1];
+  const number = Number(digits);
+  // The column is a 32-bit integer.
+  return number >= 1 && number <= 2_147_483_647 ? number : null;
+}
+
+/**
+ * Makes the PR number go with the URL the write leaves on the task. A new
+ * GitHub pull URL carries its number, a number sent on its own must be the one
+ * of the stored URL, and clearing the URL clears the number. A URL that is not
+ * a GitHub pull URL has no number to compare with: a number is taken as sent,
+ * and a new such URL sent without one clears the stored number.
+ */
+function matchPrNumber<F extends PrFields>(
+  task: { prUrl: string | null },
+  fields: F,
+): { ok: true; fields: F } | { ok: false; message: string } {
+  if (fields.prUrl === null) {
+    if (fields.prNumber != null) return { ok: false, message: "prNumber must be null or omitted when prUrl is cleared." };
+    return { ok: true, fields: { ...fields, prNumber: null } };
+  }
+  const url = fields.prUrl === undefined ? task.prUrl : fields.prUrl;
+  if (!url) return { ok: true, fields };
+  const fromUrl = pullNumberOf(url);
+  if (fromUrl === null) {
+    const newUrlAlone = url !== task.prUrl && fields.prNumber === undefined;
+    return { ok: true, fields: newUrlAlone ? { ...fields, prNumber: null } : fields };
+  }
+  if (fields.prNumber !== undefined && fields.prNumber !== fromUrl) {
+    return { ok: false, message: `prNumber does not match the pull request URL, which names number ${fromUrl}.` };
+  }
+  return { ok: true, fields: fields.prUrl === undefined ? fields : { ...fields, prNumber: fromUrl } };
+}
+
+/**
+ * The rule for a write of the PR fields through POST /tasks/:id/submit-pr and
+ * the agent lane of PATCH /tasks/:id: the caller holds the work claim, the task
+ * is in a work state (known to the workflow, not initial, review-like or
+ * terminal), a named prUrl is in the task's deliverable repository, and URL and
+ * number match. `read` supplies the request's fields and runs only once claim
+ * and state allow the write. Write the returned fields with `writePrFields`.
+ */
+async function prFieldsRule<F extends PrFields>(
+  c: Context,
+  task: GateTask & {
+    status: string;
+    projectId: string;
+    prUrl: string | null;
+    workflowId: string | null;
+    workflow?: { definition: unknown } | null;
+    deliverableRepo: string | null;
+    project: { githubRepo: string | null };
+  },
+  actor: Actor,
+  read: () => Promise<{ ok: true; fields: F } | { ok: false; response: Response }>,
+): Promise<{ ok: true; fields: F } | { ok: false; response: Response }> {
+  const refuse = (response: Response) => ({ ok: false as const, response });
+  // Review-claim holders cannot write these fields; they review.
+  if (!heldClaims(task, actor).work) {
+    return refuse(
+      forbidden(c, "You do not hold a work claim on this task. Call task_start to claim it before task_submit_pr."),
+    );
+  }
+
+  const definition = await resolveEffectiveDefinition(task, prisma);
+  const badState = (message: string) => refuse(c.json({ error: "bad_state", message }, 409));
+  if (!definition.states.some((s) => s.name === task.status)) {
+    return badState(`Task state '${task.status}' is not defined in the effective workflow.`);
+  }
+  if (isTerminalState(definition, task.status)) {
+    return badState(`Cannot submit a PR on a task in terminal state '${task.status}'.`);
+  }
+  if (isInitialState(definition, task.status)) {
+    return badState(`Cannot submit a PR on a task in initial state '${task.status}'.`);
+  }
+  if (isReviewState(definition, task.status)) {
+    return badState(
+      `Cannot submit a PR on a task in review state '${task.status}'. A request for changes moves it back to a work state.`,
+    );
+  }
+
+  const input = await read();
+  if (!input.ok) return input;
+
+  // Cross-repo hardening (ADR-0010 §5b/§5c), against the task's effective
+  // deliverable repo; see services/gates/pr-repo-matches-project.ts.
+  if (input.fields.prUrl) {
+    const crossRepo = checkPrRepoMatchesProject(input.fields.prUrl, task, task.project);
+    if (!crossRepo.ok) {
+      return refuse(
+        c.json(
+          {
+            error: "cross_repo_pr_rejected",
+            message: prRepoMatchesProjectRejectionMessage(
+              crossRepo.prOwner,
+              crossRepo.prRepo,
+              crossRepo.projectRepo,
+            ),
+          },
+          400,
+        ),
+      );
+    }
+  }
+
+  const matched = matchPrNumber(task, input.fields);
+  if (!matched.ok) return refuse(c.json({ error: "pr_number_mismatch", message: matched.message }, 400));
+  return matched;
+}
+
+/**
+ * The write behind `prFieldsRule`. It lands only while the row still has the
+ * status, status version and claims the rule read and the field values the
+ * audit event reports as previous, and no live merge reservation.
+ */
+async function writePrFields(
+  c: Context,
+  actor: Actor,
+  task: Parameters<typeof taskStatusCasWhere>[0] &
+    Parameters<typeof recordWorkActors>[0] & {
+      projectId: string;
+      branchName: string | null;
+      prUrl: string | null;
+      prNumber: number | null;
+      result: string | null;
+      deliverableRepo: string | null;
+      project: { githubRepo: string | null };
+    },
+  fields: PrFields,
+  via: "submit_pr" | "patch",
+) {
+  const previous = {
+    branchName: task.branchName,
+    prUrl: task.prUrl,
+    prNumber: task.prNumber,
+    result: task.result,
+  };
+  const worksOnPr = fields.branchName !== undefined || fields.prUrl !== undefined || fields.prNumber !== undefined;
+  const written = await prisma.task.updateMany({
+    where: taskStatusCasWhere(task, previous),
+    data: { ...fields, ...(worksOnPr ? recordWorkActors(task, actor) : {}) },
+  });
+  if (written.count === 0) {
+    return {
+      ok: false as const,
+      response: await conflictOrMergeInProgress(c, task.id, "Task changed before the request completed; reload the task and retry"),
+    };
+  }
+  // updateMany cannot use `include`, so re-fetch the freshly written row.
+  const updated = (await prisma.task.findUnique({
+    where: { id: task.id },
+    include: taskInclude,
+  })) as Prisma.TaskGetPayload<{ include: typeof taskInclude }>;
+
+  const actorId = actor.type === "human" ? actor.userId : undefined;
+  const changes: Record<string, string | number | null> = {};
+  for (const key of ["branchName", "prUrl", "prNumber", "result"] as const) {
+    const value = fields[key];
+    if (value === undefined) continue;
+    changes[key] = value;
+    changes[`previous${key[0]!.toUpperCase()}${key.slice(1)}`] = previous[key];
+  }
+  void logAuditEvent({
+    action: via === "submit_pr" ? "task.pr_submitted" : "task.pr_fields_updated",
+    actorId,
+    projectId: task.projectId,
+    taskId: task.id,
+    payload: { actorType: actor.type, agentTokenId: actor.type === "agent" ? actor.tokenId : null, ...changes },
+  });
+
+  // Audit a foreign-deliverable prUrl link: only when the effective repo
+  // actually diverges from project.githubRepo (an active override).
+  if (fields.prUrl && isForeignDeliverable(task, task.project)) {
+    void logAuditEvent({
+      action: "task.foreign_pr_linked",
+      actorId,
+      projectId: task.projectId,
+      taskId: task.id,
+      payload: {
+        prUrl: fields.prUrl,
+        deliverableRepo: effectiveDeliverableRepo(task, task.project),
+        projectRepo: task.project.githubRepo,
+        actorType: actor.type,
+        via,
+      },
+    });
+  }
+
+  return { ok: true as const, task: updated };
+}
+
 /**
  * Phase 3 grounding finish-gate (ADR-0013). Blocks only when the project opted
  * in AND the task is debug-flavored. The failure modes (sessionStarted /
@@ -4565,89 +4766,19 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
-  // Work-claim required. Review-claim holders cannot submit; they review.
-  const holdsWorkClaim =
-    (actor.type === "human" && task.claimedByUserId === actor.userId) ||
-    (actor.type === "agent" && task.claimedByAgentId === actor.tokenId);
-  if (!holdsWorkClaim) {
-    return forbidden(
-      c,
-      "You do not hold a work claim on this task. Call task_start to claim it before task_submit_pr.",
-    );
-  }
-
-  // Polymorphic state check. Resolve the effective workflow (custom
-  // workflow → project default row → built-in fallback) and look up the
-  // task's current status in its state list. Two rejection paths:
-  //
-  //   1. Unknown state — the task's status is not defined in the current
-  //      workflow definition. This typically means the workflow was
-  //      customized while tasks were still in a now-dropped state. Reject
-  //      so we don't silently write metadata into a task the workflow
-  //      model no longer understands.
-  //
-  //   2. Terminal state — rejected because the task is done. Whether
-  //      `done`, `cancelled`, or any custom terminal label, the flag on
-  //      the state itself is the source of truth (no hardcoded names).
-  //
-  // The holdsWorkClaim check above already rejects tasks in the typical
-  // initial state (no claim exists yet), so `open` / custom-initial names
-  // don't need a separate literal check here — the claim requirement
-  // makes that redundant.
-  //
-  // Note on `review`: the "review" state is non-terminal in the default
-  // workflow and is intentionally allowed when the caller holds the work
-  // claim. That supports the rework path where an author re-submits a
-  // new branch/PR during or after the request_changes loop. If the task
-  // also has an active `reviewClaimedBy*` set, the reviewer will observe
-  // the metadata change on their next poll — that's considered safe
-  // because reviewers re-read the PR on each approve/request_changes
-  // action anyway.
-  const effectiveDefinition = await resolveEffectiveDefinition(task, prisma);
-
-  const currentState = effectiveDefinition.states.find((s) => s.name === task.status);
-  if (!currentState) {
-    return c.json(
-      {
-        error: "bad_state",
-        message: `Task state '${task.status}' is not defined in the effective workflow.`,
-      },
-      409,
-    );
-  }
-  if (currentState.terminal) {
-    return c.json(
-      {
-        error: "bad_state",
-        message: `Cannot submit a PR on a task in terminal state '${task.status}'.`,
-      },
-      409,
-    );
-  }
-
-  const rawBody = await c.req.json().catch(() => ({}));
-  const parsed = submitPrSchema.safeParse(rawBody);
-  if (!parsed.success) {
-    return c.json({ error: "bad_request", message: parsed.error.message }, 400);
-  }
-  const { branchName, prUrl, prNumber } = parsed.data;
-
-  // Cross-repo hardening (ADR-0010 §5b/§5c). Same gate as the task_finish
-  // branch above — see services/gates/pr-repo-matches-project.ts.
-  const crossRepo = checkPrRepoMatchesProject(prUrl, task, task.project);
-  if (!crossRepo.ok) {
-    return c.json(
-      {
-        error: "cross_repo_pr_rejected",
-        message: prRepoMatchesProjectRejectionMessage(
-          crossRepo.prOwner,
-          crossRepo.prRepo,
-          crossRepo.projectRepo,
-        ),
-      },
-      400,
-    );
-  }
+  // The work claim, a work state, the cross-repo guard and a number matching
+  // the URL, shared with the agent lane of PATCH. A task in review takes no new
+  // PR link: a request for changes moves it back to a work state first.
+  const ruled = await prFieldsRule(c, task, actor, async () => {
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsed = submitPrSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return { ok: false, response: c.json({ error: "bad_request", message: parsed.error.message }, 400) };
+    }
+    return { ok: true, fields: parsed.data };
+  });
+  if (!ruled.ok) return ruled.response;
+  const { branchName, prUrl, prNumber } = ruled.fields;
 
   const groundingMode = await selectGroundingRouteContext(prisma, { taskId: task.id, projectId: task.projectId });
   if (groundingMode.mode !== "UNPROVISIONED") await authorizeDirectSubmission(prisma, task.id, actor);
@@ -4658,12 +4789,10 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
   // PR and later autoMerge it. Fail-open on GitHub API errors (this is
   // belt-and-braces, not the primary wall, branch protection is).
   //
-  // The "delegation user" is now the token-owner when eligible (see
-  // findDelegationUser in services/github-delegation.ts). Multi-user teams
-  // therefore tie each agent token to its owner's GitHub identity: PRs
-  // submitted via this token must be authored by that user. This is a
-  // tightening of the prior pool-based behavior, where any pool-admin's
-  // login would match. Solo-mode setups are unaffected (one user).
+  // The lookup uses only the acting user's own GitHub connection (see
+  // findDelegationUser in services/github-delegation.ts), so the PR must be
+  // authored by that user. When that user has no such connection the check is
+  // skipped.
   if (task.project.githubRepo && task.project.teamId) {
     const projectRepo = parseOwnerRepo(task.project.githubRepo);
     if (projectRepo) {
@@ -4741,49 +4870,9 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
     return c.json({ kind: "submit_pr", ...result });
   }
 
-  const previousBranchName = task.branchName;
-  const previousPrUrl = task.prUrl;
-  const previousPrNumber = task.prNumber;
-
-  const updated = await prisma.task.update({
-    where: { id: task.id },
-    data: { branchName, prUrl, prNumber, ...recordWorkActors(task, actor) },
-    include: taskInclude,
-  });
-
-  void logAuditEvent({
-    action: "task.pr_submitted",
-    actorId: actor.type === "human" ? actor.userId : undefined,
-    projectId: task.projectId,
-    taskId: task.id,
-    payload: {
-      actorType: actor.type,
-      agentTokenId: actor.type === "agent" ? actor.tokenId : null,
-      branchName,
-      prUrl,
-      prNumber,
-      previousBranchName,
-      previousPrUrl,
-      previousPrNumber,
-    },
-  });
-
-  // Audit a foreign-deliverable prUrl link — only when the effective repo
-  // actually diverges from project.githubRepo (an active override).
-  {
-    const effectiveRepo = effectiveDeliverableRepo(task, task.project);
-    if (isForeignDeliverable(task, task.project)) {
-      void logAuditEvent({
-        action: "task.foreign_pr_linked",
-        actorId: actor.type === "human" ? actor.userId : undefined,
-        projectId: task.projectId,
-        taskId: task.id,
-        payload: { prUrl, deliverableRepo: effectiveRepo, projectRepo: task.project.githubRepo, actorType: actor.type, via: "submit_pr" },
-      });
-    }
-  }
-
-  return c.json({ kind: "submit_pr", task: updated });
+  const written = await writePrFields(c, actor, task, { branchName, prUrl, prNumber }, "submit_pr");
+  if (!written.ok) return written.response;
+  return c.json({ kind: "submit_pr", task: written.task });
 });
 
 // ── Agent abandon (v2 MCP) ───────────────────────────────────────────────────
@@ -5684,55 +5773,26 @@ taskRouter.patch("/tasks/:id", async (c) => {
 
     const body = parsed.data;
 
-    // Cross-repo guard (ADR-0010 §5b/§5c). Compares against the task's
-    // EFFECTIVE deliverable repo — agents can't set deliverableRepo (see
-    // forbiddenFields above), but a prior admin-set override still applies
-    // to their prUrl writes.
-    if (body.prUrl) {
-      const crossRepo = checkPrRepoMatchesProject(body.prUrl, task, task.project);
-      if (!crossRepo.ok) {
-        return c.json(
-          {
-            error: "cross_repo_pr_rejected",
-            message: prRepoMatchesProjectRejectionMessage(
-              crossRepo.prOwner,
-              crossRepo.prRepo,
-              crossRepo.projectRepo,
-            ),
-          },
-          400,
-        );
-      }
+    // A body that names none of the four fields (the schema drops every other
+    // key) only moves the timestamp.
+    if (Object.values(body).every((value) => value === undefined)) {
+      const touched = await prisma.task.update({
+        where: { id: task.id },
+        data: { updatedAt: new Date() },
+        include: taskInclude,
+      });
+      return c.json({ task: await withInReviewState(touched, prisma) });
     }
 
-    const updated = await prisma.task.update({
-      where: { id: task.id },
-      data: {
-        ...(body.branchName !== undefined ? { branchName: body.branchName } : {}),
-        ...(body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
-        ...(body.prNumber !== undefined ? { prNumber: body.prNumber } : {}),
-        ...(body.result !== undefined ? { result: body.result } : {}),
-        ...(body.branchName !== undefined || body.prUrl !== undefined || body.prNumber !== undefined
-          ? recordWorkActors(task, actor)
-          : {}),
-        updatedAt: new Date(),
-      },
-      include: taskInclude,
-    });
+    // The same rule and write as POST /tasks/:id/submit-pr. Agents cannot set
+    // deliverableRepo (see forbiddenFields above), but an admin's override
+    // applies to the cross-repo guard on their prUrl.
+    const ruled = await prFieldsRule(c, task, actor, async () => ({ ok: true, fields: body }));
+    if (!ruled.ok) return ruled.response;
+    const written = await writePrFields(c, actor, task, ruled.fields, "patch");
+    if (!written.ok) return written.response;
 
-    if (body.prUrl) {
-      const effectiveRepo = effectiveDeliverableRepo(task, task.project);
-      if (isForeignDeliverable(task, task.project)) {
-        void logAuditEvent({
-          action: "task.foreign_pr_linked",
-          projectId: task.projectId,
-          taskId: task.id,
-          payload: { prUrl: body.prUrl, deliverableRepo: effectiveRepo, projectRepo: task.project.githubRepo, actorType: "agent", via: "patch" },
-        });
-      }
-    }
-
-    return c.json({ task: await withInReviewState(updated, prisma) });
+    return c.json({ task: await withInReviewState(written.task, prisma) });
   }
 
   // Human path — full update. Write-tier gate: PROJECT_VIEWER is read-only

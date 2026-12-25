@@ -1282,15 +1282,11 @@ describe("PATCH /tasks/:id — prUrl scheme allowlist (M6)", () => {
     });
 
     expect(res.status).toBe(400);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("agent: accepts a valid https github PR url", async () => {
-    prismaMocks.taskFindUnique.mockResolvedValueOnce({ ...baseTask, status: "in_progress" });
-    prismaMocks.taskUpdate.mockResolvedValueOnce({
-      ...baseTask,
-      prUrl: "https://github.com/acme/thing/pull/42",
-    });
+    prismaMocks.taskFindUnique.mockResolvedValueOnce({ ...baseTask, status: "in_progress", claimedByAgentId: "agent-1" });
 
     const res = await makeApp(AGENT_WITH_UPDATE).request("/tasks/task-1", {
       method: "PATCH",
@@ -1299,7 +1295,7 @@ describe("PATCH /tasks/:id — prUrl scheme allowlist (M6)", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(prismaMocks.taskUpdate).toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).toHaveBeenCalled();
   });
 
   it("human: rejects a javascript: prUrl with 400 and does not write", async () => {
@@ -1329,7 +1325,7 @@ describe("PATCH /tasks/:id — prUrl scheme allowlist (M6)", () => {
     });
 
     expect(res.status).toBe(400);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -2024,6 +2020,7 @@ describe("PATCH /tasks/:id — backlog promote/discard (T-002)", () => {
     const body = (await res.json()) as { message: string };
     expect(body.message).toBe("Agents cannot update: status");
     expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
     expect(prismaMocks.workflowFindFirst).not.toHaveBeenCalled();
     expect(logAuditEvent).not.toHaveBeenCalled();
   });
@@ -2036,14 +2033,8 @@ describe("PATCH /tasks/:id — backlog promote/discard (T-002)", () => {
   // acting on that binding while the task is unpromoted. This pins that the
   // PATCH write itself is unaffected by the fix: fields land, status is
   // untouched (never sent in the update payload, stays "backlog").
-  it("F-1: agent PATCH sets branchName/prUrl/prNumber on a backlog task; status is untouched, stays backlog", async () => {
+  it("F-1: agent PATCH cannot set branchName/prUrl/prNumber on a backlog task, which nobody has claimed", async () => {
     prismaMocks.taskFindUnique.mockResolvedValueOnce(BACKLOG_TASK);
-    prismaMocks.taskUpdate.mockResolvedValueOnce({
-      ...BACKLOG_TASK,
-      branchName: "feat/agent-branch",
-      prUrl: "https://github.com/acme/thing/pull/42",
-      prNumber: 42,
-    });
 
     const res = await makeApp(AGENT_WITH_UPDATE).request("/tasks/task-1", {
       method: "PATCH",
@@ -2055,20 +2046,9 @@ describe("PATCH /tasks/:id — backlog promote/discard (T-002)", () => {
       }),
     });
 
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      task: { status: string; branchName: string; prUrl: string; prNumber: number };
-    };
-    expect(body.task.status).toBe("backlog");
-    expect(body.task.branchName).toBe("feat/agent-branch");
-    expect(body.task.prUrl).toBe("https://github.com/acme/thing/pull/42");
-    expect(body.task.prNumber).toBe(42);
-
-    const updateCall = prismaMocks.taskUpdate.mock.calls[0]![0];
-    expect(updateCall.data.status).toBeUndefined();
-    expect(updateCall.data.branchName).toBe("feat/agent-branch");
-    expect(updateCall.data.prUrl).toBe("https://github.com/acme/thing/pull/42");
-    expect(updateCall.data.prNumber).toBe(42);
+    expect(res.status).toBe(403);
+    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -3448,12 +3428,24 @@ describe("POST /tasks/:id/submit-pr", () => {
     const body = (await res.json()) as { kind: string };
     expect(body.kind).toBe("submit_pr");
 
-    const data = prismaMocks.taskUpdate.mock.calls[0]![0].data;
+    const data = prismaMocks.taskUpdateMany.mock.calls[0]![0].data;
     expect(data.branchName).toBe("feat/new-thing");
     expect(data.prUrl).toBe("https://github.com/acme/thing/pull/99");
     expect(data.prNumber).toBe(99);
     // Does NOT write status
     expect(data.status).toBeUndefined();
+    expect(logAuditEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "task.pr_submitted",
+        payload: expect.objectContaining({
+          prUrl: "https://github.com/acme/thing/pull/99",
+          prNumber: 99,
+          previousBranchName: null,
+          previousPrUrl: null,
+          previousPrNumber: null,
+        }),
+      }),
+    );
   });
 
   it("re-submission: second call overwrites the first, both writes land", async () => {
@@ -3489,8 +3481,8 @@ describe("POST /tasks/:id/submit-pr", () => {
     expect(res2.status).toBe(200);
 
     // Both writes visible in the mock
-    expect(prismaMocks.taskUpdate).toHaveBeenCalledTimes(2);
-    const second = prismaMocks.taskUpdate.mock.calls[1]![0].data;
+    expect(prismaMocks.taskUpdateMany).toHaveBeenCalledTimes(2);
+    const second = prismaMocks.taskUpdateMany.mock.calls[1]![0].data;
     expect(second.branchName).toBe("feat/retry");
     expect(second.prNumber).toBe(100);
   });
@@ -3509,7 +3501,7 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify(validBody),
     });
     expect(res.status).toBe(403);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects a caller with no claim at all with 403", async () => {
@@ -3527,7 +3519,7 @@ describe("POST /tasks/:id/submit-pr", () => {
     expect(res.status).toBe(403);
     const body = (await res.json()) as { message: string };
     expect(body.message).toMatch(/task_start/);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects state=open (no work claim possible on an open task) with 403", async () => {
@@ -3546,7 +3538,7 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify(validBody),
     });
     expect(res.status).toBe(403);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects an unknown state (workflow customization dropped the current state) with 409", async () => {
@@ -3577,7 +3569,7 @@ describe("POST /tasks/:id/submit-pr", () => {
     const body = (await res.json()) as { error: string; message: string };
     expect(body.error).toBe("bad_state");
     expect(body.message).toContain("not defined in the effective workflow");
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects state=done with 409 bad_state (terminal state)", async () => {
@@ -3596,14 +3588,10 @@ describe("POST /tasks/:id/submit-pr", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("bad_state");
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
-  it("allows state=review with an active work claim (rework flow after request_changes)", async () => {
-    // After request_changes, the author still holds the work claim and the
-    // task is back in in_progress — but a workflow could keep it in review.
-    // Here we test that the polymorphic state check allows review (non-
-    // terminal) when the caller has the work claim, matching the rework path.
+  it("rejects state=review with an active work claim: a request for changes reopens the PR fields", async () => {
     prismaMocks.taskFindUnique.mockResolvedValueOnce({
       ...baseTask,
       status: "review",
@@ -3617,7 +3605,9 @@ describe("POST /tasks/:id/submit-pr", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(validBody),
     });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("bad_state");
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects empty branchName with 400", async () => {
@@ -3630,7 +3620,7 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify({ ...validBody, branchName: "   " }),
     });
     expect(res.status).toBe(400);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects malformed prUrl with 400", async () => {
@@ -3643,7 +3633,7 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify({ ...validBody, prUrl: "https://gitlab.example/x/y/-/merge/1" }),
     });
     expect(res.status).toBe(400);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("rejects prNumber <= 0 with 400", async () => {
@@ -3656,7 +3646,7 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify({ ...validBody, prNumber: 0 }),
     });
     expect(res.status).toBe(400);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("returns 404 when task does not exist", async () => {
@@ -3668,7 +3658,7 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify(validBody),
     });
     expect(res.status).toBe(404);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("integration: after submit-pr, task_finish with empty body passes branchPresent+prPresent gates", async () => {
@@ -3698,6 +3688,133 @@ describe("POST /tasks/:id/submit-pr", () => {
       body: JSON.stringify({}),
     });
     expect(res.status).toBe(200);
+  });
+});
+
+// ── The PR field rule shared by submit-pr and the agent PATCH ────────────────
+
+describe("PR fields: submit-pr and the agent PATCH share one rule and write", () => {
+  const PATCHER: Actor = { ...AGENT, scopes: [...AGENT.scopes, "tasks:update"] };
+  const URL_7 = "https://github.com/acme/thing/pull/7";
+  const URL_8 = "https://github.com/acme/thing/pull/8";
+  const OTHER_URL = "https://ci.example.com/build/1";
+  const claimed = {
+    ...baseTask,
+    status: "in_progress",
+    claimedByAgentId: "agent-1",
+    prUrl: URL_7,
+    prNumber: 7,
+  };
+  const submitBody = { branchName: "feat/x", prUrl: URL_8, prNumber: 8 };
+
+  const patch = (body: Record<string, unknown>) =>
+    makeApp(PATCHER).request("/tasks/task-1", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const submit = (body: Record<string, unknown>) =>
+    makeApp(PATCHER).request("/tasks/task-1/submit-pr", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it.each([
+    ["no claim", { claimedByAgentId: "someone-else" }, 403, "forbidden"],
+    ["the review claim only", { claimedByAgentId: "someone-else", reviewClaimedByAgentId: "agent-1" }, 403, "forbidden"],
+    ["a review state", { status: "review" }, 409, "bad_state"],
+    ["a terminal state", { status: "done" }, 409, "bad_state"],
+    ["the initial state", { status: "open" }, 409, "bad_state"],
+    ["a state the workflow does not define", { status: "coding" }, 409, "bad_state"],
+  ])("both routes give the same refusal for %s", async (_name, overrides, status, error) => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...overrides });
+
+    const submitted = await submit(submitBody);
+    expect(submitted.status).toBe(status);
+    const refusal = (await submitted.json()) as { error: string };
+    expect(refusal.error).toBe(error);
+
+    for (const body of [{ prUrl: URL_8 }, { prNumber: 7 }, { branchName: "feat/y" }, { result: "done" }]) {
+      const patched = await patch(body);
+      expect({ body, status: patched.status }).toEqual({ body, status });
+      expect(await patched.json()).toEqual(refusal);
+    }
+    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+  });
+
+  // `stored` overrides the claimed row (prUrl URL_7, prNumber 7); `written` is
+  // what the write sets, `null` for a refusal.
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>([
+    ["derives the number from a new URL", {}, { prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8 }],
+    ["derives the number from a URL with a sub page", {}, { prUrl: `${URL_8}/files` }, { prUrl: `${URL_8}/files`, prNumber: 8 }],
+    ["takes a matching pair", {}, { prUrl: URL_8, prNumber: 8 }, { prUrl: URL_8, prNumber: 8 }],
+    ["refuses a differing pair", {}, { prUrl: URL_8, prNumber: 9 }, null],
+    ["refuses a URL sent with a null number", {}, { prUrl: URL_8, prNumber: null }, null],
+    ["takes the number of the stored URL", {}, { prNumber: 7 }, { prNumber: 7 }],
+    ["refuses a number that is not the stored URL's", {}, { prNumber: 9 }, null],
+    ["refuses clearing the number under a stored URL", {}, { prNumber: null }, null],
+    ["takes a number when no URL is stored", { prUrl: null }, { prNumber: 9 }, { prNumber: 9 }],
+    ["takes a number next to a stored non pull URL", { prUrl: OTHER_URL }, { prNumber: 9 }, { prNumber: 9 }],
+    ["takes a non pull URL with a number as sent", {}, { prUrl: OTHER_URL, prNumber: 9 }, { prUrl: OTHER_URL, prNumber: 9 }],
+    ["clears the number for a new non pull URL sent alone", {}, { prUrl: OTHER_URL }, { prUrl: OTHER_URL, prNumber: null }],
+    ["keeps the number when the stored non pull URL is sent again", { prUrl: OTHER_URL }, { prUrl: OTHER_URL }, { prUrl: OTHER_URL }],
+    ["derives no number beyond the column range", {}, { prUrl: "https://github.com/acme/thing/pull/99999999999" }, { prUrl: "https://github.com/acme/thing/pull/99999999999", prNumber: null }],
+    ["clears the number with the URL", {}, { prUrl: null }, { prUrl: null, prNumber: null }],
+    ["refuses a number with a cleared URL", {}, { prUrl: null, prNumber: 7 }, null],
+    ["leaves URL and number alone for a branch", {}, { branchName: "feat/y" }, { branchName: "feat/y" }],
+    ["records no work actor for a result alone", {}, { result: "done" }, { result: "done" }],
+  ])("agent PATCH %s", async (_name, stored, body, written) => {
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...stored });
+
+    const res = await patch(body);
+
+    if (!written) {
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("pr_number_mismatch");
+      expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+      return;
+    }
+    expect(res.status).toBe(200);
+    const { workActors, ...data } = prismaMocks.taskUpdateMany.mock.calls[0]![0].data;
+    expect(data).toEqual(written);
+    // Naming a branch or PR field is work on the task; a result alone is not.
+    expect(workActors !== undefined).toBe(!("result" in body));
+  });
+
+  it("submit-pr refuses a number that is not the URL's", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue(claimed);
+
+    const res = await submit({ ...submitBody, prNumber: 9 });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("pr_number_mismatch");
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("agent PATCH audits the old and the new value of each field it names", async () => {
+    prismaMocks.taskFindUnique.mockResolvedValue(claimed);
+
+    const res = await patch({ prUrl: URL_8, result: "shipped" });
+
+    expect(res.status).toBe(200);
+    expect(logAuditEvent).toHaveBeenCalledWith({
+      action: "task.pr_fields_updated",
+      actorId: undefined,
+      projectId: "proj-1",
+      taskId: "task-1",
+      payload: {
+        actorType: "agent",
+        agentTokenId: "agent-1",
+        prUrl: URL_8,
+        previousPrUrl: URL_7,
+        prNumber: 8,
+        previousPrNumber: 7,
+        result: "shipped",
+        previousResult: null,
+      },
+    });
   });
 });
 

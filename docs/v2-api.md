@@ -67,7 +67,7 @@ GET  /api/projects/:id/tasks
 POST /api/projects/:id/tasks       # task_create; agent creates are routed to "backlog" status
 GET  /api/tasks/claimable          # Open + unclaimed; "backlog" only via explicit status search; 25 rows per page by default (`limit` above 200 clamps to 200, below 1 to 1, non-numeric uses 25; the project route caps at 500 and rejects <=0 with 400 on purpose), `truncated` + `nextCursor` say whether more exist
 GET  /api/tasks/:id
-PATCH /api/tasks/:id               # Agents: branchName/prUrl/prNumber/result only; humans also promote backlog → open here
+PATCH /api/tasks/:id               # Agents: branchName/prUrl/prNumber/result only, with the submit-pr rule (work claim, work state, matching number); humans also promote backlog → open here
 DELETE /api/tasks/:id              # Humans only
 POST /api/tasks/pickup             # v2, agent-only: signals → review pool → open pool → idle
 POST /api/tasks/:id/start          # v2: claim an open task / acquire a review lock; 403 backlog_not_promoted on backlog tasks; 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again (a review claim that is written keeps its 200 even when only the grounding hint could not be read)
@@ -77,7 +77,7 @@ POST /api/tasks/:id/merge          # v2: standalone merge verb, lands the task o
 POST /api/tasks/:id/abandon        # v2: release held claim(s); 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write, nothing was changed, try again
 POST /api/tasks/:id/creator-abandon # v2: creator retires their own unclaimed open/backlog task
 POST /api/tasks/:id/respec         # v2: spec update on an unclaimed open or backlog task; agents: any agent with project write access while in backlog, creator-only from open unless allowNonCreatorRespec; humans: project write access
-POST /api/tasks/:id/submit-pr      # v2: record branchName, prUrl, prNumber on a work-claimed task
+POST /api/tasks/:id/submit-pr      # v2: record branchName, prUrl, prNumber on a work-claimed task in a work state; 400 pr_number_mismatch when prUrl and prNumber differ
 POST /api/tasks/:id/claim          # Deprecated v1; use /start. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/release        # v1; agents use /abandon. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/transition     # v1; validated against the workflow; an agent gets the refusals of the matching v2 verb and takes the work claim when it leaves the initial state; agents use /start and /finish. 409 claim_write_conflict with Retry-After: 1 on that claim, as on /start

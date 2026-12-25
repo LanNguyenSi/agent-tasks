@@ -1056,6 +1056,69 @@ describe("claim and status writers refuse with 409 merge_in_progress while a mer
     });
   });
 
+  describe("PR field writes of the work claimant", () => {
+    const NEXT = { branchName: "feat/y", prUrl: "https://github.com/acme/thing/pull/2", prNumber: 2 };
+    const WRITERS = [
+      { name: "POST /tasks/:id/submit-pr", write: (actor: Actor, id: string) => post(actor, `/tasks/${id}/submit-pr`, NEXT) },
+      { name: "PATCH /tasks/:id (agent lane)", write: (actor: Actor, id: string) => send(actor, "PATCH", `/tasks/${id}`, NEXT) },
+    ];
+
+    async function seedClaimed() {
+      const agent = await seedAgent(MERGE_SCOPES);
+      if (agent.type !== "agent") throw new Error("expected an agent");
+      const taskId = await seedTask({ status: "in_progress", claimedByAgentId: agent.tokenId, claimedAt: new Date(), ...PR_FIELDS });
+      return { agent, taskId };
+    }
+
+    // What another request changes between the handler's read and its write.
+    const RACES: Array<{ name: string; change: Record<string, unknown> }> = [
+      { name: "the status moved", change: { status: "review", statusVersion: { increment: 1 } } },
+      { name: "the status made a round trip", change: { statusVersion: { increment: 2 } } },
+      { name: "the work claim was released", change: { claimedByAgentId: null, claimedAt: null } },
+      { name: "another write stored a PR link", change: { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 } },
+    ];
+
+    it.each(WRITERS.flatMap((writer) => RACES.map((race) => ({ ...writer, ...race, writer: writer.name, race: race.name }))))(
+      "$writer writes nothing and answers 409 when $race after the read",
+      async ({ write, change }) => {
+        const { agent, taskId } = await seedClaimed();
+        let changed: Awaited<ReturnType<typeof db.task.findUniqueOrThrow>> | undefined;
+        shared.afterTaskRead = async () => {
+          changed = await db.task.update({ where: { id: taskId }, data: change });
+        };
+
+        const res = await write(agent, taskId);
+
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: string }).error).toBe("conflict");
+        expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toEqual(changed);
+      },
+    );
+
+    it.each(WRITERS)("$name answers 409 merge_in_progress while a merge holds the task", async ({ write }) => {
+      const { agent, taskId } = await seedClaimed();
+      const read = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+      expect((await reserveTaskForMerge(db, read, reviewer)).ok).toBe(true);
+
+      const res = await write(agent, taskId);
+
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toBe("merge_in_progress");
+      expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).prNumber).toBe(1);
+    });
+
+    it.each(WRITERS)("$name by the claimant in a work state writes the fields and the work record", async ({ write }) => {
+      const { agent, taskId } = await seedClaimed();
+
+      const res = await write(agent, taskId);
+
+      expect(res.status).toBe(200);
+      const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+      expect(row).toMatchObject(NEXT);
+      expect(row.workActors.length).toBeGreaterThan(0);
+    });
+  });
+
   describe("no review lock yet (a project that lets the work claim holder merge)", () => {
     it.each([
       ["POST /tasks/:id/review/claim (a second reviewer takes the lock)", (id: string) => post(reviewer2, `/tasks/${id}/review/claim`)],

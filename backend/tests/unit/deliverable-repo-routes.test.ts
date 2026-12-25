@@ -445,7 +445,7 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
   // CONFIRMED HOLE regression (agent lane): before this change, PATCH wrote
   // prUrl with no cross-repo guard at all.
   it("[regression] rejects a foreign prUrl on the agent PATCH lane without an override", async () => {
-    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, deliverableRepo: null, project: baseProject });
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, status: "in_progress", claimedByAgentId: AGENT.tokenId, deliverableRepo: null, project: baseProject });
     const res = await makeApp(AGENT).request(`/tasks/${TASK_ID}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -454,7 +454,7 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("cross_repo_pr_rejected");
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   // CONFIRMED HOLE regression (human lane): same hole, human actor.
@@ -472,7 +472,7 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
   });
 
   it("accepts a foreign prUrl on the agent PATCH lane when deliverableRepo already overrides it", async () => {
-    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, deliverableRepo: FOREIGN_REPO, project: baseProject });
+    prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, status: "in_progress", claimedByAgentId: AGENT.tokenId, deliverableRepo: FOREIGN_REPO, project: baseProject });
     const res = await makeApp(AGENT).request(`/tasks/${TASK_ID}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
