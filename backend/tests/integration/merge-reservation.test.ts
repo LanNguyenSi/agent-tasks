@@ -1512,12 +1512,12 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     { change: "nothing changed", apply: async (_id: string) => {}, prNumber: 1, error: null, sent: [{ prNumber: 1, sha: HEAD }] },
     { change: "a push moved the head", apply: async (_id: string) => { heads[1] = PUSHED; }, prNumber: 1, error: "reviewed_head_changed", sent: [{ prNumber: 1, sha: HEAD }] },
     { change: "the task got another PR number", apply: (id: string) => setPr(id, 2), prNumber: 2, error: "reviewed_pr_changed", sent: [] },
-    { change: "the task lost its PR number", apply: (id: string) => setPr(id, null), prNumber: 1, error: "reviewed_pr_changed", sent: [] },
+    { change: "the task lost its PR number", apply: (id: string) => setPr(id, null), prNumber: 1, error: "reviewed_pr_changed", githubError: "pr_number_mismatch", sent: [] },
   ];
 
   it.each(LOCKS.flatMap((lock) => MERGE_ROUTES.flatMap((route) => AFTER_LOCK.map((change) => ({ ...lock, ...route, ...change })))))(
     "lock taken by $lock, then $change: $route",
-    async ({ take, merge, apply, prNumber, error, sent }) => {
+    async ({ take, route, merge, apply, prNumber, error, githubError, sent }) => {
       const { id, res: locked } = await take();
       expect(locked.status).toBe(200);
       expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: expect.any(Date) });
@@ -1529,7 +1529,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       expect(puts).toEqual(sent);
       const row = await rowOf(id);
       if (error) {
-        expect(await errorOf(res)).toBe(error);
+        // The GitHub-keyed route compares its path with the task first.
+        expect(await errorOf(res)).toBe(route.startsWith("POST /github/") && githubError ? githubError : error);
         expect(row.status).toBe("review");
         // A definite refusal: the reservation is given back at once.
         expect(row).toMatchObject(NO_RESERVATION);
@@ -1681,23 +1682,22 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_pr_changed"]);
     expect(puts).toEqual([]);
   });
-  it("a task still without a pull request merges the one the GitHub-keyed route names", async () => {
-    const id = await seedReviewTask({ ...unlocked, prNumber: null, prUrl: null });
-    expect((await post(reviewer, `/tasks/${id}/review/claim`)).status).toBe(200);
-    expect((await githubMerge(id, 1)).status).toBe(200);
-    expect(puts).toEqual([{ prNumber: 1 }]);
-  });
   it.each(MERGE_ROUTES)("a lock from before the pin existed merges as it did: $route", async ({ merge }) => {
     const id = await seedReviewTask();
     expect((await merge(id, 1)).status).toBe(200);
     expect(puts).toEqual([{ prNumber: 1 }]);
   });
-  it("the GitHub-keyed route refuses a path number that is not the task's, without calling GitHub", async () => {
-    const id = await seedReviewTask();
+  it.each([
+    { task: "a task with another number", pr: {}, says: "This task's pull request is #1, not #2." },
+    { task: "a task without a number", pr: { prNumber: null, prUrl: null }, says: "This task names no pull request." },
+  ])("the GitHub-keyed route refuses a path number that is not the task's, without calling GitHub: $task", async ({ pr, says }) => {
+    const id = await seedReviewTask(pr);
+    const before = await rowOf(id);
     const res = await githubMerge(id, 2);
-    expect([res.status, await errorOf(res)]).toEqual([409, "pr_number_mismatch"]);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "pr_number_mismatch", message: expect.stringContaining(says) });
     expect([puts, reads]).toEqual([[], 0]);
-    expect((await rowOf(id)).status).toBe("review");
+    expect(await rowOf(id)).toEqual(before);
   });
 
   it.each(LOCKS)("the PR number changes while $lock reads the head: 409, and no lock is taken for the stale pair", async ({ take }) => {

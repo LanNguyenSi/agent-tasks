@@ -62,8 +62,9 @@ the pin has a number and no head, and sends the pinned head as `sha`; GitHub's
 that gives the merge reservation back. A task without a pin merges unbound. An
 `autoMerge` without a review lock approves and merges in one step and stores
 the pin of what it merged. The GitHub-keyed route refuses a path number other
-than the task's with `409 pr_number_mismatch` before its idempotency block;
-where Grounding is configured the target check answers first. The governance
+than the task's, and a task without a PR number, with
+`409 pr_number_mismatch` before its idempotency block; where Grounding is
+configured the target check answers first. The governance
 gates above run before all of this, and a finished task repeats its recorded
 merge only for the pinned number.
 
@@ -141,7 +142,9 @@ configuration enabled, `performPrMerge` checks the exact repository and PR
 number it merges right before the GitHub call (`services/github-merge.ts:160`;
 the merge reservation of `workflow-gates.md` is taken right after that check),
 which covers the GitHub merge route (project repository and the task's PR
-number, or the path number parsed with `parseInt` when the task has none),
+number; when the path names another number or the task has none, the route asks
+the same check itself, for the task's number or else the path number, before it
+refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to

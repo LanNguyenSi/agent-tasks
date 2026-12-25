@@ -291,7 +291,7 @@ The self-merge gate also fires on `task_finish { outcome: "approve", autoMerge: 
 | `reviewed_head_changed` | The head moved after the review started: a push, by the reviewer too, or "Update branch" on GitHub |
 | `reviewed_pr_changed` | The task has another PR number than at the review, or a number where it had none |
 | `reviewed_head_unknown` | The head could not be read when the lock was taken or the task approved: no GitHub connection or merge consent, GitHub did not answer, or the project names a renamed repository by its old name |
-| `pr_number_mismatch` | Only `POST /github/pull-requests/:n/merge`: the path names another pull request than the task |
+| `pr_number_mismatch` | Only `POST /github/pull-requests/:n/merge`: the path names another pull request than the task, or the task names none. Then the worker submits the pull request (`POST /tasks/:id/submit-pr`) or creates it through `POST /github/pull-requests` |
 
 For the first three the reviewer releases the lock (`POST /tasks/:id/review/release`), takes it again and looks at the pull request again. A finished task has no lock to take, so its pull request is merged on GitHub. Releasing the lock or requesting changes drops the record; an approval keeps it, so a merge after the approval is bound too. `task_finish` with `autoMerge` by the lock holder is bound the same way; without a lock it approves and merges in one step. A task reviewed before this record existed merges as before. What is recorded is the PR number and its head, not the `prUrl` shown on the task.
 

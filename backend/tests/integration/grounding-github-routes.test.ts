@@ -236,10 +236,10 @@ it("an unscoped unprotected task reaches the legacy handlers on all three remote
   expect(finishResult.status).toBe(403); expect(await finishResult.json()).toMatchObject({ error: "autonomous_mode_required" });
   expect(globalThis.fetch).not.toHaveBeenCalled();
   // A done task passes the legacy status gates, so the legacy merge reaches
-  // GitHub: at the project repository and the task's own PR, not the path PR
-  // or the body owner/repo.
+  // GitHub: at the project repository and the task's own PR, not the body
+  // owner/repo.
   await store.db.task.update({ where: { id: u.taskId }, data: { status: "done" } });
-  const mergeResult = await a.fetch(request({ taskId: u.taskId, owner: "acme", repo: "irrelevant" }, "/api/github/pull-requests/1/merge", null));
+  const mergeResult = await a.fetch(request({ taskId: u.taskId, owner: "acme", repo: "irrelevant" }, "/api/github/pull-requests/99/merge", null));
   expect(mergeResult.status).toBe(502); expect(await mergeResult.json()).toMatchObject({ error: "github_error", message: "GitHub API unreachable: external HTTP disabled" });
   expect(fetchCalls()).toEqual([`https://api.github.com/repos/${u.ownRepo}/pulls/99/merge`]);
   expect(await store.db.groundingBinding.findUnique({ where: { taskId: u.taskId } })).toBeNull();

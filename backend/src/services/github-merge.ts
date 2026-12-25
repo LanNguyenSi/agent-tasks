@@ -42,8 +42,6 @@ import { groundingRedirectRefusal, isGithubRedirect, type GroundingRemoteRefusal
 export interface MergeTask extends Partial<ReviewPin> {
   id: string;
   prNumber: number | null;
-  /** The PR number the caller names, used only for a task that has none of its own. */
-  namedPrNumber?: number;
   deliverableRepo?: string | null;
   project: {
     id: string;
@@ -122,11 +120,10 @@ export async function performPrMerge(
     };
   }
 
-  // The comparison is with the task's own number, not with one the caller names.
   const prRefusal = checkReviewedPr(task);
   if (prRefusal) return prRefusal;
 
-  const prNumber = task.prNumber ?? task.namedPrNumber ?? null;
+  const { prNumber } = task;
   if (prNumber === null) {
     return {
       ok: false,

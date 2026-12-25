@@ -388,7 +388,7 @@ describe("POST /tasks/:id/admin-reassign: reassigning claims", () => {
     const call = prismaMocks.taskUpdateMany.mock.calls[0]![0];
     expect(call.where).toMatchObject({ id: TASK_ID, reviewClaimedByUserId: "user-2" });
     expect(call.where.claimedByUserId).toBeUndefined();
-    expect(call.data).toEqual({ reviewClaimedByUserId: null, reviewClaimedByAgentId: "agent-new", reviewClaimedAt: expect.any(Date) });
+    expect(call.data).toEqual({ reviewClaimedByUserId: null, reviewClaimedByAgentId: "agent-new", reviewClaimedAt: expect.any(Date), reviewedPrNumber: undefined, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
 
     expect(logAuditEventMock).toHaveBeenCalledTimes(1);
     expect(logAuditEventMock).toHaveBeenCalledWith(

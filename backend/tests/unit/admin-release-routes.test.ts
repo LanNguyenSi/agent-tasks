@@ -269,6 +269,9 @@ describe("POST /tasks/:id/admin-release — releasing claims", () => {
       reviewClaimedByUserId: null,
       reviewClaimedByAgentId: null,
       reviewClaimedAt: null,
+      reviewedPrNumber: null,
+      reviewedHeadSha: null,
+      reviewPinnedAt: null,
     });
     // Pinned to the observed review holder (hand-off-race safe).
     expect(call.where).toMatchObject({ id: TASK_ID, reviewClaimedByUserId: "user-99" });
