@@ -144,7 +144,9 @@ agent-tasks tasks create my-project \
   --label imported --label backend
 
 # Update task fields directly (rarely needed, prefer `tasks submit-pr` / `tasks finish`).
-# Also accepts --result <text>.
+# Also accepts --result <text>. An agent token needs the work claim and a task in a work state,
+# and --pr-number has to match --pr-url (on github.com a pull request URL). --branch alone is also
+# accepted on a task in the initial state that no other actor has claimed.
 agent-tasks tasks update <task-id> --branch feat/my-branch --pr-url https://... --pr-number 42
 
 # Refine an unclaimed open or backlog task's spec and show its recalculated confidence

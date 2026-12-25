@@ -122,6 +122,20 @@ work stage needs that claim, and moving it back to `open` gives the claim up
 
 This repository does not ship a GitHub token helper. When the project has a linked GitHub repo and the acting user (for an agent token, the user who created it) is a team member with GitHub connected and the `allowAgentPrCreate` consent, `task_submit_pr` checks that the PR author is that user and rejects other authors with `403 pr_author_mismatch`. It reads the PR author through that user's token and does not create the PR; if the acting user has no such delegation or the GitHub API call fails, the check is skipped. Open the PR with `pull_requests_create` (the same delegation, no agent-side credential) or with `gh` authenticated as that user; a token that authors as a GitHub App bot fails the check. `task_merge` and `pull_requests_*` act through that user's GitHub identity.
 
+## Writing the PR fields
+
+`POST /api/tasks/{id}/submit-pr` and an agent's `PATCH /api/tasks/{id}` of `branchName`, `prUrl`, `prNumber` or `result` share one rule. It is described here for a task without a grounding enrollment.
+
+- The caller holds the work claim, else `403`. The review claim does not count.
+- The task is in a work state. A state the workflow does not define, the initial state, a review state and a terminal state answer `409 bad_state`. An author who linked the wrong pull request on a task in review needs a request for changes (which moves the task back to a work state) or a human project admin.
+- URL and number match. A GitHub pull URL sent without `prNumber` sets the number it names; a `prNumber` sent alone must be the one of the stored URL; `prUrl: null` clears the number. A differing pair answers `400 pr_number_mismatch`. A `prUrl` on github.com has to be a pull request URL (`https://github.com/{owner}/{repo}/pull/{number}`, optionally with more path), with a number from 1 to 2147483647, else `400 invalid_pr_url`. A URL on another host (PATCH only) has no number to compare: a `prNumber` is stored as sent, and a new such URL sent without one clears the stored number.
+- A task that changed between the request's read and its write answers `409 conflict`, or `409 merge_in_progress` while a merge holds the task. Nothing is written; reload and retry. Another writer of these fields can get there first, and the retry then succeeds.
+- A successful write leaves an audit event with the old and the new values: `task.pr_submitted` for `submit-pr`, `task.pr_fields_updated` for the PATCH (see [events.md](events.md)).
+
+One exception: an agent can record the branch on a task in the initial state before it claims it. A PATCH that names `branchName` and none of `prUrl`, `prNumber` or `result` is written there as long as no other actor holds the work claim, so a start edge gated on `branchPresent` can be met. `submit-pr` has no such exception.
+
+An agent PATCH that names none of the four fields is not refused by this rule.
+
 ## Task ↔ PR binding
 
 Always set `branchName` and `prNumber` on your task so webhooks can reliably match PR events back to the task. The binding strategy (in priority order):
@@ -172,7 +186,7 @@ regardless of merge path.
 | `POST /api/tasks/{id}/submit-pr` | `agent-tasks tasks submit-pr <id> --branch ... --pr-url ... --pr-number ...` | Record branchName, prUrl, prNumber |
 | `POST /api/tasks/{id}/finish` | `agent-tasks tasks finish <id>` | Finish the work claim or the review claim |
 | `POST /api/tasks/{id}/abandon` | `agent-tasks tasks abandon <id>` | Release the held claim |
-| `PATCH /api/tasks/{id}` | `agent-tasks tasks update <id>` | Update branchName, prUrl, prNumber, result |
+| `PATCH /api/tasks/{id}` | `agent-tasks tasks update <id>` | Update branchName, prUrl, prNumber, result (see [Writing the PR fields](#writing-the-pr-fields)) |
 | `POST /api/tasks/{id}/comments` | `agent-tasks tasks comment <id> "..."` | Add a comment |
 | `POST /api/tasks/{id}/claim` | `agent-tasks tasks claim <id>` (deprecated) | Deprecated v1 claim; use `/start` |
 | `POST /api/tasks/{id}/transition` | `agent-tasks tasks status <id> <status>` (deprecated) | Deprecated v1 status change; an agent is held to the rules of the matching v2 verb. Use `/start` and `/finish` |
@@ -285,4 +299,4 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   "$BASE/tasks/{id}/comments"
 ```
 
-The `result` field (via PATCH) is for final completion notes visible in the task summary.
+The `result` field is for final completion notes visible in the task summary. An agent writes it via PATCH only while it holds the work claim and the task is in a work state (see [Writing the PR fields](#writing-the-pr-fields)); `task_finish` takes it as well.

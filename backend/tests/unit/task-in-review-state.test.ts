@@ -315,10 +315,15 @@ const MUTATION_ROUTES: Array<{
     actor: AGENT,
     method: "PATCH",
     body: () => ({ branchName: "feat/x" }),
-    cases: [
-      { from: "qa", to: "qa", inReviewState: true },
-      { from: "review", to: "review", inReviewState: false },
-    ],
+    // A review state takes no PR field write, so the flag is judged on a work state here.
+    cases: [{ from: "review", to: "review", inReviewState: false }],
+  },
+  {
+    name: "PATCH /tasks/:id (agent lane, a body naming no field)",
+    actor: AGENT,
+    method: "PATCH",
+    body: () => ({}),
+    cases: [{ from: "qa", to: "qa", inReviewState: true }],
   },
 ];
 
@@ -329,6 +334,7 @@ describe("mutation routes answer with the pinned-correct inReviewState", () => {
         const before = {
           ...baseTask,
           status: from,
+          claimedByAgentId: route.actor === AGENT ? "agent-1" : null,
           workflowId: WORKFLOW_ID,
           workflow: { definition: PINNED_DEFINITION },
           project: {},

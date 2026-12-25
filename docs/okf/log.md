@@ -706,6 +706,8 @@ citations and needed no content change, only a timestamp bump.
 
 ## 2026-12-25
 
+- 2026-12-25T03:37:17Z, Re-verified backend.md, claim-model.md, cli.md, confidence-scorer.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md and workflow-gates.md against the shared PR field rule of submit-pr and the agent PATCH in backend/src/routes/tasks.ts (work claim, work state, one reading of the URL, the branch write before the claim); workflow-gates.md describes it, the other nine needed no text change beyond re-pointed citations.
+
 - 2026-12-25T02:09:32Z, re-stamp of `architecture.md`, `auth.md`, `backend.md`, `claim-model.md`, `cli.md`, `confidence-scorer.md`, `deploy.md`, `governance-merge.md`, `permissions-model.md`, `reconcile-done-but-open.md`, `signals-and-notification-delivery.md`, `task-lifecycle.md` and `workflow-gates.md` after the task row got the list of work actors (`Task.workActors` in `backend/prisma/schema.prisma`, written with `recordWorkActors` and read by the gates in `backend/src/services/review-gate.ts`) and the schema sync got the script `backend/prisma/record-work-claimants.sql` (`Dockerfile.migrate`, `db:push` in `backend/package.json`). `claim-model.md`, `governance-merge.md`, `workflow-gates.md`, `task-lifecycle.md`, `reconcile-done-but-open.md` and `deploy.md` describe the change; the others were read against it and their citations were re-pointed. `auth.md` was also read against the tool descriptions in `backend/src/routes/mcp.ts`, which name the connection of the user who created the token; it makes no claim about them.
 
 ## 2026-12-24

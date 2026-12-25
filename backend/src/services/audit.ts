@@ -21,6 +21,7 @@ export type AuditAction =
   | "task.review_rejected_self_reviewer"
   | "task.merge_rejected_bad_status"
   | "task.pr_submitted"
+  | "task.pr_fields_updated"
   | "project.created"
   | "project.updated"
   | "project.synced"
