@@ -80,6 +80,7 @@ vi.mock("../../src/services/grounding-client.js", () => ({
 }));
 
 import { taskRouter } from "../../src/routes/tasks.js";
+import { createGroundingRouter } from "../../src/routes/grounding.js";
 import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-direct-tasks.js";
 import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
 import { logAuditEvent } from "../../src/services/audit.js";
@@ -695,6 +696,9 @@ describe("a task enrolled in Grounding", () => {
     { name: "the finish of a workflow without a review state lands where the merge awaits confirmation", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, mode: "AWAITS_CONFIRMATION",
       code: 200, status: "done", workers: [WORKER] },
     { name: "a move into review records the actor", by: worker, path: "/transition", body: { status: "review" }, code: 200, status: "review", workers: [WORKER] },
+    { name: "an agent that moves an open task to a work state is recorded", by: worker, path: "/transition", body: { status: "in_progress" },
+      task: { status: "open", claimedByAgentId: null }, code: 200, status: "in_progress", workers: [WORKER] },
+    { name: "a human who moves it back to the initial state is recorded", by: human, method: "PATCH", body: { status: "open" }, code: 200, status: "open", workers: [`user:${ids.user}`] },
     { name: "a distinct reviewer approves and is not recorded", by: reviewer, path: "/transition", body: { status: "done" }, task: inReviewBy(REVIEWER), code: 200, status: "done", workers: [] },
     { name: "a reviewer who worked on it before does not approve", by: reviewer, path: "/transition", body: { status: "done" },
       task: { ...inReviewBy(REVIEWER), workActors: [`agent:${REVIEWER}`] }, code: 403, status: "review", workers: [`agent:${REVIEWER}`] },
@@ -711,6 +715,10 @@ describe("a task enrolled in Grounding", () => {
       body: SUBMITTED, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an approval of a task nobody is recorded for says so", by: reviewer, path: "/finish", body: { outcome: "approve" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
       code: 403, message: "nobody is recorded as having worked on this task", status: "review", workers: [] },
+    { name: "a merge of a task nobody is recorded for says so", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
+      code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
+    { name: "a merge attempt on a task nobody is recorded for says so", by: reviewer, path: "/grounding-attempts", body: { intent: "merge" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
+      code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
     { name: "an agent that patches the PR number is recorded", by: worker, method: "PATCH", body: { prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the PR url is recorded", by: worker, method: "PATCH", body: { prUrl: "https://github.com/acme/repo/pull/42" }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the branch is recorded", by: worker, method: "PATCH", body: { branchName: "branch" }, code: 200, status: "in_progress", workers: [WORKER] },
@@ -734,6 +742,7 @@ describe("a task enrolled in Grounding", () => {
     });
     const scope = { projectIds: new Set([f.projectId]), repos: new Set<string>() };
     const deps = { db: enrolled.db, service: f.service, scope, remoteGuard: createGroundingRemoteTargetGuard({ db: enrolled.db, scope }) };
+    app.route("/", createGroundingRouter(f.attempts));
     app.route("/", createGroundingDirectTaskRouter(deps));
     app.route("/", createGroundingTaskCompletionRouter(deps, false));
     app.route("/", taskRouter);

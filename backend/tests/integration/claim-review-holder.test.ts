@@ -389,9 +389,11 @@ describe("reviewing a task after having worked on it", () => {
 
   it("refuses everyone while nobody is recorded as having worked on the task, and says how to go on", async () => {
     const taskId = await seedTask({ status: "review", ...PR }, workflowProject);
-    const refused = await request(actorOf(otherId), taskId, "POST", "/review/claim");
-    expect(refused.status).toBe(403);
-    expect(((await refused.json()) as { message: string }).message).toContain("nobody is recorded");
+    for (const path of ["/review/claim", "/start"]) {
+      const refused = await request(actorOf(otherId), taskId, "POST", path);
+      expect(refused.status, path).toBe(403);
+      expect(((await refused.json()) as { message: string }).message, path).toContain("nobody is recorded");
+    }
     expect(await answers(actorOf(otherId), taskId)).toEqual(REFUSED);
 
     // The way out without an admin: back to the initial state, and a new start.

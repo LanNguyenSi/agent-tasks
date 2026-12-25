@@ -619,8 +619,8 @@ To apply a destructive change on purpose, on the host:
      'npx prisma db push --schema=/app/backend/prisma/schema.prisma --skip-generate --accept-data-loss'
    ```
 6. Redeploy as usual. The regular `migrate` push now finds nothing to change,
-   and the two SQL steps (`grounding-github-fence.sql`,
-   `clear-terminal-claims.sql`) run after it.
+   and the three SQL steps (`grounding-github-fence.sql`,
+   `record-work-claimants.sql`, `clear-terminal-claims.sql`) run after it.
 
 To abort before step 5 (for example when the dump is empty), reset the deploy
 checkout to the previous commit and rebuild before starting the backend again

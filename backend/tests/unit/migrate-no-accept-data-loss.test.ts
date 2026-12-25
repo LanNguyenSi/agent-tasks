@@ -16,8 +16,8 @@
 //    ENTRYPOINT, ENV, SHELL or ONBUILD; USER only picks the account the
 //    pinned CMD runs as, and prod-images-non-root.test.ts pins that to
 //    non-root), and exactly one CMD, equal to the pinned exec form: push,
-//    then the fence SQL, then the claim repair, joined by `&&`. Instruction
-//    names are read case-insensitively and line continuations are joined, as
+//    then the fence SQL, then the work claimant record, then the claim repair,
+//    joined by `&&`. Instruction names are read case-insensitively and line continuations are joined, as
 //    Docker does.
 // 3. docker-compose.prod.yml, parsed as YAML (anchors and merge keys
 //    resolved, duplicate keys rejected): no top-level `include:`; service
@@ -181,6 +181,7 @@ const PINNED_CMD = [
   [
     `npx prisma db push ${SCHEMA} --skip-generate`,
     `npx prisma db execute ${SCHEMA} --file=/app/backend/prisma/grounding-github-fence.sql`,
+    `npx prisma db execute ${SCHEMA} --file=/app/backend/prisma/record-work-claimants.sql`,
     `npx prisma db execute ${SCHEMA} --file=/app/backend/prisma/clear-terminal-claims.sql`,
   ].join(" && "),
 ];
@@ -398,7 +399,7 @@ describe("migrate does not accept data loss", () => {
     expect(dockerfileStageViolations(read("Dockerfile.migrate"))).toEqual([]);
   });
 
-  it("Dockerfile.migrate CMD is exactly push, fence SQL, claim repair joined by &&", () => {
+  it("Dockerfile.migrate CMD is exactly push, fence SQL, work claimant record, claim repair joined by &&", () => {
     expect(dockerfileCmdViolations(read("Dockerfile.migrate"))).toEqual([]);
   });
 

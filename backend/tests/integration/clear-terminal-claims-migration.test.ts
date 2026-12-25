@@ -1,5 +1,7 @@
 /**
- * The one-off data repair `prisma/clear-terminal-claims.sql`: it clears the
+ * The data repairs that run after the schema sync.
+ *
+ * `prisma/clear-terminal-claims.sql` clears the
  * work claim and the review claim of every task whose status is a terminal
  * state of its own effective workflow (pinned workflow, else the project's
  * default row, else the built-in one), and nothing else. The production
@@ -7,7 +9,10 @@
  * schema sync on every deploy, so it has to be idempotent and has to survive a
  * task that a Grounding hold refuses to write.
  *
- * The file runs through `prisma db execute`, the way the deploy runs it, against
+ * `prisma/record-work-claimants.sql` runs right before it, under the same
+ * demands, and puts the holders of live work claims on `Task.workActors`.
+ *
+ * Each file runs through `prisma db execute`, the way the deploy runs it, against
  * the isolated schema of the test database.
  */
 import { randomUUID } from "node:crypto";
@@ -76,10 +81,10 @@ beforeEach(async () => {
   });
 });
 
-function runRepair(): string {
+function runRepair(script = "clear-terminal-claims.sql"): string {
   return execFileSync(
     process.execPath,
-    [resolve("../node_modules/prisma/build/index.js"), "db", "execute", "--schema", "prisma/schema.prisma", "--file", "prisma/clear-terminal-claims.sql"],
+    [resolve("../node_modules/prisma/build/index.js"), "db", "execute", "--schema", "prisma/schema.prisma", "--file", `prisma/${script}`],
     { env: { ...process.env, DATABASE_URL: store.datasourceUrl }, stdio: "pipe", timeout: 30000, encoding: "utf8" },
   );
 }
@@ -274,5 +279,52 @@ describe("clear-terminal-claims.sql", { timeout: 60000 }, () => {
     await db.groundingMigrationState.update({ where: { taskId: held }, data: { held: false } });
     runRepair();
     expect(await claims(held)).toEqual(cleared);
+  });
+});
+
+describe("record-work-claimants.sql", { timeout: 60000 }, () => {
+  const SCRIPT = "record-work-claimants.sql";
+  const when = new Date("2026-01-01T00:00:00Z");
+  const AGENT = () => `agent:${agentId}`;
+  const USER = () => `user:${userId}`;
+
+  it("adds the missing holder of a live work claim, writes nothing else, and changes nothing on a second run", async () => {
+    const p = await project();
+    const cases = [
+      { name: "an agent claim", seed: { claimedByAgentId: agentId, claimedAt: when }, expected: [AGENT()] },
+      { name: "a user claim", seed: { claimedByUserId: userId, claimedAt: when }, expected: [USER()] },
+      { name: "a claimant already listed", seed: { claimedByAgentId: agentId, workActors: [AGENT(), "user:earlier"] }, expected: [AGENT(), "user:earlier"] },
+      { name: "a list with another entry", seed: { claimedByAgentId: agentId, workActors: ["user:earlier"] }, expected: ["user:earlier", AGENT()] },
+      { name: "a review claim is no work claim", seed: { status: "review", reviewClaimedByUserId: userId }, expected: [] },
+      { name: "an unclaimed task", seed: { status: "open" }, expected: [] },
+      { name: "an unclaimed task with a list", seed: { status: "open", workActors: ["user:earlier"] }, expected: ["user:earlier"] },
+    ];
+    const seeded = [];
+    for (const { name, seed, expected } of cases) {
+      const before = await row(await task(p, "in_progress", seed));
+      seeded.push({ name, before, expected });
+    }
+    for (const run of ["first run", "second run"]) {
+      runRepair(SCRIPT);
+      for (const { name, before, expected } of seeded) {
+        expect(await row(before.id), `${name}, ${run}`).toEqual({ ...before, workActors: expected });
+      }
+    }
+  });
+
+  it("skips a task a Grounding hold refuses to write and still records the others", async () => {
+    const p = await project();
+    const claimed = { claimedByAgentId: agentId, claimedAt: when };
+    const held = await task(p, "in_progress", claimed);
+    const free = await task(p, "in_progress", claimed);
+    await db.groundingMigrationState.create({ data: { taskId: held, projectId: p, held: true, revision: 1 } });
+    expect(() => runRepair(SCRIPT)).not.toThrow();
+    expect((await row(held)).workActors).toEqual([]);
+    expect((await row(free)).workActors).toEqual([AGENT()]);
+
+    // Once the hold is lifted the next run picks the task up.
+    await db.groundingMigrationState.update({ where: { taskId: held }, data: { held: false } });
+    runRepair(SCRIPT);
+    expect((await row(held)).workActors).toEqual([AGENT()]);
   });
 });
