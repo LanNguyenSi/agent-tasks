@@ -11,7 +11,7 @@ import {
   effectiveDeliverableRepo,
   prRepoMatchesProjectRejectionMessage,
 } from "./gates/pr-repo-matches-project.js";
-import { readPrUrl, UNREADABLE_PR_URL_MESSAGE } from "./gates/pr-url.js";
+import { canonicalPrUrl, readPrUrl, samePullRequest, UNREADABLE_PR_URL_MESSAGE } from "./gates/pr-url.js";
 
 /** The PR fields an agent write sets, as the request names them. */
 export type PrFields = {
@@ -45,6 +45,15 @@ export function changesPrLink(task: { prUrl: string | null; prNumber: number | n
   );
 }
 
+/**
+ * The fields with a link that reads as the stored one put back to the stored
+ * text: the same link in another spelling is a repeat, not a change.
+ */
+export function keepStoredLink<F extends PrFields>(task: { prUrl: string | null }, fields: F): F {
+  const { prUrl } = fields;
+  return prUrl && task.prUrl && samePullRequest(prUrl, task.prUrl) ? { ...fields, prUrl: task.prUrl } : fields;
+}
+
 const unreadableUrl = () => refusal(400, "invalid_pr_url", UNREADABLE_PR_URL_MESSAGE);
 
 /**
@@ -76,8 +85,8 @@ function matchPrNumber<F extends PrFields>(
         `A prUrl outside github.com names no pull request of ${effectiveRepo}; send it without a prNumber.`,
       );
     }
-    const newUrlAlone = url !== task.prUrl && fields.prNumber === undefined;
-    return { ok: true, fields: newUrlAlone ? { ...fields, prNumber: null } : fields };
+    // Without a number the URL is the changed part: a repeat never gets here.
+    return { ok: true, fields: fields.prNumber === undefined ? { ...fields, prNumber: null } : fields };
   }
   if (fields.prNumber !== undefined && fields.prNumber !== reading.number) {
     return mismatch(`prNumber does not match the pull request URL, which names number ${reading.number}.`);
@@ -90,7 +99,8 @@ function matchPrNumber<F extends PrFields>(
  * changed link or number is judged: a changed link goes through the
  * cross-repository guard, and the pair the write leaves has to match
  * (`matchPrNumber`). A request that repeats the stored values, or names
- * neither, is not refused. Write the returned fields.
+ * neither, is not refused. Write the returned fields: a changed pull request
+ * link comes back in the canonical spelling, a repeat as the stored text.
  *
  * `repeated` says what happens to a repeated link sent without a number:
  * `derive` still sets the number it names (null for a cleared link), `leave`
@@ -99,9 +109,10 @@ function matchPrNumber<F extends PrFields>(
  */
 export function judgePrLink<F extends PrFields>(
   task: PrLinkTask,
-  fields: F,
+  sent: F,
   { repeated, deliverableRepo = task.deliverableRepo }: { repeated: "derive" | "leave"; deliverableRepo?: string | null },
 ): { ok: true; fields: F } | PrRefusal {
+  const fields = keepStoredLink(task, sent);
   if (!changesPrLink(task, fields)) {
     if (repeated === "leave" || fields.prUrl === undefined || fields.prNumber !== undefined) return { ok: true, fields };
     if (fields.prUrl === null) return { ok: true, fields: { ...fields, prNumber: null } };
@@ -123,7 +134,9 @@ export function judgePrLink<F extends PrFields>(
     }
   }
 
-  return matchPrNumber(task, fields, effectiveDeliverableRepo({ deliverableRepo }, task.project));
+  const judged = matchPrNumber(task, fields, effectiveDeliverableRepo({ deliverableRepo }, task.project));
+  if (!judged.ok || !judged.fields.prUrl || judged.fields.prUrl === task.prUrl) return judged;
+  return { ok: true, fields: { ...judged.fields, prUrl: canonicalPrUrl(judged.fields.prUrl) } };
 }
 
 /**

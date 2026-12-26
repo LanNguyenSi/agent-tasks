@@ -4204,13 +4204,16 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   // (services/pr-fields.ts). Done once, up-front, so both the gate context and
   // the DB write see the same number.
   let prNumber: number | null = null;
+  // What the write stores: the canonical spelling, or the stored text on a repeat.
+  let linkUrl: string | undefined;
   if (prUrl) {
     const link = judgePrLink(task, { prUrl }, { repeated: "derive" });
     if (!link.ok) return c.json(link.body, link.status);
     prNumber = (link.fields as PrFields).prNumber ?? null;
+    linkUrl = link.fields.prUrl;
   }
   // A new link was checked against these repositories; the write needs them unchanged.
-  const linkReposWhere = changesPrLink(task, { prUrl }) ? prLinkReposWhere(task) : undefined;
+  const linkReposWhere = changesPrLink(task, { prUrl: linkUrl }) ? prLinkReposWhere(task) : undefined;
 
   // Transition gates (branchPresent / prPresent / ciGreen / prMerged).
   // When autoMerge is requested, strip prMerged from the pre-check.
@@ -4218,7 +4221,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     task,
     {
       branchName: task.branchName,
-      prUrl: prUrl ?? task.prUrl,
+      prUrl: linkUrl ?? task.prUrl,
       prNumber: prNumber ?? task.prNumber,
     },
     targetStatus,
@@ -4285,7 +4288,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     // even when prNumber is not yet in the DB (task_finish { prUrl } shorthand).
     // Approval and merge are one step here: no earlier review binds the merge,
     // and a pin left on the task is of an ended one.
-    const mergeResult = await performReservedMerge(c, actor, task, { ...task, ...clearReviewPin, prNumber: prNumber ?? task.prNumber }, workMergeMethod);
+    const mergeResult = await performReservedMerge(c, actor, task, { ...task, ...clearReviewPin, prUrl: linkUrl ?? task.prUrl, prNumber: prNumber ?? task.prNumber }, workMergeMethod);
     if (!mergeResult.ok) {
       const status = mergeResult.error === "no_delegation" ? 403 : (mergeResult.status ?? 502);
       return c.json(
@@ -4308,7 +4311,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       });
       const postCheck = await evaluateTransitionRules(["prMerged"], {
         branchName: task.branchName,
-        prUrl: prUrl ?? task.prUrl,
+        prUrl: linkUrl ?? task.prUrl,
         prNumber: prNumber ?? task.prNumber,
         projectGithubRepo: task.project.githubRepo,
         githubToken: delegate?.githubAccessToken ?? null,
@@ -4340,7 +4343,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
   const updateData: Prisma.TaskUncheckedUpdateInput = {
     status: targetStatus,
-    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(linkUrl !== undefined ? { prUrl: linkUrl } : {}),
     ...(prNumber !== null ? { prNumber } : {}),
     ...workPin,
     ...(result !== undefined ? { result } : {}),
@@ -4421,7 +4424,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
         actorId: actor.type === "human" ? actor.userId : undefined,
         projectId: task.projectId,
         taskId: task.id,
-        payload: { prUrl, deliverableRepo: effectiveRepo, projectRepo: task.project.githubRepo, actorType: actor.type, via: "task_finish" },
+        payload: { prUrl: linkUrl, deliverableRepo: effectiveRepo, projectRepo: task.project.githubRepo, actorType: actor.type, via: "task_finish" },
       });
     }
   }
@@ -6186,7 +6189,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
       return conflict(c, `A task with externalRef "${body.externalRef}" already exists in this project`);
     }
-    if (linkChanged && e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") {
       return conflict(c, "Task changed before the request completed; reload the task and retry");
     }
     throw e;

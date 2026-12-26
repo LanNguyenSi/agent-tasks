@@ -1,4 +1,4 @@
-import { GroundingPrLinkRefused, judgePrLink } from "./pr-fields.js";
+import { GroundingPrLinkRefused, judgePrLink, keepStoredLink } from "./pr-fields.js";
 import { clearWork, clearReview } from "./task-claim-fields.js";
 import { readDirectDescriptor, requireDirectActor, resolveDirectGroundingTarget } from "./grounding-direct-context.js";
 import { changesDirectContext, readDirectOperation } from "./grounding-direct-input.js";
@@ -104,7 +104,7 @@ export class GroundingCompletionService {
     if (direct && directResolved) {
       if (remote) badState();
       if (direct.descriptor.endpoint === "patch" && "deliverableRepo" in direct.body && direct.body.deliverableRepo !== undefined && !await this.authority.hasRole(actor, task.projectId, "ADMIN", db)) forbidden();
-      if (success && changesDirectContext(task, direct.body)) mismatch();
+      if (success && changesDirectContext(task, keepStoredLink(task, direct.body as Record<string, unknown>))) mismatch();
       let pendingTask = direct.descriptor.endpoint === "patch" ? { ...task, ...direct.body } as GroundingTask : task;
       // The link and number rule of the REST PATCH; `patched` carries the number it sets.
       let patched: object = direct.body;

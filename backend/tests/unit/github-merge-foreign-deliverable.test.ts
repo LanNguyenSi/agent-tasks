@@ -34,6 +34,7 @@ const ACTOR: Actor = {
 const SAME_REPO_TASK: MergeTask = {
   id: "task-1",
   prNumber: 42,
+  prUrl: null,
   deliverableRepo: null,
   project: { id: "proj-1", teamId: "team-1", githubRepo: "acme/thing" },
 };
@@ -41,6 +42,7 @@ const SAME_REPO_TASK: MergeTask = {
 const FOREIGN_TASK: MergeTask = {
   id: "task-2",
   prNumber: 7,
+  prUrl: null,
   deliverableRepo: "foreign-org/foreign-repo",
   project: { id: "proj-1", teamId: "team-1", githubRepo: "acme/thing" },
 };
@@ -48,6 +50,7 @@ const FOREIGN_TASK: MergeTask = {
 const NOOP_OVERRIDE_TASK: MergeTask = {
   id: "task-3",
   prNumber: 7,
+  prUrl: null,
   deliverableRepo: "acme/thing",
   project: { id: "proj-1", teamId: "team-1", githubRepo: "acme/thing" },
 };
@@ -57,6 +60,7 @@ const NOOP_OVERRIDE_TASK: MergeTask = {
 const CASE_VARIANT_OVERRIDE_TASK: MergeTask = {
   id: "task-4",
   prNumber: 7,
+  prUrl: null,
   deliverableRepo: "Acme/Thing",
   project: { id: "proj-1", teamId: "team-1", githubRepo: "acme/thing" },
 };
@@ -162,6 +166,23 @@ describe("performPrMerge: Grounding effect-boundary guard", () => {
     await performPrMerge(FOREIGN_TASK, "squash", ACTOR, guard);
     await performPrMerge({ ...SAME_REPO_TASK, prNumber: null }, "squash", ACTOR, guard);
     expect(guard).not.toHaveBeenCalled();
+  });
+
+  // The number alone would merge whatever has it in the project's repository.
+  it.each<[string, string | null, boolean]>([
+    ["a link of the repository in another letter case", "https://github.com/ACME/Thing/pull/42", true],
+    ["a link of another repository", "https://github.com/other/repo/pull/42", false],
+    ["a link of another repository in another spelling", "http://www.github.com/other/repo/pull/42/files", false],
+    ["a link on another host", "https://ci.example.com/build/1", true],
+    ["a github.com link that names no pull request", "https://github.com/other/repo/issues/42", true],
+    ["no link", null, true],
+  ])("with %s", async (_name, prUrl, merges) => {
+    const fetcher = success();
+    vi.stubGlobal("fetch", fetcher);
+    const result = await performPrMerge({ ...SAME_REPO_TASK, prUrl }, "squash", ACTOR, null);
+    expect(result).toMatchObject(merges ? { ok: true } : { ok: false, error: "cross_repo_pr_rejected", status: 400 });
+    expect(fetcher).toHaveBeenCalledTimes(merges ? 1 : 0);
+    vi.unstubAllGlobals();
   });
 
   it("fails closed when the guard itself fails", async () => {

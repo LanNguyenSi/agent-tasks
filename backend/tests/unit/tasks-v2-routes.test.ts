@@ -3750,7 +3750,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
   // what the write sets, `null` for a refusal.
   it.each<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>([
     ["derives the number from a new URL", {}, { prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8 }],
-    ["derives the number from a URL with a sub page", {}, { prUrl: `${URL_8}/files` }, { prUrl: `${URL_8}/files`, prNumber: 8 }],
+    ["derives the number from a URL with a sub page", {}, { prUrl: `${URL_8}/files` }, { prUrl: URL_8, prNumber: 8 }],
     ["takes a matching pair", {}, { prUrl: URL_8, prNumber: 8 }, { prUrl: URL_8, prNumber: 8 }],
     ["refuses a differing pair", {}, { prUrl: URL_8, prNumber: 9 }, null],
     ["refuses a URL sent with a null number", {}, { prUrl: URL_8, prNumber: null }, null],
@@ -3776,6 +3776,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["takes a repeated number that is not the stored URL's", { prNumber: 9 }, { prNumber: 9 }, { prNumber: 9 }],
     ["sets the number of a repeated URL", { prNumber: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
     ["takes a repeated URL of another repository", { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7", prNumber: 7 }],
+    ["keeps the stored text when another spelling of the link is sent", {}, { prUrl: "https://www.github.com/acme/thing/pull/7/files" }, { prUrl: URL_7, prNumber: 7 }],
     ["clears a leftover number when the empty link is sent", { prUrl: null }, { prUrl: null }, { prUrl: null, prNumber: null }],
     ["leaves URL and number alone for a branch", {}, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["records no work actor for a result alone", {}, { result: "done" }, { result: "done" }],
@@ -3789,7 +3790,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
       ["backslashes in the path", "https://github.com\\acme\\thing\\pull\\8"],
       ["a trailing newline", "https://github.com/acme/thing/pull/8\n"],
     ].flatMap<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>(([spelling, url]) => [
-      [`derives the number with ${spelling}`, {}, { prUrl: url }, { prUrl: url, prNumber: 8 }],
+      [`derives the number with ${spelling}`, {}, { prUrl: url }, { prUrl: URL_8, prNumber: 8 }],
       [`refuses a differing pair with ${spelling}`, {}, { prUrl: url, prNumber: 9 }, null],
     ]),
     ["accepts the lowest number", {}, { prUrl: "https://github.com/acme/thing/pull/1" }, { prUrl: "https://github.com/acme/thing/pull/1", prNumber: 1 }],
@@ -3983,19 +3984,19 @@ describe("PR link: every writer reads it alike", () => {
   ];
   const writes = () => [...prismaMocks.taskUpdate.mock.calls, ...prismaMocks.taskUpdateMany.mock.calls].map((call) => call[0]);
 
-  // `null`: stored with the number the link names; otherwise the refusal.
-  it.each<[string, string, string | null]>([
-    ["a plain link", URL_8, null],
-    ["an upper-case scheme and host", "HTTPS://GitHub.COM/acme/thing/pull/8", null],
-    ["another letter case of owner and repository", "https://github.com/ACME/Thing/pull/8", null],
-    ["the www host", "https://www.github.com/acme/thing/pull/8", null],
-    ["plain http", "http://github.com/acme/thing/pull/8", null],
-    ["a port", "https://github.com:443/acme/thing/pull/8", null],
-    ["userinfo", "https://user@github.com/acme/thing/pull/8", null],
-    ["a trailing dot on the host", "https://github.com./acme/thing/pull/8", null],
-    ["backslashes in the path", "https://github.com\\acme\\thing\\pull\\8", null],
-    ["a sub page", `${URL_8}/files`, null],
-    ["a trailing newline", `${URL_8}\n`, null],
+  // The link as stored (with the number it names), or the refusal.
+  it.each<[string, string, string]>([
+    ["a plain link", URL_8, URL_8],
+    ["an upper-case scheme and host", "HTTPS://GitHub.COM/acme/thing/pull/8", URL_8],
+    ["another letter case of owner and repository", "https://github.com/ACME/Thing/pull/8", "https://github.com/ACME/Thing/pull/8"],
+    ["the www host", "https://www.github.com/acme/thing/pull/8", URL_8],
+    ["plain http", "http://github.com/acme/thing/pull/8", URL_8],
+    ["a port", "https://github.com:443/acme/thing/pull/8", URL_8],
+    ["userinfo", "https://user@github.com/acme/thing/pull/8", URL_8],
+    ["a trailing dot on the host", "https://github.com./acme/thing/pull/8", URL_8],
+    ["backslashes in the path", "https://github.com\\acme\\thing\\pull\\8", URL_8],
+    ["a sub page", `${URL_8}/files`, URL_8],
+    ["a trailing newline", `${URL_8}\n`, URL_8],
     ["another repository", "https://github.com/other/repo/pull/8", "cross_repo_pr_rejected"],
     ["another repository on an upper-case host", "HTTPS://GitHub.COM/other/repo/pull/8", "cross_repo_pr_rejected"],
     ["another repository behind dot segments", "https://github.com/acme/thing/../../other/repo/pull/8", "cross_repo_pr_rejected"],
@@ -4006,7 +4007,7 @@ describe("PR link: every writer reads it alike", () => {
     ["number zero", "https://github.com/acme/thing/pull/0", "invalid_pr_url"],
     ["a number above the column range", "https://github.com/acme/thing/pull/2147483648", "invalid_pr_url"],
     ["userinfo after the number", "https://github.com/acme/thing/pull/8@evil.example/x", "invalid_pr_url"],
-  ])("%s", async (_name, prUrl, error) => {
+  ])("%s", async (_name, prUrl, outcome) => {
     for (const [writer, write] of WRITERS) {
       prismaMocks.taskUpdate.mockClear();
       prismaMocks.taskUpdateMany.mockClear();
@@ -4014,12 +4015,12 @@ describe("PR link: every writer reads it alike", () => {
 
       const res = await write(prUrl);
 
-      if (error) {
-        expect({ writer, status: res.status, error: ((await res.json()) as { error: string }).error }).toEqual({ writer, status: 400, error });
+      if (!outcome.startsWith("https:")) {
+        expect({ writer, status: res.status, error: ((await res.json()) as { error: string }).error }).toEqual({ writer, status: 400, error: outcome });
         expect(writes()).toEqual([]);
       } else {
         expect({ writer, status: res.status }).toEqual({ writer, status: 200 });
-        expect(writes()[0]!.data).toMatchObject({ prUrl, prNumber: 8 });
+        expect(writes()[0]!.data).toMatchObject({ prUrl: outcome, prNumber: 8 });
       }
     }
   });
@@ -4054,6 +4055,12 @@ describe("PR link: every writer reads it alike", () => {
     ["takes a link of the repository the same write returns to", { deliverableRepo: "other/repo" }, { deliverableRepo: null, prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8 }],
     ["takes a changed number next to a repeated link of another repository", { prUrl: CROSS, prNumber: 9 }, { prUrl: CROSS, prNumber: 7 }, { prUrl: CROSS, prNumber: 7 }],
     ["leaves an old pair that does not match", { prNumber: 9 }, { prUrl: URL_7, prNumber: 9 }, {}],
+    // The same pull request in another spelling is a repeat.
+    ["keeps the stored text when another spelling of the link is sent", {}, { prUrl: "https://www.github.com/acme/thing/pull/7/files" }, {}],
+    ["keeps the stored text when another letter case of the repository is sent", {}, { prUrl: "https://github.com/ACME/thing/pull/7" }, {}],
+    ["keeps an old spelling when the canonical one is sent", { prUrl: "http://github.com/other/repo/pull/7" }, { prUrl: CROSS }, {}],
+    ["takes another letter case on another host as a new link", { prUrl: OTHER_URL }, { prUrl: "https://ci.example.com/Build/1" }, { prUrl: "https://ci.example.com/Build/1", prNumber: null }],
+    ["refuses a number on a project the same write binds by override", { project: UNBOUND }, { deliverableRepo: "acme/other", prUrl: OTHER_URL, prNumber: 9 }, "pr_number_mismatch"],
     ["leaves an old pair when the link is sent alone", { prNumber: 9 }, { prUrl: URL_7 }, {}],
     ["leaves an old link of another repository", { prUrl: CROSS }, { prUrl: CROSS }, {}],
     ["leaves an old link that names no pull request", { prUrl: "https://github.com/acme/thing/issues/7" }, { prUrl: "https://github.com/acme/thing/issues/7" }, {}],
@@ -4062,8 +4069,12 @@ describe("PR link: every writer reads it alike", () => {
     ["leaves an old pair when neither is named", { prUrl: CROSS, prNumber: 9 }, {}, {}],
   ])("human PATCH %s", async (_name, stored, body, written) => {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...stored });
+    // A new deliverableRepo is stored only when the admin's GitHub token reads it.
+    if (typeof body.deliverableRepo === "string") prismaMocks.userFindUnique.mockResolvedValueOnce({ githubAccessToken: "gho_admin" });
+    const github = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
 
     const res = await send(HUMAN, "PATCH", "/tasks/task-1", { title: "Edited", ...body });
+    github.mockRestore();
 
     if (typeof written === "string") {
       expect({ status: res.status, error: ((await res.json()) as { error: string }).error }).toEqual({ status: 400, error: written });
@@ -4076,10 +4087,10 @@ describe("PR link: every writer reads it alike", () => {
     expect(Object.fromEntries(Object.entries(data).filter(([key]) => key === "prUrl" || key === "prNumber"))).toEqual(written);
   });
 
-  it("finish of a repeated link still sets the number it names", async () => {
+  it.each([URL_7, `${URL_7}/files`])("finish of the repeated link %s still sets the number it names", async (prUrl) => {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, prNumber: null });
 
-    const res = await send(PATCHER, "POST", "/tasks/task-1/finish", { prUrl: URL_7 });
+    const res = await send(PATCHER, "POST", "/tasks/task-1/finish", { prUrl });
 
     expect(res.status).toBe(200);
     expect(writes()[0]!.data).toMatchObject({ prUrl: URL_7, prNumber: 7 });
@@ -4111,6 +4122,7 @@ describe("PR link: every writer reads it alike", () => {
   it.each<[string, Actor, string, string, Record<string, unknown>]>([
     ["finish without a link", PATCHER, "POST", "/tasks/task-1/finish", {}],
     ["finish of the stored link", PATCHER, "POST", "/tasks/task-1/finish", { prUrl: URL_7 }],
+    ["finish of the stored link in another spelling", PATCHER, "POST", "/tasks/task-1/finish", { prUrl: `${URL_7}/files` }],
     ["agent PATCH of a branch", PATCHER, "PATCH", "/tasks/task-1", { branchName: "feat/y" }],
     ["human PATCH of the stored link", HUMAN, "PATCH", "/tasks/task-1", { prUrl: URL_7, title: "Edited" }],
   ])("%s asks for no repository", async (_name, actor, method, path, body) => {
@@ -4123,11 +4135,14 @@ describe("PR link: every writer reads it alike", () => {
     expect(writes()[0]!.where).not.toHaveProperty("deliverableRepo");
   });
 
-  it("human PATCH answers 409 when the task changed under a new link", async () => {
+  it.each<[string, Record<string, unknown>]>([
+    ["a new link", { prUrl: URL_8 }],
+    ["another field", { title: "Edited" }],
+  ])("human PATCH answers 409 when the row is gone under a write of %s", async (_name, body) => {
     prismaMocks.taskFindUnique.mockResolvedValue(claimed);
     prismaMocks.taskUpdate.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError("gone", { code: "P2025", clientVersion: "test" }));
 
-    const res = await send(HUMAN, "PATCH", "/tasks/task-1", { prUrl: URL_8 });
+    const res = await send(HUMAN, "PATCH", "/tasks/task-1", body);
 
     expect(res.status).toBe(409);
   });

@@ -17,6 +17,9 @@
  * unconfigured application passes null, no guard runs and the call keeps
  * fetch's default redirect handling.
  *
+ * The task's `prUrl` is checked against the same repository: a link of another
+ * repository refuses the merge before anything is reserved or sent.
+ *
  * ADR-0010 §5c: a task's PR lifecycle may belong to a foreign repo via
  * `deliverableRepo`. This project's GitHub delegation token has no standing
  * there, so merge automation refuses outright — checked HERE, at the single
@@ -32,8 +35,10 @@ import { findDelegationUser } from "./github-delegation.js";
 import { logAuditEvent } from "./audit.js";
 import { parseOwnerRepo } from "./transition-rules.js";
 import {
+  checkPrRepoMatchesProject,
   effectiveDeliverableRepo,
   isForeignDeliverable,
+  prRepoMatchesProjectRejectionMessage,
 } from "./gates/pr-repo-matches-project.js";
 import type { Actor } from "../types/auth.js";
 import { checkReviewedHeadKnown, checkReviewedPr, reviewedHeadChanged, type ReviewPin, type ReviewPinRefusal } from "./review-pin.js";
@@ -42,6 +47,8 @@ import { groundingRedirectRefusal, isGithubRedirect, type GroundingRemoteRefusal
 export interface MergeTask extends Partial<ReviewPin> {
   id: string;
   prNumber: number | null;
+  /** The link the merge relies on: the one the request names, else the stored one. */
+  prUrl: string | null;
   deliverableRepo?: string | null;
   project: {
     id: string;
@@ -55,7 +62,7 @@ export type MergeResult =
   | (ReviewPinRefusal & { retryAfterSeconds?: undefined; outcomeUnknown?: undefined })
   | {
       ok: false;
-      error: "no_delegation" | "github_error" | "foreign_deliverable_merge_refused" | "merge_in_progress" | "conflict" | "grounding_github_fence_conflict" | GroundingRemoteRefusalCode | typeof groundingRedirectRefusal.error;
+      error: "no_delegation" | "github_error" | "foreign_deliverable_merge_refused" | "cross_repo_pr_rejected" | "merge_in_progress" | "conflict" | "grounding_github_fence_conflict" | GroundingRemoteRefusalCode | typeof groundingRedirectRefusal.error;
       message: string;
       status?: number;
       /** Seconds until the merge reservation that refused this merge lapses (`merge_in_progress` only). */
@@ -157,6 +164,19 @@ export async function performPrMerge(
   if (groundingGuard) {
     const refused = await groundingGuard({ repo: `${owner}/${repo}`, prNumber, kind: "merge", taskId: task.id });
     if (refused) return { ok: false, error: refused.error, message: refused.message, status: refused.status };
+  }
+
+  // The number alone would merge whatever has it in this repository, so the
+  // link has to name a pull request of it. No link, a link on another host and
+  // an unreadable one are not refused here.
+  const linked = task.prUrl ? checkPrRepoMatchesProject(task.prUrl, task, task.project) : null;
+  if (linked && !linked.ok && linked.reason === "cross_repo") {
+    return {
+      ok: false,
+      error: "cross_repo_pr_rejected",
+      message: `${prRepoMatchesProjectRejectionMessage(linked.prOwner, linked.prRepo, linked.projectRepo)}. Nothing was merged.`,
+      status: 400,
+    };
   }
 
   // The last point before the irreversible call: let the caller take its

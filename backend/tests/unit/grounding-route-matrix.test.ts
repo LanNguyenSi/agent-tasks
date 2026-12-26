@@ -143,7 +143,7 @@ const PR_CASES: Array<[string, readonly PrWriter[], Record<string, unknown>, { p
   ["another repository on the www host", PR_WRITERS, { prUrl: "https://www.github.com/other/repo/pull/43", prNumber: 43 }, "cross_repo_pr_rejected"],
   ["a github.com link that names no pull request", PR_WRITERS, { prUrl: "https://github.com/acme/repo/issues/43", prNumber: 43 }, "invalid_pr_url"],
   ["a number that is not the link's", PR_WRITERS, { prUrl: `${PULL}/43`, prNumber: 44 }, "pr_number_mismatch"],
-  ["a sub page of the pull request", PR_WRITERS, { prUrl: `${PULL}/43/files`, prNumber: 43 }, { prUrl: `${PULL}/43/files`, prNumber: 43 }],
+  ["a sub page of the pull request", PR_WRITERS, { prUrl: `${PULL}/43/files`, prNumber: 43 }, { prUrl: `${PULL}/43`, prNumber: 43 }],
   ["a new link sent alone", PATCH_WRITERS, { prUrl: `${PULL}/43` }, { prUrl: `${PULL}/43`, prNumber: 43 }],
   ["a new link on another host sent alone", PATCH_WRITERS, { prUrl: "https://ci.example.com/build/1" }, { prUrl: "https://ci.example.com/build/1", prNumber: null }],
   ["a number next to a link on another host", PATCH_WRITERS, { prUrl: "https://ci.example.com/build/1", prNumber: 43 }, "pr_number_mismatch"],
@@ -173,6 +173,64 @@ it.each(["human patch", "human status patch"] as const)("enrolled %s judges the 
   const response = await writePr(writer, { deliverableRepo: null, prUrl: `${PULL}/43` });
   expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
   expect(await f.task()).toMatchObject({ deliverableRepo: null, prUrl: `${PULL}/43`, prNumber: 43 });
+});
+// A repeat in another spelling is no change, and a new link is stored as the Grounding readers accept it.
+const respelled = (url: string) => `${url.replace("https://github.com", "http://www.github.com")}/files`;
+it("enrolled submit-pr of another spelling stores a link an attempt can be issued for", async () => {
+  const { prUrl, prNumber } = await f.task();
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: null, prNumber: null } });
+  const response = await writePr("submit-pr", { prUrl: respelled(prUrl!), prNumber });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prUrl, prNumber });
+  await evidence("transition");
+});
+it("enrolled submit-pr repeats a link stored in an old spelling and leaves it", async () => {
+  const { prUrl, prNumber } = await f.task();
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: respelled(prUrl!) } });
+  const response = await writePr("submit-pr", { prUrl, prNumber });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prUrl: respelled(prUrl!), prNumber });
+});
+it("enrolled success PATCH takes the stored link in another spelling as unchanged", async () => {
+  const { prUrl } = await f.task();
+  await evidence("patch");
+  const response = await app().fetch(request({ status: "review", prUrl: respelled(prUrl!) }, "patch", human));
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "review", prUrl });
+});
+it("enrolled agent PATCH that only fills in the number of a repeated link invalidates the attempt", async () => {
+  const { prUrl, prNumber } = await f.task();
+  await evidence("transition");
+  await store.db.task.update({ where: { id: f.taskId }, data: { prNumber: null } });
+  const before = await snapshot();
+  const response = await writePr("agent patch", { prUrl });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prNumber });
+  expect((await snapshot()).binding!.contextRevision).toBe(before.binding!.contextRevision + 1);
+});
+it("enrolled human status PATCH meets a prPresent edge with the number of the link it sets", async () => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Gated return", isDefault: true, definition: {
+    initialState: "open", states: ["open", "in_progress", "review", "done"].map(name => ({ name, label: name, terminal: name === "done" })),
+    transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "open", requires: ["prPresent"] }, { from: "in_progress", to: "review" }, { from: "review", to: "done" }],
+  } } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: null, prNumber: null } });
+  const response = await writePr("human status patch", { prUrl: `${PULL}/43` });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "open", prUrl: `${PULL}/43`, prNumber: 43 });
+});
+it.each<[string, (url: string) => string, number]>([
+  ["the bound link in another spelling", respelled, 200],
+  ["another pull request", () => `${PULL}/999`, 409],
+  ["a link that names no pull request", () => "https://github.com/acme/repo/issues/42", 400],
+])("enrolled work finish with %s", async (_name, send, status) => {
+  const { prUrl } = await f.task();
+  const a = app();
+  const issued = await a.fetch(request({ intent: "finish" }, "grounding-attempts", token, null));
+  const challenge = await issued.json() as GroundingChallenge;
+  await a.fetch(request({ session, receipt: f.issuer.receipt(challenge) }, `grounding-attempts/${challenge.attemptId}/receipt`, token, null));
+  const response = await a.fetch(request({ prUrl: send(prUrl!) }, "finish"));
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(status);
+  expect(await f.task()).toMatchObject({ prUrl });
 });
 // A task without an enrollment, on PostgreSQL: the repository changes while the
 // request asks GitHub about the PR author, after the link was checked.

@@ -33,6 +33,23 @@ export function readPrUrl(url: string): PrUrlReading {
   return { kind: "pull", owner, repo, number };
 }
 
+const pullUrl = (owner: string, repo: string, number: number) => `https://github.com/${owner}/${repo}/pull/${number}`;
+
+/**
+ * The spelling a link is stored in: https://github.com/{owner}/{repo}/pull/{number},
+ * the one the readers of stored links accept. A URL that does not read as a
+ * pull request is returned as it is.
+ */
+export function canonicalPrUrl(url: string): string {
+  const reading = readPrUrl(url);
+  return reading.kind === "pull" ? pullUrl(reading.owner, reading.repo, reading.number) : url;
+}
+
+/** Whether two links read as the same pull request (GitHub names ignore case). */
+export function samePullRequest(left: string, right: string): boolean {
+  return canonicalPrUrl(left).toLowerCase() === canonicalPrUrl(right).toLowerCase() && readPrUrl(left).kind === "pull";
+}
+
 /**
  * The `prUrl` of the verbs that submit a pull request (finish and submit-pr):
  * an http(s) URL on the GitHub host. Whether it is a readable pull request URL

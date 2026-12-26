@@ -27,6 +27,15 @@ describe("parsePrNumberFromUrl", () => {
     expect(parsePrNumberFromUrl("")).toBeNull();
   });
 
+  it("reads the link of github.com only, as the backend does", () => {
+    expect(parsePrNumberFromUrl("https://www.github.com/o/r/pull/5")).toBe(5);
+    expect(parsePrNumberFromUrl("http://GitHub.com./o/r/pull/5")).toBe(5);
+    expect(parsePrNumberFromUrl("https://ghe.example.com/o/r/pull/5")).toBeNull();
+    expect(parsePrNumberFromUrl("https://notgithub.com/o/r/pull/5")).toBeNull();
+    expect(parsePrNumberFromUrl("https://ci.example.com/x?u=github.com/o/r/pull/5")).toBeNull();
+    expect(parsePrNumberFromUrl("github.com/o/r/pull/5")).toBeNull();
+  });
+
   it("rejects malformed numbers", () => {
     expect(parsePrNumberFromUrl("https://github.com/o/r/pull/123abc")).toBeNull();
     expect(parsePrNumberFromUrl("https://github.com/o/r/pull/0")).toBeNull();

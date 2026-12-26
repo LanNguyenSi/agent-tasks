@@ -14,6 +14,7 @@ import { recordBounceBack, recordTerminalSnapshot } from "../services/confidence
 import { isReviewState } from "../services/default-workflow.js";
 import { buildExternalGroundingHint, selectGroundingRouteContext } from "../services/grounding-route-context.js";
 import { SCOPES } from "../services/scopes.js";
+import { canonicalPrUrl, githubPrUrlInput, readPrUrl, UNREADABLE_PR_URL_MESSAGE } from "../services/gates/pr-url.js";
 import type { GroundingRouteTransport, OperationInput } from "../services/grounding-operations.js";
 import { groundingProjectEnforced, type GroundingEnforcedScope, type GroundingRemoteTargetGuard } from "../services/grounding-scope.js";
 
@@ -44,7 +45,10 @@ const methodSchema = z.enum(["squash", "merge", "rebase"]).default("squash");
 const finishSchema = z.object({
   result: z.string().max(5000).optional(),
   outcome: z.enum(["approve", "request_changes"]).optional(),
-  prUrl: z.string().max(32768).regex(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/).optional(),
+  // Read as the other writers read it, and compared in the stored spelling.
+  prUrl: z.string().max(32768).pipe(githubPrUrlInput)
+    .refine(url => readPrUrl(url).kind === "pull", UNREADABLE_PR_URL_MESSAGE)
+    .transform(canonicalPrUrl).optional(),
   prNumber: z.number().int().positive().optional(),
   autoMerge: z.boolean().default(false),
   mergeMethod: methodSchema,

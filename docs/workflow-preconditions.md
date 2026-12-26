@@ -561,7 +561,15 @@ to be a pull request URL (`https://github.com/{owner}/{repo}/pull/{number}`,
 optionally with more path), with no percent-encoding up to the number and a
 number from 1 to 2147483647, else `400 invalid_pr_url`; this holds also when
 no repository is bound. `task_finish` and `task_submit_pr` take only github.com
-URLs, PATCH also URLs on other hosts.
+URLs, PATCH also URLs on other hosts. The finish of an enrolled task reads the
+link the same way and compares it with the bound one (`400 validation_error`
+for a URL that names no pull request).
+
+**The stored spelling.** A new pull request link is stored as
+`https://github.com/{owner}/{repo}/pull/{number}`, the spelling the readers of
+stored links accept. The stored pull request sent in another spelling is a
+repeat: it is not refused and the stored text stays; to rewrite a link stored
+in another spelling, clear it and set it again.
 
 **The number belongs to the link.** A new pull request URL sets the number it
 names, a `prNumber` has to be that number (`400 pr_number_mismatch`), and
@@ -578,6 +586,14 @@ task stay editable. The write of a changed link or number lands only while the
 task's `deliverableRepo` and the project's `githubRepo` are the ones it was
 checked against, else `409 conflict`. A finish that already merged the PR
 records it without that condition.
+
+**A merge needs a link of its repository.** `task_finish` with `autoMerge` (on
+a work or a review claim), `task_merge` and the GitHub merge route answer
+`400 cross_repo_pr_rejected`, with nothing reserved or sent, when the link the
+merge relies on (the one the request names, else the stored one) reads as a
+pull request of another repository than the project's. A stored link outside
+github.com, one that names no pull request and a missing one are not refused by
+this check. Merges of enrolled tasks keep their own check of the bound link.
 
 ### Cross-repo deliverable override (`deliverableRepo`)
 

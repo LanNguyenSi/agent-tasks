@@ -680,7 +680,23 @@ const MERGE_PATHS: MergePath[] = [
     okStatus: 200,
   },
 ];
+const CROSS_LINK = "https://github.com/other/repo/pull/1";
+
 describe.each(MERGE_PATHS)("$name reserves the task for the merge", (path) => {
+  it("refuses a stored link of another repository: nothing is reserved and GitHub is not called", async () => {
+    const { taskId } = await path.seed();
+    await db.task.update({ where: { id: taskId }, data: { prUrl: CROSS_LINK } });
+    // The real merge function; this is what GitHub would answer if it were called.
+    github.realStatus = 405;
+
+    const res = await path.run(taskId);
+
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "cross_repo_pr_rejected"]);
+    expect(github.githubCalls).toBe(0);
+    expect(releases.found).toEqual([]);
+    expect((await db.task.findUniqueOrThrow({ where: { id: taskId } })).status).not.toBe("done");
+  });
+
   it("holds the reservation (merging actor, fresh lease) while GitHub is called and clears it in the write that records the merge", async () => {
     const { taskId, holderUserId, holderAgentId } = await path.seed();
     let during: ReservationColumns | null = null;
@@ -950,6 +966,42 @@ function expectRefused(
   // And the merge went on to record itself.
   expect(result.mergeRes.status).toBe(200);
 }
+
+describe("work finish with autoMerge and the link of the task", () => {
+  const seedCrossLinked = async (overrides: Record<string, unknown> = {}) => {
+    await autonomousProject();
+    return seedTask({ status: "in_progress", claimedByUserId: authorId, claimedAt: new Date(), ...PR_FIELDS, prUrl: CROSS_LINK, ...overrides });
+  };
+
+  it("refuses the stored link of another repository when the request repeats it", async () => {
+    const taskId = await seedCrossLinked();
+    github.realStatus = 405;
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: CROSS_LINK });
+
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "cross_repo_pr_rejected"]);
+    expect(github.githubCalls).toBe(0);
+  });
+
+  it("merges by the link the request sends, not the stored one it replaces", async () => {
+    const taskId = await seedCrossLinked();
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: PR_FIELDS.prUrl });
+
+    expect(res.status).toBe(200);
+    expect(github.performPrMerge.mock.calls[0]![0]).toMatchObject({ prUrl: PR_FIELDS.prUrl });
+  });
+
+  it("still records a merge that was already made, whatever the stored link names", async () => {
+    const taskId = await seedCrossLinked({ autoMergeSha: "merged-before" });
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true });
+
+    expect(res.status).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", autoMergeSha: "merged-before" });
+    expect(github.githubCalls).toBe(0);
+  });
+});
 
 describe("claim and status writers refuse with 409 merge_in_progress while a merge holds the task", () => {
   async function reviewState(taskId: string) {
