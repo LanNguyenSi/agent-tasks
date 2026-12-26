@@ -185,7 +185,7 @@ transition independently.
 | Rule | Passes when | Fails when | Fix |
 | ---- | ----------- | ---------- | --- |
 | `branchPresent` | `task.branchName` is a non-empty string | branch missing | `PATCH /api/tasks/:id` with `branchName` |
-| `prPresent` | `task.prUrl` **and** `task.prNumber` are set | PR missing | `POST /api/github/pull-requests` (or `PATCH` the fields manually) |
+| `prPresent` | `task.prUrl` **and** `task.prNumber` are set | PR missing, or (on a task with a repository) a link outside github.com, which takes no number: see [Cross-repo hardening](#cross-repo-hardening) | `POST /api/github/pull-requests` (or `PATCH` the fields manually) |
 | `ciGreen` | Every check run on the PR's head commit is `success` / `neutral` / `skipped` | Any check is `failure` / `cancelled` / `timed_out` / `action_required` / `stale` / still running | Wait for CI, re-run a failing job, or admin-force the transition |
 | `prMerged` | The PR is in the closed-merged state (`state=closed` and `merged=true`) | PR is still open, was closed without merging, or GitHub/delegation errors | Merge the PR, or admin-force |
 
@@ -545,11 +545,39 @@ first (defense-in-depth). `emitTaskApprovedSignal` fires as usual.
 ### Cross-repo hardening
 
 `task_submit_pr` and `task_finish { prUrl }` both validate that the PR's
-`owner/repo` matches `project.githubRepo`. Mismatches are rejected with
+`owner/repo` matches `project.githubRepo` (or the task's override, below).
+Mismatches are rejected with
 `400 cross_repo_pr_rejected`. Server-side PR create and PR comment also refuse
 with `400 no_effective_repo` when no repo is set (see below). The `performPrMerge` helper derives
 `owner/repo` exclusively from the project — body-supplied values are
 ignored.
+
+**One reading of the link.** `task_finish`, `task_submit_pr`, both lanes of
+`PATCH /api/tasks/:id` and the direct writes of grounding-enrolled tasks read a
+`prUrl` with one parser (`backend/src/services/gates/pr-url.ts`), as a browser
+reads it, so they answer alike for every spelling of the host and the path.
+Owner and repository are compared without regard to case. A github.com URL has
+to be a pull request URL (`https://github.com/{owner}/{repo}/pull/{number}`,
+optionally with more path), with no percent-encoding up to the number and a
+number from 1 to 2147483647, else `400 invalid_pr_url`; this holds also when
+no repository is bound. `task_finish` and `task_submit_pr` take only github.com
+URLs, PATCH also URLs on other hosts.
+
+**The number belongs to the link.** A new pull request URL sets the number it
+names, a `prNumber` has to be that number (`400 pr_number_mismatch`), and
+`prUrl: null` clears it. A link outside github.com names no pull request: on a
+task with an effective repository a `prNumber` next to it is refused with
+`400 pr_number_mismatch`, and a new such link sent without one clears the
+stored number. A project with a repository whose pull requests live on another
+host can therefore not meet `prPresent` (or `ciGreen` and `prMerged`, which
+need a number too).
+
+**Only a change is judged.** A request that repeats the stored link and number,
+or names neither, is not refused because of them, so the other fields of an old
+task stay editable. The write of a changed link or number lands only while the
+task's `deliverableRepo` and the project's `githubRepo` are the ones it was
+checked against, else `409 conflict`. A finish that already merged the PR
+records it without that condition.
 
 ### Cross-repo deliverable override (`deliverableRepo`)
 
@@ -576,12 +604,13 @@ creation):
 
 - `task_finish { prUrl }` and `task_submit_pr`
 - `PATCH /api/tasks/:id` (`prUrl`), both the agent and the human lane
+- the direct writes of grounding-enrolled tasks (`PATCH` and `submit-pr`)
 - `POST /api/github/pull-requests` — validated against the requested
   `owner`/`repo` **before** the PR is created on GitHub
 - `POST /api/github/pull-requests/:n/comments`: validated against the
   requested `owner`/`repo` **before** the delegated token is looked up
 
-All six reject a mismatch with the same `400 cross_repo_pr_rejected` shape.
+All of them reject a mismatch with the same `400 cross_repo_pr_rejected` shape.
 
 **No effective repo (PR create and PR comment fail closed).** The two server-side
 routes act with the acting user's delegated GitHub token on a body-supplied
@@ -601,8 +630,8 @@ answers `409 precondition_failed`. Where Grounding is configured its refusal
 for the target keeps precedence over this 400 on the legacy handlers (for
 example `409 grounding_enrollment_required` for a repository-less task aimed
 at an enforced repository). The other write paths
-(`task_finish`, `task_submit_pr`, `PATCH /api/tasks/:id`) keep accepting any
-`prUrl` when no repo is bound. The MCP server has no teaching error for
+(`task_finish`, `task_submit_pr`, `PATCH /api/tasks/:id`) keep accepting a
+pull request of any repository when no repo is bound. The MCP server has no teaching error for
 `no_effective_repo` yet; clients see the backend `error` and `message`.
 
 **What stays forbidden**:

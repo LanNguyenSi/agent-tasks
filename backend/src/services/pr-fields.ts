@@ -4,9 +4,14 @@
  * use them.
  */
 import type { Actor } from "../types/auth.js";
+import { GroundingAdvanceRefused } from "./task-advance.js";
 import { isInitialState, isReviewState, isTerminalState, resolveEffectiveDefinition } from "./default-workflow.js";
-import { checkPrRepoMatchesProject, prRepoMatchesProjectRejectionMessage } from "./gates/pr-repo-matches-project.js";
-import { readPrUrl } from "./gates/pr-url.js";
+import {
+  checkPrRepoMatchesProject,
+  effectiveDeliverableRepo,
+  prRepoMatchesProjectRejectionMessage,
+} from "./gates/pr-repo-matches-project.js";
+import { readPrUrl, UNREADABLE_PR_URL_MESSAGE } from "./gates/pr-url.js";
 
 /** The PR fields an agent write sets, as the request names them. */
 export type PrFields = {
@@ -24,21 +29,39 @@ const refusal = (status: PrRefusal["status"], error: string, message: string): P
   body: { error, message },
 });
 
+/** The task columns the link and number rule reads. */
+export type PrLinkTask = {
+  prUrl: string | null;
+  prNumber: number | null;
+  deliverableRepo: string | null;
+  project: { githubRepo: string | null };
+};
+
+/** Whether the write sends a PR link or number other than the stored one. */
+export function changesPrLink(task: { prUrl: string | null; prNumber: number | null }, fields: PrFields): boolean {
+  return (
+    (fields.prUrl !== undefined && fields.prUrl !== task.prUrl) ||
+    (fields.prNumber !== undefined && fields.prNumber !== task.prNumber)
+  );
+}
+
+const unreadableUrl = () => refusal(400, "invalid_pr_url", UNREADABLE_PR_URL_MESSAGE);
+
 /**
  * Makes the PR number go with the URL the write leaves on the task. A new
  * GitHub pull URL carries its number, a number sent on its own must be the one
  * of the stored URL, and clearing the URL clears the number. A GitHub URL that
  * is not a readable pull request URL is refused. A URL on another host has no
- * number to compare with: a number is taken as sent, and a new such URL sent
- * without one clears the stored number.
+ * number to compare with: on a task with an effective repository a number next
+ * to it is refused, without one it is taken as sent, and a new such URL sent
+ * without a number clears the stored one.
  */
-export function matchPrNumber<F extends PrFields>(
+function matchPrNumber<F extends PrFields>(
   task: { prUrl: string | null },
   fields: F,
+  effectiveRepo: string | null,
 ): { ok: true; fields: F } | PrRefusal {
   const mismatch = (message: string) => refusal(400, "pr_number_mismatch", message);
-  // A write that names neither leaves the stored pair as it is.
-  if (fields.prUrl === undefined && fields.prNumber === undefined) return { ok: true, fields };
   if (fields.prUrl === null) {
     if (fields.prNumber != null) return mismatch("prNumber must be null or omitted when prUrl is cleared.");
     return { ok: true, fields: { ...fields, prNumber: null } };
@@ -46,15 +69,13 @@ export function matchPrNumber<F extends PrFields>(
   const url = fields.prUrl === undefined ? task.prUrl : fields.prUrl;
   if (!url) return { ok: true, fields };
   const reading = readPrUrl(url);
-  if (reading.kind === "unreadable") {
-    return refusal(
-      400,
-      "invalid_pr_url",
-      "A prUrl on github.com must be a pull request URL, https://github.com/{owner}/{repo}/pull/{number}, " +
-        "with a number from 1 to 2147483647.",
-    );
-  }
+  if (reading.kind === "unreadable") return unreadableUrl();
   if (reading.kind === "other_host") {
+    if (effectiveRepo && fields.prNumber != null) {
+      return mismatch(
+        `A prUrl outside github.com names no pull request of ${effectiveRepo}; send it without a prNumber.`,
+      );
+    }
     const newUrlAlone = url !== task.prUrl && fields.prNumber === undefined;
     return { ok: true, fields: newUrlAlone ? { ...fields, prNumber: null } : fields };
   }
@@ -62,6 +83,68 @@ export function matchPrNumber<F extends PrFields>(
     return mismatch(`prNumber does not match the pull request URL, which names number ${reading.number}.`);
   }
   return { ok: true, fields: fields.prUrl === undefined ? fields : { ...fields, prNumber: reading.number } };
+}
+
+/**
+ * The link and number rule of every write of `prUrl` or `prNumber`. Only a
+ * changed link or number is judged: a changed link goes through the
+ * cross-repository guard, and the pair the write leaves has to match
+ * (`matchPrNumber`). A request that repeats the stored values, or names
+ * neither, is not refused. Write the returned fields.
+ *
+ * `repeated` says what happens to a repeated link sent without a number:
+ * `derive` still sets the number it names (null for a cleared link), `leave`
+ * writes the fields as sent. `deliverableRepo` is the override the write leaves
+ * on the task, when that is not the stored one.
+ */
+export function judgePrLink<F extends PrFields>(
+  task: PrLinkTask,
+  fields: F,
+  { repeated, deliverableRepo = task.deliverableRepo }: { repeated: "derive" | "leave"; deliverableRepo?: string | null },
+): { ok: true; fields: F } | PrRefusal {
+  if (!changesPrLink(task, fields)) {
+    if (repeated === "leave" || fields.prUrl === undefined || fields.prNumber !== undefined) return { ok: true, fields };
+    if (fields.prUrl === null) return { ok: true, fields: { ...fields, prNumber: null } };
+    const reading = readPrUrl(fields.prUrl);
+    return { ok: true, fields: reading.kind === "pull" ? { ...fields, prNumber: reading.number } : fields };
+  }
+
+  // Cross-repo hardening (ADR-0010 §5b/§5c), against the task's effective
+  // deliverable repo; see gates/pr-repo-matches-project.ts.
+  if (fields.prUrl && fields.prUrl !== task.prUrl) {
+    const check = checkPrRepoMatchesProject(fields.prUrl, { deliverableRepo }, task.project);
+    if (!check.ok) {
+      if (check.reason === "unreadable") return unreadableUrl();
+      return refusal(
+        400,
+        "cross_repo_pr_rejected",
+        prRepoMatchesProjectRejectionMessage(check.prOwner, check.prRepo, check.projectRepo),
+      );
+    }
+  }
+
+  return matchPrNumber(task, fields, effectiveDeliverableRepo({ deliverableRepo }, task.project));
+}
+
+/**
+ * The WHERE condition of a write whose link was judged: it lands only while the
+ * task's deliverable repository and the project's repository are still the
+ * ones the link was checked against.
+ */
+export function prLinkReposWhere(task: { deliverableRepo: string | null; project: { githubRepo: string | null } }) {
+  return { deliverableRepo: task.deliverableRepo, project: { githubRepo: task.project.githubRepo } };
+}
+
+/**
+ * A `judgePrLink` refusal inside a Grounding transaction. It extends
+ * `GroundingAdvanceRefused` because that is the refusal the direct routes
+ * answer with its own status and body, so an enrolled task gets the same answer
+ * as the REST handlers give.
+ */
+export class GroundingPrLinkRefused extends GroundingAdvanceRefused {
+  constructor({ status, body }: PrRefusal) {
+    super({ status, body } as unknown as ConstructorParameters<typeof GroundingAdvanceRefused>[0]);
+  }
 }
 
 /**
@@ -117,17 +200,12 @@ export async function prClaimStateRefusal(
 /**
  * The rule for a write of the PR fields through POST /tasks/:id/submit-pr and
  * the agent lane of PATCH /tasks/:id: claim and state (`prClaimStateRefusal`),
- * a named GitHub pull URL points into the task's deliverable repository, and
- * URL and number match (`matchPrNumber`). `read` supplies the request's fields
+ * then link and number (`judgePrLink`). `read` supplies the request's fields
  * and runs only once claim and state allow the write.
  */
 export async function prFieldsRule<F extends PrFields>(
   db: Parameters<typeof resolveEffectiveDefinition>[1],
-  task: Parameters<typeof prClaimStateRefusal>[1] & {
-    prUrl: string | null;
-    deliverableRepo: string | null;
-    project: { githubRepo: string | null };
-  },
+  task: Parameters<typeof prClaimStateRefusal>[1] & PrLinkTask,
   actor: Actor,
   read: () => Promise<{ ok: true; fields: F } | PrRefusal>,
   branchNameOnly = false,
@@ -138,21 +216,5 @@ export async function prFieldsRule<F extends PrFields>(
   const input = await read();
   if (!input.ok) return input;
 
-  // Cross-repo hardening (ADR-0010 §5b/§5c), against the task's effective
-  // deliverable repo; see gates/pr-repo-matches-project.ts. The guard reads
-  // text, so a GitHub pull URL is handed to it in canonical form.
-  if (input.fields.prUrl) {
-    const reading = readPrUrl(input.fields.prUrl);
-    const judged = reading.kind === "pull" ? reading.canonicalUrl : input.fields.prUrl;
-    const crossRepo = checkPrRepoMatchesProject(judged, task, task.project);
-    if (!crossRepo.ok) {
-      return refusal(
-        400,
-        "cross_repo_pr_rejected",
-        prRepoMatchesProjectRejectionMessage(crossRepo.prOwner, crossRepo.prRepo, crossRepo.projectRepo),
-      );
-    }
-  }
-
-  return matchPrNumber(task, input.fields);
+  return judgePrLink(task, input.fields, { repeated: "derive" });
 }

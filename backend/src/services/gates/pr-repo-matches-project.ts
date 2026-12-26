@@ -23,6 +23,7 @@
  * `requireEffectiveRepo`.
  */
 import { parseOwnerRepo } from "../transition-rules.js";
+import { readPrUrl } from "./pr-url.js";
 import type { Gate } from "./types.js";
 import { GateCode } from "./types.js";
 
@@ -86,32 +87,37 @@ export function isForeignDeliverable(
   );
 }
 
+/** What `checkPrRepoMatchesProject` answers for a PR link. */
+export type PrLinkCheckResult = PrRepoMatchesProjectResult | { ok: false; reason: "unreadable" };
+
 /**
- * Parses `owner/repo` from `https://github.com/{owner}/{repo}/pull/{n}`
- * and compares against the task's effective deliverable repo (format
- * `owner/repo`). Both sides are lowercased so trivial capitalization
- * differences don't reject.
+ * Reads the link with `readPrUrl` and compares the repository it names against
+ * the task's effective deliverable repo (format `owner/repo`), without regard
+ * to case.
+ *
+ * A github.com URL that is not a readable pull request URL is refused
+ * (`unreadable`), bound repo or not.
  *
  * Returns `ok: true` when:
+ *   - the `prUrl` is on another host or is not a URL (no repository to
+ *     compare; the caller validates URL syntax upstream)
  *   - the effective repo is null (no binding to check against)
- *   - the `prUrl` does not match the github-URL shape (defensive: we
- *     only assert cross-repo here, not URL well-formedness — the caller
- *     validates URL syntax upstream)
- *   - the parsed effective repo is malformed (likewise defensive)
+ *   - the parsed effective repo is malformed (defensive)
  *   - both parse and match
  */
 export function checkPrRepoMatchesProject(
   prUrl: string,
   task: PrRepoMatchesProjectTask,
   project: PrRepoMatchesProjectProject,
-): PrRepoMatchesProjectResult {
+): PrLinkCheckResult {
+  const reading = readPrUrl(prUrl);
+  if (reading.kind === "unreadable") return { ok: false, reason: "unreadable" };
+  if (reading.kind === "other_host") return { ok: true };
+
   const effectiveRepo = effectiveDeliverableRepo(task, project);
   if (!effectiveRepo) return { ok: true };
 
-  const prMatch = prUrl.match(/github\.com\/([^/]+)\/([^/]+)\/pull\//);
-  if (!prMatch) return { ok: true };
-
-  return compareOwnerRepoAgainst(prMatch[1], prMatch[2], effectiveRepo);
+  return compareOwnerRepoAgainst(reading.owner, reading.repo, effectiveRepo);
 }
 
 /**
@@ -240,7 +246,7 @@ export const prRepoMatchesProjectGate: Gate = {
     return {
       active: false,
       because:
-        "Project has no linked GitHub repo; task_finish, submit_pr and tasks_update accept any PR URL, while pull_requests_create and PR comments are refused with no_effective_repo unless the task sets a deliverableRepo.",
+        "Project has no linked GitHub repo; task_finish, submit_pr and tasks_update accept a PR of any repository, while pull_requests_create and PR comments are refused with no_effective_repo unless the task sets a deliverableRepo.",
     };
   },
 };

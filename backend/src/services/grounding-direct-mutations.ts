@@ -4,7 +4,8 @@ import type { Actor } from "../types/auth.js";
 import { canonicalGroundingJson, GroundingAccessError, groundingAuthority, groundingWorkflow, type GroundingTask } from "./grounding-context.js";
 import { mutateGroundingRouteContext } from "./grounding-route-context.js";
 import { changesDirectContext, directPatchSchema } from "./grounding-direct-input.js";
-import { checkPrRepoMatchesProject } from "./gates/pr-repo-matches-project.js";
+import { githubPrUrlInput } from "./gates/pr-url.js";
+import { GroundingPrLinkRefused, judgePrLink } from "./pr-fields.js";
 import { groundingRouteTaskInclude } from "./grounding-route-effects.js";
 import { groundingTransaction, lockGroundingTask, assertNoGroundingReservation } from "./grounding-transaction.js";
 import { templateDataSchema, calculateConfidence, resolveEffectiveThreshold, resolveTriggeredRiskModifiers, combineEffectiveThreshold, type TemplateData, type TemplateFields } from "../lib/confidence.js";
@@ -14,7 +15,7 @@ import { resolveEnforcementMode } from "../lib/enforcement-mode.js";
 
 export const directRespecSchema = z.object({ description: z.string().trim().min(1).max(50000).optional(), templateData: templateDataSchema.refine(v => Object.keys(v).length > 0).optional() }).strict().refine(v => v.description !== undefined || v.templateData !== undefined);
 export const directAgentPatchSchema = directPatchSchema.pick({ branchName: true, prUrl: true, prNumber: true, result: true });
-export const directSubmitSchema = z.object({ branchName: z.string().min(1).max(255), prUrl: z.string().regex(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/), prNumber: z.number().int().positive() }).strict();
+export const directSubmitSchema = z.object({ branchName: z.string().min(1).max(255), prUrl: githubPrUrlInput, prNumber: z.number().int().positive() }).strict();
 export class GroundingHistoryRetained extends GroundingAccessError {
   constructor() { super("grounding_history_retained", 409); }
 }
@@ -50,10 +51,16 @@ export async function mutateDirectTask(client: PrismaClient, task: GroundingTask
     mutate: async (db, fresh) => {
       if ("status" in body && body.status !== undefined && body.status !== fresh.status) throw new GroundingAccessError("bad_state", 409);
       if ("deliverableRepo" in body && body.deliverableRepo !== undefined && !await groundingAuthority.hasRole(actor, fresh.projectId, "ADMIN", db)) throw new GroundingAccessError("forbidden", 403);
-      if (body.prUrl && !checkPrRepoMatchesProject(body.prUrl, { deliverableRepo: "deliverableRepo" in body && body.deliverableRepo !== undefined ? body.deliverableRepo : fresh.deliverableRepo }, fresh.project).ok) throw new GroundingAccessError("forbidden", 403);
-      const changed = changesDirectContext(fresh, body);
+      // The link and number rule of the REST writes, judged against the locked row.
+      const link = judgePrLink(fresh, body, {
+        repeated: actor.type === "agent" ? "derive" : "leave",
+        deliverableRepo: "deliverableRepo" in body && body.deliverableRepo !== undefined ? body.deliverableRepo : fresh.deliverableRepo,
+      });
+      if (!link.ok) throw new GroundingPrLinkRefused(link);
+      const fields = link.fields;
+      const changed = changesDirectContext(fresh, fields);
       const data: Prisma.TaskUpdateInput = {};
-      for (const [key, value] of Object.entries(body)) {
+      for (const [key, value] of Object.entries(fields)) {
         if (value === undefined || key === "status") continue;
         const previous = fresh[key as keyof GroundingTask];
         const before = previous instanceof Date ? previous.toISOString() : previous;
@@ -65,7 +72,7 @@ export async function mutateDirectTask(client: PrismaClient, task: GroundingTask
       const updated = Object.keys(data).length || record.workActors ? await db.task.update({ where: { id: task.id }, data: { ...data, ...record }, include: groundingRouteTaskInclude }) : await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });
       if (Object.keys(data).length) {
         const audit = async (action: string, payload: Prisma.InputJsonObject) => db.auditLog.create({ data: { taskId: task.id, projectId: fresh.projectId, actorId: actor.type === "human" ? actor.userId : null, action, payload } });
-        if (kind !== "patch") await audit(kind === "respec" ? "task.respec" : "task.pr_submitted", { actorType: actor.type, actorId: actor.type === "human" ? actor.userId : actor.tokenId, changes: Object.fromEntries(Object.keys(data).map(key => [key, { from: fresh[key as keyof GroundingTask], to: body[key as keyof typeof body] }])) as Prisma.InputJsonObject });
+        if (kind !== "patch") await audit(kind === "respec" ? "task.respec" : "task.pr_submitted", { actorType: actor.type, actorId: actor.type === "human" ? actor.userId : actor.tokenId, changes: Object.fromEntries(Object.keys(data).map(key => [key, { from: fresh[key as keyof GroundingTask], to: fields[key as keyof typeof fields] }])) as Prisma.InputJsonObject });
         if ("labels" in data) await audit("task.labels_changed", { from: fresh.labels, to: body.labels!, actorType: actor.type });
         if ("deliverableRepo" in data) await audit("task.deliverable_repo_changed", { from: fresh.deliverableRepo, to: body.deliverableRepo!, actorType: actor.type });
         if (body.prUrl && updated.deliverableRepo && updated.deliverableRepo !== fresh.project.githubRepo) await audit("task.foreign_pr_linked", { prUrl: body.prUrl, deliverableRepo: updated.deliverableRepo, projectRepo: fresh.project.githubRepo, actorType: actor.type, via: kind });

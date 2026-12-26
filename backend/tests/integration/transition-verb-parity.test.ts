@@ -725,7 +725,7 @@ describe("a task enrolled in Grounding", () => {
     { name: "an agent that patches the PR url is recorded", by: worker, method: "PATCH", body: { prUrl: "https://github.com/acme/repo/pull/42" }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the branch is recorded", by: worker, method: "PATCH", body: { branchName: "branch" }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches only the result is not recorded", by: worker, method: "PATCH", body: { result: "notes" }, code: 200, status: "in_progress", workers: [] },
-    { name: "a human who patches the PR number is not recorded", by: human, method: "PATCH", body: { prNumber: 43 }, code: 200, status: "in_progress", workers: [] },
+    { name: "a human who patches the PR number is not recorded", by: human, method: "PATCH", body: { prNumber: 42 }, task: { prNumber: null }, code: 200, status: "in_progress", workers: [] },
   ];
 
   it.each(ROWS)("$name", async (row) => {

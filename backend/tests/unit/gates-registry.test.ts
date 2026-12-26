@@ -227,13 +227,13 @@ describe("pr-repo-matches-project check", () => {
       noOverride,
       project,
     );
-    expect(r.ok).toBe(false);
-    if (!r.ok) {
-      expect(r.reason).toBe("cross_repo");
-      expect(r.prOwner).toBe("someone-else");
-      expect(r.prRepo).toBe("their-repo");
-      expect(r.projectRepo).toBe("LanNguyenSi/agent-tasks");
-    }
+    expect(r).toEqual({
+      ok: false,
+      reason: "cross_repo",
+      prOwner: "someone-else",
+      prRepo: "their-repo",
+      projectRepo: "LanNguyenSi/agent-tasks",
+    });
   });
 
   it("passes through non-PR URLs (URL validation belongs upstream)", () => {
@@ -252,6 +252,24 @@ describe("pr-repo-matches-project check", () => {
     ).toEqual({ ok: true });
   });
 
+  // The guard parses the URL itself, so no caller has to hand it a rewritten one.
+  it.each([
+    "HTTPS://GitHub.COM/other/repo/pull/1",
+    "https://github.com./other/repo/pull/1",
+    "https://github.com:443/other/repo/pull/1",
+    "https://github.com\\other\\repo\\pull\\1",
+    "https://github.com/LanNguyenSi/agent-tasks/../../other/repo/pull/1",
+  ])("rejects another repository spelled %j", (url) => {
+    expect(checkPrRepoMatchesProject(url, noOverride, project)).toMatchObject({ reason: "cross_repo", prOwner: "other", prRepo: "repo" });
+  });
+
+  it.each([project, { githubRepo: null }])("refuses a github.com URL that names no pull request (project repo $githubRepo)", (bound) => {
+    expect(checkPrRepoMatchesProject("https://github.com/LanNguyenSi/agent-tasks/issues/1", noOverride, bound)).toEqual({
+      ok: false,
+      reason: "unreadable",
+    });
+  });
+
   // ADR-0010 §5c: task.deliverableRepo overrides which repo the guard
   // compares against.
   it("compares against task.deliverableRepo, not project.githubRepo, when the override is set", () => {
@@ -260,10 +278,7 @@ describe("pr-repo-matches-project check", () => {
       { deliverableRepo: "foreign-org/foreign-repo" },
       project,
     );
-    expect(r.ok).toBe(false);
-    if (!r.ok) {
-      expect(r.projectRepo).toBe("foreign-org/foreign-repo");
-    }
+    expect(r).toMatchObject({ ok: false, projectRepo: "foreign-org/foreign-repo" });
   });
 
   it("accepts a PR matching the deliverableRepo override even though it mismatches project.githubRepo", () => {

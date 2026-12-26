@@ -1603,7 +1603,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   it("PATCH that sets the PR number and approves in one write pins the number it sets", async () => {
     await noLockProject();
     const id = await seedUnlocked();
-    expect((await send(author, "PATCH", `/tasks/${id}`, { status: "done", prNumber: 2 })).status).toBe(200);
+    const prUrl = "https://github.com/acme/thing/pull/2";
+    expect((await send(author, "PATCH", `/tasks/${id}`, { status: "done", prUrl, prNumber: 2 })).status).toBe(200);
     expect(await rowOf(id)).toMatchObject({ prNumber: 2, reviewedPrNumber: 2, reviewedHeadSha: HEAD });
   });
   it("PATCH that clears the deliverable repository and approves in one write reads the head in the project's repository", async () => {

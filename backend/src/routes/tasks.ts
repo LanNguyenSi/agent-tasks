@@ -116,7 +116,8 @@ import {
 import { findDelegationUser } from "../services/github-delegation.js";
 import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { GITHUB_BACKED_RULES, parseOwnerRepo } from "../services/transition-rules.js";
-import { prFieldsRule, type PrFields } from "../services/pr-fields.js";
+import { changesPrLink, judgePrLink, prFieldsRule, prLinkReposWhere, type PrFields } from "../services/pr-fields.js";
+import { githubPrUrlInput } from "../services/gates/pr-url.js";
 import { performPrMerge, type BeforeGithubMerge, type MergeResult } from "../services/github-merge.js";
 import { groundingRemoteGuardFor } from "../services/grounding-scope.js";
 import {
@@ -151,8 +152,6 @@ import {
   distinctReviewerRejectionMessage,
   checkSelfMergeGate,
   selfMergeRejectionMessage,
-  checkPrRepoMatchesProject,
-  prRepoMatchesProjectRejectionMessage,
   effectiveDeliverableRepo,
   isForeignDeliverable,
   checkTaskStatusForMerge,
@@ -2736,7 +2735,7 @@ async function writePrFields(
   };
   const worksOnPr = fields.branchName !== undefined || fields.prUrl !== undefined || fields.prNumber !== undefined;
   const written = await prisma.task.updateMany({
-    where: taskStatusCasWhere(task, previous),
+    where: taskStatusCasWhere(task, { ...previous, ...(changesPrLink(task, fields) ? prLinkReposWhere(task) : {}) }),
     data: { ...fields, ...(worksOnPr ? recordWorkActors(task, actor) : {}) },
   });
   if (written.count === 0) {
@@ -3190,13 +3189,7 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
 
 const finishWorkSchema = z.object({
   result: z.string().max(5000).optional(),
-  prUrl: z
-    .string()
-    .regex(
-      /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?$/,
-      "prUrl must be a github.com pull request URL",
-    )
-    .optional(),
+  prUrl: githubPrUrlInput.optional(),
   autoMerge: z.boolean().optional(),
   mergeMethod: z.enum(["squash", "merge", "rebase"]).optional().default("squash"),
 });
@@ -3225,12 +3218,7 @@ const submitPrSchema = z.object({
     .trim()
     .min(1, "branchName must not be empty")
     .max(255, "branchName must be at most 255 characters"),
-  prUrl: z
-    .string()
-    .regex(
-      /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?$/,
-      "prUrl must be a github.com pull request URL",
-    ),
+  prUrl: githubPrUrlInput,
   prNumber: z.number().int().positive(),
 });
 
@@ -4212,34 +4200,17 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     }
   }
 
-  // Cross-repo validation on prUrl payload (ADR-0010 §5b/§5c). Shared gate —
-  // same logic is used by submit-pr below. See services/gates/. Compares
-  // against the task's EFFECTIVE deliverable repo (task.deliverableRepo when
-  // set, else project.githubRepo).
-  if (prUrl) {
-    const crossRepo = checkPrRepoMatchesProject(prUrl, task, task.project);
-    if (!crossRepo.ok) {
-      return c.json(
-        {
-          error: "cross_repo_pr_rejected",
-          message: prRepoMatchesProjectRejectionMessage(
-            crossRepo.prOwner,
-            crossRepo.prRepo,
-            crossRepo.projectRepo,
-          ),
-        },
-        400,
-      );
-    }
-  }
-
-  // Extract PR number from URL if provided. Done once, up-front, so both
-  // the gate context and the DB write see the same value.
+  // Link and number of a prUrl payload, the same rule as submit-pr and PATCH
+  // (services/pr-fields.ts). Done once, up-front, so both the gate context and
+  // the DB write see the same number.
   let prNumber: number | null = null;
   if (prUrl) {
-    const match = prUrl.match(/\/pull\/(\d+)/);
-    if (match) prNumber = Number.parseInt(match[1], 10);
+    const link = judgePrLink(task, { prUrl }, { repeated: "derive" });
+    if (!link.ok) return c.json(link.body, link.status);
+    prNumber = (link.fields as PrFields).prNumber ?? null;
   }
+  // A new link was checked against these repositories; the write needs them unchanged.
+  const linkReposWhere = changesPrLink(task, { prUrl }) ? prLinkReposWhere(task) : undefined;
 
   // Transition gates (branchPresent / prPresent / ciGreen / prMerged).
   // When autoMerge is requested, strip prMerged from the pre-check.
@@ -4393,7 +4364,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     targetStatus,
     taskInclude,
     workAutoMergeSha !== null ? { sha: workAutoMergeSha, via: "task_finish_auto_merge" } : null,
-    workPin ? { prNumber: task.prNumber } : undefined,
+    { ...linkReposWhere, ...(workPin ? { prNumber: task.prNumber } : {}) },
   );
   if (!workWrite.ok) return workWrite.response;
   const updated = workWrite.task;
@@ -5722,7 +5693,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
     return c.json({ error: "bad_request", message: "Validation failed", details: parsed.error.flatten() }, 400);
   }
 
-  const body = parsed.data;
+  let body = parsed.data;
 
   // An explicit status that changes the task must be a state of the task's
   // effective workflow or "backlog" / "abandoned" (the two names that sit
@@ -5756,28 +5727,20 @@ taskRouter.patch("/tasks/:id", async (c) => {
     }
   }
 
-  // Cross-repo guard, human lane. Uses the PATCH-payload deliverableRepo
-  // when this same call is also changing it, so a same-call "set override +
-  // link foreign prUrl" doesn't spuriously reject against the stale value.
-  if (body.prUrl) {
-    const pendingTask = {
-      deliverableRepo: body.deliverableRepo !== undefined ? body.deliverableRepo : task.deliverableRepo,
-    };
-    const crossRepo = checkPrRepoMatchesProject(body.prUrl, pendingTask, task.project);
-    if (!crossRepo.ok) {
-      return c.json(
-        {
-          error: "cross_repo_pr_rejected",
-          message: prRepoMatchesProjectRejectionMessage(
-            crossRepo.prOwner,
-            crossRepo.prRepo,
-            crossRepo.projectRepo,
-          ),
-        },
-        400,
-      );
-    }
-  }
+  // Link and number, human lane: the same rule as the agent writes. Uses the
+  // PATCH-payload deliverableRepo when this same call is also changing it, so a
+  // same-call "set override + link foreign prUrl" doesn't spuriously reject
+  // against the stale value. A repeated link or number is left alone.
+  const link = judgePrLink(task, body, {
+    repeated: "leave",
+    deliverableRepo: body.deliverableRepo !== undefined ? body.deliverableRepo : task.deliverableRepo,
+  });
+  if (!link.ok) return c.json(link.body, link.status);
+  body = link.fields;
+  // A repeated link and number are not written back. A changed one lands only
+  // while the stored pair and the repositories it was checked against are unchanged.
+  const linkChanged = changesPrLink(task, body);
+  const linkWhere = linkChanged ? { prUrl: task.prUrl, prNumber: task.prNumber, ...prLinkReposWhere(task) } : {};
 
   // ── Human status write: full workflow-engine enforcement, parity with
   // POST /tasks/:id/transition ────────────────────────────────────────────
@@ -6140,8 +6103,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
       ...(body.status !== undefined ? { status: body.status, ...STATUS_VERSION_BUMP } : {}),
       ...(body.dueAt !== undefined ? { dueAt: body.dueAt ? new Date(body.dueAt) : null } : {}),
       ...(body.branchName !== undefined ? { branchName: body.branchName } : {}),
-      ...(body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
-      ...(body.prNumber !== undefined ? { prNumber: body.prNumber } : {}),
+      ...(linkChanged && body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
+      ...(linkChanged && body.prNumber !== undefined ? { prNumber: body.prNumber } : {}),
       ...(body.result !== undefined ? { result: body.result } : {}),
       ...(body.templateData !== undefined ? { templateData: body.templateData === null ? Prisma.JsonNull : body.templateData } : {}),
       ...(body.externalRef !== undefined ? { externalRef: body.externalRef } : {}),
@@ -6161,7 +6124,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
         },
         mutate: async (db, lockedTask) => {
           const value = await db.task.updateMany({
-            where: withNoLiveMergeReservation({ id: lockedTask.id, status: "abandoned", statusVersion: task.statusVersion, claimedByUserId: null, claimedByAgentId: null, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
+            where: withNoLiveMergeReservation({ id: lockedTask.id, status: "abandoned", statusVersion: task.statusVersion, claimedByUserId: null, claimedByAgentId: null, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, ...linkWhere }),
             data: patchData,
           });
           return { value, changed: value.count === 1 };
@@ -6190,7 +6153,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
         },
         mutate: async (db, lockedTask) => {
           const value = await db.task.updateMany({
-            where: withNoLiveMergeReservation({ id: lockedTask.id, status: "open", statusVersion: task.statusVersion, claimedByUserId: null, claimedByAgentId: null, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
+            where: withNoLiveMergeReservation({ id: lockedTask.id, status: "open", statusVersion: task.statusVersion, claimedByUserId: null, claimedByAgentId: null, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, ...linkWhere }),
             data: patchData,
           });
           return { value, changed: value.count === 1 };
@@ -6209,7 +6172,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
       // round trip, matches zero rows, so the stale transition answers 409 and
       // leaves the row alone instead of writing over the newer state.
       const written = await prisma.task.updateMany({
-        where: taskStatusCasWhere(task, approvalPin ? { prNumber: task.prNumber } : undefined),
+        where: taskStatusCasWhere(task, { ...linkWhere, ...(approvalPin ? { prNumber: task.prNumber } : {}) }),
         data: patchData,
       });
       if (written.count === 0) return conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE);
@@ -6217,11 +6180,14 @@ taskRouter.patch("/tasks/:id", async (c) => {
       updated = await prisma.task.findUnique({ where: { id: task.id }, include: taskInclude });
       if (!updated) return notFound(c);
     } else {
-      updated = await prisma.task.update({ where: { id: task.id }, data: patchData, include: taskInclude });
+      updated = await prisma.task.update({ where: { id: task.id, ...linkWhere }, data: patchData, include: taskInclude });
     }
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
       return conflict(c, `A task with externalRef "${body.externalRef}" already exists in this project`);
+    }
+    if (linkChanged && e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") {
+      return conflict(c, "Task changed before the request completed; reload the task and retry");
     }
     throw e;
   }

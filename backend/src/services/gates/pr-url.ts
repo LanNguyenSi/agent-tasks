@@ -1,12 +1,19 @@
+import { httpUrl } from "../../lib/url-guard.js";
+
 /** What a `prUrl` names, read as a browser reads the link. */
 export type PrUrlReading =
   | { kind: "other_host" }
   | { kind: "unreadable" }
-  | { kind: "pull"; number: number; canonicalUrl: string };
+  | { kind: "pull"; owner: string; repo: string; number: number };
+
+/** Answer text for a github.com URL that `readPrUrl` cannot read. */
+export const UNREADABLE_PR_URL_MESSAGE =
+  "A prUrl on github.com must be a pull request URL, https://github.com/{owner}/{repo}/pull/{number}, " +
+  "with a number from 1 to 2147483647.";
 
 /**
- * The one parse of a `prUrl`. On the GitHub host (any spelling the URL parser
- * resolves to github.com or www.github.com) the path has to be
+ * The one parse of a `prUrl` a request sends. On the GitHub host (any spelling
+ * the URL parser resolves to github.com or www.github.com) the path has to be
  * /{owner}/{repo}/pull/{number}, with single slashes, no percent-encoding up to
  * the number and a number that fits the column; anything else there is
  * unreadable. Text that is not a URL, or a URL on another host, is left alone.
@@ -23,5 +30,15 @@ export function readPrUrl(url: string): PrUrlReading {
   const number = Number(digits);
   // The column is a 32-bit integer.
   if (number < 1 || number > 2_147_483_647) return { kind: "unreadable" };
-  return { kind: "pull", number, canonicalUrl: `https://github.com/${owner}/${repo}/pull/${number}` };
+  return { kind: "pull", owner, repo, number };
 }
+
+/**
+ * The `prUrl` of the verbs that submit a pull request (finish and submit-pr):
+ * an http(s) URL on the GitHub host. Whether it is a readable pull request URL
+ * is answered by the guard, the same way for every write path.
+ */
+export const githubPrUrlInput = httpUrl().refine(
+  (url) => readPrUrl(url).kind !== "other_host",
+  "prUrl must be a github.com pull request URL",
+);
