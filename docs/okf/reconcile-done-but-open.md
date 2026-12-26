@@ -87,7 +87,7 @@ merge SHA permits creating a historical decision. Configured fresh remote
 merge requests without enrollment return `409 grounding_enrollment_required`
 from the router only when the task's own project is selected by
 `creationPolicy` (`grounding-task-completion.ts:118`,
-`routes/grounding-github.ts:142`); otherwise, including without an operation
+`routes/grounding-github.ts:143`); otherwise, including without an operation
 key, the untouched request reaches the legacy handler. That handler is
 unchanged except for a target check at its effect boundary: with configuration
 enabled, `performPrMerge` checks the exact repository and PR number right
@@ -109,7 +109,7 @@ renamed or transferred repository) is answered with
 The configured GitHub create and merge routes check the caller's project
 access with the legacy rule right after the task lookup, before any Grounding
 read or lock (`routes/grounding-github.ts:82`,
-`routes/grounding-github.ts:130`), so a caller without access gets the legacy
+`routes/grounding-github.ts:131`), so a caller without access gets the legacy
 handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are

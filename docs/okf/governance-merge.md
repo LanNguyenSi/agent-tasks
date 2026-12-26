@@ -133,11 +133,11 @@ Configured fresh remote merges on an unprovisioned task require explicit
 server enrollment when the task's own project is selected by `creationPolicy`
 at startup: task merge, GitHub merge and finish with `autoMerge` then return
 `409 grounding_enrollment_required` (`grounding-task-completion.ts:118`,
-`routes/grounding-github.ts:142`). The routers make only that exact decision,
+`routes/grounding-github.ts:143`). The routers make only that exact decision,
 after admission, task lookup, the caller's access, durable keyed history and
 enrollment mode; outside the scope the untouched request reaches the legacy
 handler, including without an operation key
-(`grounding-task-completion.ts:122`, `routes/grounding-github.ts:141`). The
+(`grounding-task-completion.ts:122`, `routes/grounding-github.ts:142`). The
 legacy governance gates above are unchanged and run first. The legacy merge
 path is unchanged except for a target check at its effect boundary: with
 configuration enabled, `performPrMerge` checks the exact repository and PR
@@ -150,7 +150,7 @@ refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:320`, `routes/github.ts:1045`). The check
+(`routes/github.ts:320`, `routes/github.ts:1046`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -172,13 +172,13 @@ ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
 `redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:348`,
-`backend/src/routes/github.ts:1055`), and a GitHub redirect (a renamed or transferred
+`backend/src/routes/github.ts:1056`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
 followed (`services/github-merge.ts:229`, `routes/github.ts:363`,
-`routes/github.ts:1068`). The configured GitHub create and merge
+`routes/github.ts:1069`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
-`routes/grounding-github.ts:130`), so a caller without access gets the legacy
+`routes/grounding-github.ts:131`), so a caller without access gets the legacy
 handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are

@@ -119,16 +119,16 @@ project is in the configured `creationPolicy` scope): a fresh remote operation
 (task merge, GitHub merge, finish with `autoMerge`) on an unenrolled task in
 that scope returns `409 grounding_enrollment_required` before any remote
 effect rather than falling back to the unprovisioned handler
-(`grounding-task-completion.ts:118`, `routes/grounding-github.ts:142`), and
+(`grounding-task-completion.ts:118`, `routes/grounding-github.ts:143`), and
 outside it the untouched request falls back to the unprovisioned handler,
 including without an operation key (`grounding-task-completion.ts:122`,
-`routes/grounding-github.ts:141`). The unprovisioned handler's transition
+`routes/grounding-github.ts:142`). The unprovisioned handler's transition
 gates run as before; the handler is unchanged except for a target check at its
 effect boundary (`grounding-scope.ts:103`): with configuration enabled,
 `performPrMerge` checks the exact repository and PR number right before the
 GitHub merge call (`services/github-merge.ts:164`), and the legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:320`, `routes/github.ts:1045`). The check refuses with
+(`routes/github.ts:320`, `routes/github.ts:1046`). The check refuses with
 `409 grounding_enrollment_required` a repository string that is not exactly
 canonical, an enforced repository, a protected/`EXTERNAL_V1`/bound/held task's
 PR (including such a task whose own repository string is not canonical and
@@ -147,10 +147,10 @@ by the check. With configuration enabled a GitHub redirect on any of the
 three legacy writes (a renamed or transferred repository) is answered with
 `409 github_redirect_refused` instead of being followed
 (`services/github-merge.ts:229`, `routes/github.ts:363`,
-`routes/github.ts:1068`). The configured GitHub create and merge routes check
+`routes/github.ts:1069`). The configured GitHub create and merge routes check
 the caller's project access with the legacy rule right after the task lookup,
 before any Grounding read or lock (`routes/grounding-github.ts:82`,
-`routes/grounding-github.ts:130`), so a caller without access gets the legacy
+`routes/grounding-github.ts:131`), so a caller without access gets the legacy
 handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are
