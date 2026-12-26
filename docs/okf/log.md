@@ -1,3 +1,5 @@
+- 2026-12-26T18:24:23Z, An agent moves an enrolled task and writes its PR fields under the claim rules of the task router; the docs were read against the change, claims that named the old limit were corrected with it. Re-stamped: architecture.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
+
 - 2026-12-26T15:11:07Z, The create route keeps its reservation condition at the write and a comment on stored answers changed; no claim changed. Re-stamped: architecture.md, backend.md, governance-merge.md, permissions-model.md, signals-and-notification-delivery.md, workflow-gates.md.
 
 - 2026-12-26T15:00:04Z, The create route and the opened webhook write a task's PR fields under the shared rule; the docs that name them were read against the change and re-stamped. Re-stamped: architecture.md, auth.md, backend.md, claim-model.md, cli.md, governance-merge.md, mcp-server.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
