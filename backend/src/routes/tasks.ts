@@ -116,6 +116,7 @@ import {
 import { findDelegationUser } from "../services/github-delegation.js";
 import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { GITHUB_BACKED_RULES, parseOwnerRepo } from "../services/transition-rules.js";
+import { prFieldsRule, type PrFields } from "../services/pr-fields.js";
 import { performPrMerge, type BeforeGithubMerge, type MergeResult } from "../services/github-merge.js";
 import { groundingRemoteGuardFor } from "../services/grounding-scope.js";
 import {
@@ -2706,177 +2707,6 @@ function reviewExitRefusal(
   );
 }
 
-/** The PR fields an agent write sets, as the request names them. */
-type PrFields = {
-  branchName?: string | null;
-  prUrl?: string | null;
-  prNumber?: number | null;
-  result?: string | null;
-};
-
-/** What a `prUrl` names, read as a browser reads the link. */
-type PrUrlReading =
-  | { kind: "other_host" }
-  | { kind: "unreadable" }
-  | { kind: "pull"; number: number; canonicalUrl: string };
-
-/**
- * The one parse of a `prUrl`. On the GitHub host (any spelling the URL parser
- * resolves to github.com or www.github.com) the path has to be
- * /{owner}/{repo}/pull/{number}, with single slashes, no percent-encoding up to
- * the number and a number that fits the column; anything else there is
- * unreadable. Text that is not a URL, or a URL on another host, is left alone.
- */
-function readPrUrl(url: string): PrUrlReading {
-  if (!URL.canParse(url)) return { kind: "other_host" };
-  // The parser lower-cases the host of an http(s) URL; a trailing dot stays.
-  const { hostname, pathname } = new URL(url);
-  const host = hostname.replace(/\.$/, "");
-  if (host !== "github.com" && host !== "www.github.com") return { kind: "other_host" };
-  const path = pathname.match(/^\/([^/%]+)\/([^/%]+)\/pull\/(\d+)(?:\/.*)?$/);
-  if (!path) return { kind: "unreadable" };
-  const [, owner, repo, digits] = path;
-  const number = Number(digits);
-  // The column is a 32-bit integer.
-  if (number < 1 || number > 2_147_483_647) return { kind: "unreadable" };
-  return { kind: "pull", number, canonicalUrl: `https://github.com/${owner}/${repo}/pull/${number}` };
-}
-
-type PrNumberRefusal = { ok: false; error: "pr_number_mismatch" | "invalid_pr_url"; message: string };
-
-/**
- * Makes the PR number go with the URL the write leaves on the task. A new
- * GitHub pull URL carries its number, a number sent on its own must be the one
- * of the stored URL, and clearing the URL clears the number. A GitHub URL that
- * is not a readable pull request URL is refused. A URL on another host has no
- * number to compare with: a number is taken as sent, and a new such URL sent
- * without one clears the stored number.
- */
-function matchPrNumber<F extends PrFields>(
-  task: { prUrl: string | null },
-  fields: F,
-): { ok: true; fields: F } | PrNumberRefusal {
-  const mismatch = (message: string): PrNumberRefusal => ({ ok: false, error: "pr_number_mismatch", message });
-  // A write that names neither leaves the stored pair as it is.
-  if (fields.prUrl === undefined && fields.prNumber === undefined) return { ok: true, fields };
-  if (fields.prUrl === null) {
-    if (fields.prNumber != null) return mismatch("prNumber must be null or omitted when prUrl is cleared.");
-    return { ok: true, fields: { ...fields, prNumber: null } };
-  }
-  const url = fields.prUrl === undefined ? task.prUrl : fields.prUrl;
-  if (!url) return { ok: true, fields };
-  const reading = readPrUrl(url);
-  if (reading.kind === "unreadable") {
-    return {
-      ok: false,
-      error: "invalid_pr_url",
-      message:
-        "A prUrl on github.com must be a pull request URL, https://github.com/{owner}/{repo}/pull/{number}, " +
-        "with a number from 1 to 2147483647.",
-    };
-  }
-  if (reading.kind === "other_host") {
-    const newUrlAlone = url !== task.prUrl && fields.prNumber === undefined;
-    return { ok: true, fields: newUrlAlone ? { ...fields, prNumber: null } : fields };
-  }
-  if (fields.prNumber !== undefined && fields.prNumber !== reading.number) {
-    return mismatch(`prNumber does not match the pull request URL, which names number ${reading.number}.`);
-  }
-  return { ok: true, fields: fields.prUrl === undefined ? fields : { ...fields, prNumber: reading.number } };
-}
-
-/**
- * The rule for a write of the PR fields through POST /tasks/:id/submit-pr and
- * the agent lane of PATCH /tasks/:id: the caller holds the work claim, the task
- * is in a work state (known to the workflow, not initial, review-like or
- * terminal), a named GitHub pull URL points into the task's deliverable
- * repository, and URL and number match (`matchPrNumber`). `read` supplies the
- * request's fields and runs only once claim and state allow the write. Write
- * the returned fields with `writePrFields`.
- *
- * One exception, `branchNameOnly` (the agent PATCH that names `branchName` and
- * none of the other fields): on a task in the initial state on which no other
- * actor holds the work claim, claim and state are not asked, so that a start
- * edge gated on `branchPresent` can be met before the claim.
- */
-async function prFieldsRule<F extends PrFields>(
-  c: Context,
-  task: GateTask & {
-    status: string;
-    projectId: string;
-    prUrl: string | null;
-    workflowId: string | null;
-    workflow?: { definition: unknown } | null;
-    deliverableRepo: string | null;
-    project: { githubRepo: string | null };
-  },
-  actor: Actor,
-  read: () => Promise<{ ok: true; fields: F } | { ok: false; response: Response }>,
-  branchNameOnly = false,
-): Promise<{ ok: true; fields: F } | { ok: false; response: Response }> {
-  const refuse = (response: Response) => ({ ok: false as const, response });
-  const definition = await resolveEffectiveDefinition(task, prisma);
-  const holdsWork = heldClaims(task, actor).work;
-  const unclaimed = !task.claimedByUserId && !task.claimedByAgentId;
-  const branchBeforeClaim =
-    branchNameOnly && isInitialState(definition, task.status) && (holdsWork || unclaimed);
-
-  if (!branchBeforeClaim) {
-    // Review-claim holders cannot write these fields; they review.
-    if (!holdsWork) {
-      return refuse(
-        forbidden(c, "You do not hold a work claim on this task. Call task_start to claim it before task_submit_pr."),
-      );
-    }
-    const badState = (message: string) => refuse(c.json({ error: "bad_state", message }, 409));
-    if (!definition.states.some((s) => s.name === task.status)) {
-      return badState(`Task state '${task.status}' is not defined in the effective workflow.`);
-    }
-    if (isTerminalState(definition, task.status)) {
-      return badState(`Cannot submit a PR on a task in terminal state '${task.status}'.`);
-    }
-    if (isInitialState(definition, task.status)) {
-      return badState(`A task in initial state '${task.status}' takes no write of branch, PR or result fields.`);
-    }
-    if (isReviewState(definition, task.status)) {
-      return badState(
-        `A task in review state '${task.status}' takes no write of branch, PR or result fields. A request for changes moves it back to a work state.`,
-      );
-    }
-  }
-
-  const input = await read();
-  if (!input.ok) return input;
-
-  // Cross-repo hardening (ADR-0010 §5b/§5c), against the task's effective
-  // deliverable repo; see services/gates/pr-repo-matches-project.ts. The guard
-  // reads text, so a GitHub pull URL is handed to it in canonical form.
-  if (input.fields.prUrl) {
-    const reading = readPrUrl(input.fields.prUrl);
-    const judged = reading.kind === "pull" ? reading.canonicalUrl : input.fields.prUrl;
-    const crossRepo = checkPrRepoMatchesProject(judged, task, task.project);
-    if (!crossRepo.ok) {
-      return refuse(
-        c.json(
-          {
-            error: "cross_repo_pr_rejected",
-            message: prRepoMatchesProjectRejectionMessage(
-              crossRepo.prOwner,
-              crossRepo.prRepo,
-              crossRepo.projectRepo,
-            ),
-          },
-          400,
-        ),
-      );
-    }
-  }
-
-  const matched = matchPrNumber(task, input.fields);
-  if (!matched.ok) return refuse(c.json({ error: matched.error, message: matched.message }, 400));
-  return matched;
-}
-
 /**
  * The write behind `prFieldsRule`. It lands only while the row still has the
  * status, status version and claims the rule read and the field values the
@@ -4849,15 +4679,15 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
   // The work claim, a work state, the cross-repo guard and a number matching
   // the URL, shared with the agent lane of PATCH. A task in review takes no new
   // PR link: a request for changes moves it back to a work state first.
-  const ruled = await prFieldsRule(c, task, actor, async () => {
+  const ruled = await prFieldsRule(prisma, task, actor, async () => {
     const rawBody = await c.req.json().catch(() => ({}));
     const parsed = submitPrSchema.safeParse(rawBody);
     if (!parsed.success) {
-      return { ok: false, response: c.json({ error: "bad_request", message: parsed.error.message }, 400) };
+      return { ok: false, status: 400, body: { error: "bad_request", message: parsed.error.message } };
     }
     return { ok: true, fields: parsed.data };
   });
-  if (!ruled.ok) return ruled.response;
+  if (!ruled.ok) return c.json(ruled.body, ruled.status);
   const { branchName, prUrl, prNumber } = ruled.fields;
 
   const groundingMode = await selectGroundingRouteContext(prisma, { taskId: task.id, projectId: task.projectId });
@@ -5873,8 +5703,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
       body.prUrl === undefined &&
       body.prNumber === undefined &&
       body.result === undefined;
-    const ruled = await prFieldsRule(c, task, actor, async () => ({ ok: true, fields: body }), branchNameOnly);
-    if (!ruled.ok) return ruled.response;
+    const ruled = await prFieldsRule(prisma, task, actor, async () => ({ ok: true, fields: body }), branchNameOnly);
+    if (!ruled.ok) return c.json(ruled.body, ruled.status);
     const written = await writePrFields(c, actor, task, ruled.fields, "patch");
     if (!written.ok) return written.response;
 
