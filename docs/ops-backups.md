@@ -55,11 +55,10 @@ file from its own path, so it can be started from any directory.
   leaves that directory behind, and the message names it. When no
   `backup.sh` is running, move any `previous-*` file in it back to
   `$BACKUP_DIR` under its name without `previous-`, then remove the
-  directory. A `previous-db-*` alone is moved back too. One exception: a
-  `previous-uploads-*` without its `previous-db-*`, while `$BACKUP_DIR` has
-  the `uploads-*.tgz` of that date, is a leftover of a run killed after it
-  published the new pair. Do not move it back, that would pair the new dump
-  with the old archive.
+  directory. One exception: when it is the only `previous-*` file
+  and `$BACKUP_DIR` already has the `db-*.sql` of that date, the killed run
+  had published its new dump. Do not move the file back, that would pair files
+  of two runs. Run the script again after removing the directory.
 - **Retention**: after a successful run, the files of dates more than
   `KEEP_DAYS` days back are removed (a dump or an archive that is alone for
   its date too), except the newest complete pair. Files with other names are
@@ -156,10 +155,7 @@ the compose file (`agent_tasks` for both).
 
 The shell redirect creates the output file before `pg_dump` has written
 anything, so a failed or killed dump leaves a non-empty, truncated file
-that looks like a backup. The files of a run by hand carry the prefix
-`manual-`: under the script's names they would replace the nightly file of the
-same day and leave it beside the other half of the pair. The script never
-touches them, so delete them by hand. Therefore the dump is written under a
+that looks like a backup. Therefore the dump is written under a
 name that `*.sql` does not match and gets its final name only after two checks
 passed: `pg_dump` exited 0, and the file ends with its completion marker
 `-- PostgreSQL database dump complete`. The marker is not the very last
@@ -167,7 +163,12 @@ line (`pg_dump` 16 writes a `\unrestrict` line and blank lines after it),
 so the check reads the last 10 lines. The block is a subshell: pasted into
 an interactive shell, a failure ends the block with a non-zero status and
 does not close your shell; inside a script with `set -e` that status
-stops the script:
+stops the script.
+
+The files of a run by hand carry the prefix `manual-`: under the script's
+names they would replace the nightly file of the same day and leave it beside
+the other half of the pair. The script never touches them, so delete them by
+hand:
 
 ```bash
 (
@@ -662,7 +663,7 @@ To apply a destructive change on purpose, on the host:
    ```
 
 4. Back up the database as in [Backing up, step 1](#1-database-dump), with
-   `DUMP="$BACKUP_DIR/pre-change-$(date +%F).sql"` in place of the block's
+   `DUMP="$BACKUP_DIR/pre-change-$(date +%F-%H%M%S).sql"` in place of the block's
    `DUMP=` line. The script never touches that name; under `db-<date>.sql` a later run
    of the same day would replace the file with a dump of the changed schema.
    The dump lands in `$BACKUP_DIR` (set it as in that section), outside the deploy checkout (an untracked
@@ -694,7 +695,7 @@ down until the automatic rollback completes.
 
 After step 5, rolling back the images no longer brings the data back. To
 recover, reset the deploy checkout to the previous commit, rebuild, restore
-the `pre-change-<date>.sql` of step 4 with the backend stopped (as in
+the `pre-change-<date>-<time>.sql` of step 4 with the backend stopped (as in
 [Restoring](#restoring), with `DUMP` set to that file), then start
 the backend. As when aborting, the destructive commit is still upstream:
 before relay deploys again, revert it upstream, and trigger no relay deploy

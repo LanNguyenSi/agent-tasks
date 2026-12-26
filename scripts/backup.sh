@@ -173,7 +173,7 @@ require_count KEEP_DAYS "$keep_days"
 lock="$dir/.backup.lock"
 if ! mkdir -- "$lock" 2>/dev/null; then
   [ -d "$lock" ] || refuse "cannot write to BACKUP_DIR $dir"
-  fail "$lock exists: another backup is running, or a killed run left it. When no backup.sh is running, move any previous-* file in it back to $dir under its name without 'previous-' (not a previous-uploads-* without its previous-db-* while $dir has the uploads-* file of that date: it is a leftover), then remove it: rm -r $lock"
+  fail "$lock exists: another backup is running, or a killed run left it. When no backup.sh is running, move any previous-* file in it back to $dir under its name without 'previous-' (not when it is the only previous-* file and $dir already has the db-* file of that date: it belongs to a replaced backup), then remove it: rm -r $lock"
 fi
 
 swapping=0
