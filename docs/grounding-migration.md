@@ -147,8 +147,9 @@ its new location, which the check never saw, so the configured application
 sends each write with `redirect: "manual"` and answers a redirect with
 `409 github_redirect_refused` (body `{error, message}`) without re-sending the
 write to the redirect target. Update the project or
-request to the repository's current name. The unconfigured application keeps
-the previous behavior and follows the redirect.
+request to the repository's current name. The unconfigured application refuses
+the redirect of a pull request create the same way, and still follows it for a
+merge and a comment.
 
 Every Grounding router checks the caller's access before it reads or locks any
 Grounding state, and answers a caller without access the same way whatever the
@@ -172,9 +173,9 @@ unconfigured application are therefore:
 - the effect-boundary refusals (`409 grounding_enrollment_required`,
   `409 grounding_finalization_pending`) above, including a refused comment on a
   peer's or an enforced repository's PR;
-- renamed or transferred repository writes are refused: a legacy write that
-  GitHub redirects is answered with `409 github_redirect_refused` instead of
-  being followed;
+- renamed or transferred repository writes are refused: a legacy merge or
+  comment that GitHub redirects is answered with `409 github_redirect_refused`
+  instead of being followed (a create is refused in both applications);
 - the router's `409 grounding_enrollment_required` for a task whose project is
   in the enforced scope;
 - the agent and scope admission check that runs before routing;
