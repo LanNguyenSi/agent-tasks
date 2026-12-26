@@ -25,8 +25,8 @@ export interface IdempotencyArgs {
 // (GitHub 422, 502, our own 4xx) are naturally retriable — a client that
 // hit a transient failure and retries with the same key should get a fresh
 // attempt, not a replay of the failure. Matches Stripe's idempotency-key
-// semantics. The pull request create hands its 409 for a pull request that was
-// created but not recorded on the task over as a 2xx, so that one is stored.
+// semantics. The pull request create hands its 409 that names a created pull
+// request over as a 2xx, so that one is stored.
 //
 // Collision policy: same key + different payload throws ConflictError (409)
 // rather than silently replaying the prior response. Silent replay would

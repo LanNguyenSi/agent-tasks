@@ -425,8 +425,8 @@ change retry or idempotency behavior for `pull_requests_merge`,
 `pull_requests_comment`, or other GitHub verbs. An unsuccessful result is not
 stored by the opt-in `idempotencyKey` cache, while the eventual successful
 retry is stored once and replays normally. The one exception is the `409` that
-names a pull request GitHub created but the task does not record: it is stored,
-so a repeat of the key creates nothing.
+names a created pull request: it is stored, so a repeat of the key creates
+nothing.
 
 The stdio MCP wrapper preserves these fields instead of degrading this narrow
 case to a generic teaching error: its error result is
