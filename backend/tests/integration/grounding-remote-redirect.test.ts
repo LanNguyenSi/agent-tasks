@@ -99,17 +99,27 @@ describe("a GitHub redirect on a legacy write", () => {
     expect(writeInits.map(init => init.redirect)).toEqual(["manual"]);
     expect(await store.db.task.findUniqueOrThrow({ where: { id: requester.taskId } })).toEqual(before);
   });
-  it.each(remoteSites)("%s: the unconfigured application keeps fetch's default redirect handling and follows it, as before", async site => {
+  it.each(remoteSites.filter(site => site !== "create"))("%s: the unconfigured application keeps fetch's default redirect handling and follows it, as before", async site => {
     const repo = renamedRepo(); const prNumber = uniquePr();
-    const requester = await requesterTask(store.db, site, repo, site === "create" || site === "comment" ? null : prNumber);
+    const requester = await requesterTask(store.db, site, repo, site === "comment" ? null : prNumber);
     const response = await createApp("").fetch(siteRequest(site, requester.taskId, repo, prNumber, token));
-    expect(response.status).toBe(site === "create" || site === "comment" ? 201 : 200);
+    expect(response.status).toBe(site === "comment" ? 201 : 200);
     expect(writesOf(received)).toEqual([firstWrite(site, repo, prNumber), followedWrite(site, prNumber)]);
     // The request init carries no redirect option at all, so it is the same
     // request the unconfigured application sent before.
     expect(writeInits).toHaveLength(1);
-    // The merge PUT additionally carries its timeout signal; create and comment do not.
-    expect(Object.keys(writeInits[0]!)).toEqual(site === "create" || site === "comment" ? ["method", "headers", "body"] : ["method", "headers", "body", "signal"]);
+    // The merge PUT additionally carries its timeout signal; the comment does not.
+    expect(Object.keys(writeInits[0]!)).toEqual(site === "comment" ? ["method", "headers", "body"] : ["method", "headers", "body", "signal"]);
+  });
+  it("create: the unconfigured application refuses the redirect before a pull request exists and says what to update", async () => {
+    const repo = renamedRepo(); const prNumber = uniquePr();
+    const requester = await requesterTask(store.db, "create", repo, null);
+    const before = await store.db.task.findUniqueOrThrow({ where: { id: requester.taskId } });
+    const response = await createApp("").fetch(siteRequest("create", requester.taskId, repo, prNumber, token));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "github_redirect_refused", message: expect.stringContaining("Update the repository of the project or task") });
+    expect(writesOf(received)).toEqual([firstWrite("create", repo, prNumber)]);
+    expect(await store.db.task.findUniqueOrThrow({ where: { id: requester.taskId } })).toEqual(before);
   });
 });
 
@@ -144,7 +154,7 @@ describe("which GitHub answers count as a redirect", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.payload).toMatchObject({ prNumber, githubStatus: 307, githubMessage: "github_redirect_refused" });
   });
-  it.each(remoteSites)("%s: the unconfigured application answers a final 307 it cannot follow as a GitHub error with that status", async site => {
+  it.each(remoteSites.filter(site => site !== "create"))("%s: the unconfigured application answers a final 307 it cannot follow as a GitHub error with that status", async site => {
     const repo = answeredRepo(307); const prNumber = uniquePr();
     const requester = await requesterFor(site, repo, prNumber);
     const before = await store.db.task.findUniqueOrThrow({ where: { id: requester.taskId } });

@@ -25,14 +25,15 @@ import type { GroundingRemoteTargetGuard } from "../../src/services/grounding-sc
 
 const prismaMocks = vi.hoisted(() => ({
   taskFindUnique: vi.fn(),
-  taskUpdate: vi.fn().mockResolvedValue(undefined),
+  taskUpdateMany: vi.fn().mockResolvedValue({ count: 1 }),
   toolFindUnique: vi.fn().mockResolvedValue(null),
   toolCreate: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
-    task: { findUnique: prismaMocks.taskFindUnique, update: prismaMocks.taskUpdate },
+    task: { findUnique: prismaMocks.taskFindUnique, updateMany: prismaMocks.taskUpdateMany },
+    workflow: { findFirst: async () => null },
     toolInvocation: { findUnique: prismaMocks.toolFindUnique, create: prismaMocks.toolCreate },
   },
 }));
@@ -98,6 +99,8 @@ function wireTask(input: { githubRepo: string | null; deliverableRepo: string | 
   prismaMocks.taskFindUnique.mockResolvedValue({
     id: TASK_ID,
     projectId: PROJECT_ID,
+    status: "in_progress",
+    claimedByAgentId: "agent-1",
     deliverableRepo: input.deliverableRepo,
     project: { id: PROJECT_ID, teamId: "team-1", githubRepo: input.githubRepo },
   });
@@ -155,7 +158,7 @@ describe("POST /pull-requests without an effective repo", () => {
     expect(body.message).toContain("deliverableRepo");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findDelegationUserMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
     expect(logAuditEventMock).not.toHaveBeenCalled();
   });
 
@@ -170,7 +173,7 @@ describe("POST /pull-requests without an effective repo", () => {
     expect(prismaMocks.toolFindUnique).not.toHaveBeenCalled();
     expect(prismaMocks.toolCreate).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -187,7 +190,7 @@ describe("POST /pull-requests without an effective repo", () => {
     expect(await res.json()).toMatchObject({ error: "no_effective_repo" });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findDelegationUserMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("an empty deliverableRepo over a set githubRepo says so instead of claiming neither is set", async () => {
@@ -218,7 +221,7 @@ describe("POST /pull-requests without an effective repo", () => {
     expect(body.message).toContain(`"${input.deliverableRepo ?? input.githubRepo}" is not in owner/repo form`);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findDelegationUserMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("still answers 403 from hasProjectAccess before the repo requirement", async () => {
@@ -245,7 +248,7 @@ describe("POST /pull-requests with a usable effective repo", () => {
       "https://api.github.com/repos/acme/deliverable/pulls",
       expect.objectContaining({ method: "POST" }),
     );
-    expect(prismaMocks.taskUpdate).toHaveBeenCalledTimes(1);
+    expect(prismaMocks.taskUpdateMany).toHaveBeenCalledTimes(1);
   });
 
   it("unbound project with a deliverableRepo: a different target is refused with cross_repo_pr_rejected", async () => {
@@ -261,7 +264,7 @@ describe("POST /pull-requests with a usable effective repo", () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findDelegationUserMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("bound project, no deliverableRepo: a match passes, a mismatch answers cross_repo_pr_rejected (unchanged)", async () => {
@@ -297,7 +300,7 @@ describe("POST /pull-requests without an effective repo, Grounding effect bounda
     expect(guard).toHaveBeenCalledWith({ repo: "other-org/other-repo", kind: "create", taskId: TASK_ID });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findDelegationUserMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 
   it("a target the boundary does not refuse is still refused with 400 no_effective_repo", async () => {
@@ -312,6 +315,6 @@ describe("POST /pull-requests without an effective repo, Grounding effect bounda
     expect(guard).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(findDelegationUserMock).not.toHaveBeenCalled();
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 });

@@ -557,6 +557,8 @@ describe("POST /pull-requests — deliverableRepo guard", () => {
     prismaMocks.taskFindUnique.mockResolvedValue({
       id: TASK_ID,
       projectId: PROJECT_ID,
+      status: "in_progress",
+      claimedByAgentId: AGENT.tokenId,
       deliverableRepo: FOREIGN_REPO,
       project: { id: PROJECT_ID, teamId: "team-1", githubRepo: HOME_REPO },
     });

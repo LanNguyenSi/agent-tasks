@@ -145,6 +145,8 @@ The output shows each gate, whether it is active, and the reason (project settin
 
 If the agent's environment does not have a GitHub token, the agent can create the PR through agent-tasks itself, provided the user who created its agent token is a team member with GitHub connected who has granted `allowAgentPrCreate` consent:
 
+Claim the task first (`agent-tasks tasks start <task-id>`): the command writes the task's PR fields, so it needs the work claim and a task in a work state, like `tasks submit-pr`.
+
 ```bash
 agent-tasks github pr create \
   --task <task-id> \

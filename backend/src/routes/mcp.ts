@@ -385,7 +385,7 @@ function buildServer(token: string): McpServer {
   const GENERATED_KEY_NOTE =
     " When omitted, a fresh key is generated for this single call; a generated key differs on every call, so it does not make a retry idempotent.";
   const PR_RETRY_NOTE =
-    " To retry the same operation safely (for example after a network timeout), generate your own key up front and pass the same value on the retry: the backend replays the stored 2xx response for a repeated key and rejects the same key with a different payload with 409, whether or not Grounding is provisioned.";
+    " To retry the same operation safely (for example after a network timeout), generate your own key up front and pass the same value on the retry: the backend replays the stored 2xx response for a repeated key and rejects the same key with a different payload with 409, whether or not Grounding is provisioned. A 409 that names a pull request this call created is stored and replayed too.";
   const OPERATION_KEY_HINT =
     " operationKey: optional, 1-128 chars of letters, digits, '.', '_', ':', '-'." +
     GENERATED_KEY_NOTE +
@@ -795,7 +795,7 @@ function buildServer(token: string): McpServer {
     "pull_requests_create",
     {
       description:
-        "Create a GitHub pull request bound to a task via delegation. The backend dispatches the create call with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to create PRs'; on success the task's branchName, prUrl, and prNumber are patched server-side. Requires token scope tasks:update. base defaults to 'main' — pass the repo's actual default branch (e.g. 'master') explicitly if it differs." + CREATE_KEY_HINT,
+        "Create a GitHub pull request bound to a task via delegation. The backend dispatches the create call with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to create PRs'; on success the task's branchName, prUrl, and prNumber are patched server-side. You must hold the task's work claim (403 without it) and the task must be in a work state (409 otherwise), as for task_submit_pr. If the task changes while GitHub creates the pull request, the 409 names it: record it with task_submit_pr. Requires token scope tasks:update. base defaults to 'main' — pass the repo's actual default branch (e.g. 'master') explicitly if it differs." + CREATE_KEY_HINT,
       inputSchema: {
         taskId: uuid(),
         owner: z.string().min(1),

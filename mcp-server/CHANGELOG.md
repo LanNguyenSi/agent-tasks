@@ -4,6 +4,7 @@ All notable changes to `@agent-tasks/mcp-server` are documented here.
 
 ## Unreleased
 
+- `pull_requests_create` tool text: the agent must hold the task's work claim and the task must be in a work state, because the backend now answers `403` or `409` otherwise; a `409` that names a created pull request is recorded with `task_submit_pr`. Text only, no behavior change in the server.
 - `review_approve` and `review_request_changes` tool text: an agent must hold the task's review claim before the call, because the backend now answers `403` without it in every governance mode. Text only, no behavior change in the server.
 - GitHub delegation texts (tool descriptions, the `pull_requests_create` refusal, the `ciGreen` and `prMerged` correctives, README) name the user who created the agent token as the one whose GitHub connection and consent are needed. Text only, no behavior change in the server.
 - `task_pickup` tool text: it no longer says you cannot review tasks you authored. Review tasks are offered whoever created them; the distinct-reviewer rule bars the work claimant of a task, who gets the `409 already_claimed` while that claim is active, and `task_start` enforces the rule when the review is claimed. Text only, no behavior change.

@@ -81,7 +81,6 @@ const GUARD = /withNoLiveMergeReservation|taskStatusCasWhere/;
  * in the (whitespace-normalized) call; each entry must match at least one site.
  */
 const ALLOWED_WITHOUT_PREDICATE: Array<{ file: string; snippet: string; count: number; reason: string }> = [
-  { file: "routes/github.ts", snippet: "data: { branchName: body.head, prUrl: pr.html_url", count: 1, reason: "records the PR the agent just created: branch, PR fields and the work-actor record only, no claim or status" },
   { file: "routes/workflows.ts", snippet: "data: { workflowId: null }", count: 1, reason: "detaches a deleted workflow from tasks: no claim or status" },
   { file: "routes/tasks.ts", snippet: "data: { metadata: flavor.mergedMetadata", count: 1, reason: "stores the derived debug flavor on pickup: metadata only" },
   { file: "routes/tasks.ts", snippet: "data: { updatedAt: new Date() }", count: 1, reason: "agent PATCH whose body names no writable field: moves the timestamp only" },
@@ -89,9 +88,8 @@ const ALLOWED_WITHOUT_PREDICATE: Array<{ file: string; snippet: string; count: n
   { file: "routes/tasks.ts", snippet: "status: { in: [\"open\", \"backlog\"] }, claimedByUserId: null", count: 1, reason: "task_respec: edits the description of an open or backlog, unclaimed task; no claim or status change" },
   { file: "routes/tasks.ts", snippet: "blockedBy: { connect:", count: 1, reason: "dependency edge: no claim or status" },
   { file: "routes/tasks.ts", snippet: "blockedBy: { disconnect:", count: 1, reason: "dependency edge: no claim or status" },
-  { file: "services/grounding-github-create.ts", snippet: "data: { branchName: request.head, prUrl: frozen.url", count: 1, reason: "grounded PR creation: branch, PR fields and the work-actor record only" },
   { file: "services/github-webhook.ts", snippet: "data: { status: target", count: 1, reason: "GitHub webhook (issue closed, PR merged, review): records a fact that already happened on GitHub and must land; its race with a merge is the merge_webhook_first path of the post-merge write" },
-  { file: "services/github-webhook.ts", snippet: "data: updates })", count: 1, reason: "GitHub webhook: PR link fields synced from the event" },
+  { file: "services/github-webhook.ts", snippet: "data: updates,", count: 1, reason: "GitHub webhook: empty PR link fields filled from the event, conditional on the fields as read" },
   { file: "services/grounding-direct-mutations.ts", snippet: "data: { ...data, ...record }, include: groundingRouteTaskInclude", count: 1, reason: "grounded direct edits of task fields (title, description, PR fields, labels) and the work-actor record: status and claims are not writable there" },
   { file: "services/grounding-github-observation-context.ts", snippet: "where: { id: task.id, status: task.status, prNumber: task.prNumber", count: 1, reason: "Grounding webhook observation: records GitHub facts like the legacy webhook writers" },
 ];

@@ -10,6 +10,10 @@ import { decryptGithubToken } from "./github-token-crypto.js";
 import { NO_EFFECTIVE_REPO_ERROR, noEffectiveRepoMessage, requireEffectiveRepo, type EffectiveRepoRequirementResult } from "./gates/pr-repo-matches-project.js";
 import { logGroundingContextMutation } from "./audit.js";
 import { recordWorkActors } from "./review-gate.js";
+import { GroundingPrLinkRefused, prClaimStateRefusal, prLinkReposWhere } from "./pr-fields.js";
+import { taskStatusCasWhere } from "./task-status-cas.js";
+import { isMergeReservationLive, mergeReservationRetryAfterSeconds } from "./task-merge-reservation.js";
+import { mergeInProgressBody } from "../middleware/error.js";
 import { normalizeGithubCreateRequest, githubCreateProof, hasGithubCreateCorrelation, githubGroundingCreateProvider, type GithubCreateRequest, type GithubCreateProof, type GroundingGithubCreateProvider } from "./grounding-github-create-provider.js";
 
 const storedProof = z.object({ repo: z.string(), number: z.number().int().positive().max(2147483647), url: z.string(), title: z.string().max(4096), sourceRepo: z.string(), headRef: z.string(), headSha: z.string().regex(/^[0-9a-f]{40}$/), baseRef: z.string() }).strict();
@@ -26,13 +30,19 @@ function sameLogical(a: GithubCreateProof, b: GithubCreateProof) {
 function success(taskId: string, request: GithubCreateRequest, proof: GithubCreateProof) {
   return { pullRequest: { number: proof.number, url: proof.url, title: proof.title }, task: { id: taskId, branchName: request.head, prUrl: proof.url, prNumber: proof.number } };
 }
-export type GithubCreateResult = { status: 201; body: ReturnType<typeof success>; replayed?: boolean } | { status: 400; body: { error: typeof NO_EFFECTIVE_REPO_ERROR; message: string }; replayed?: boolean } | { status: 202; body: { error: "grounding_github_create_pending"; operationId: string; state?: GroundingGithubCreateOperation["state"] } | { error: "grounding_github_create_conflict"; operationId: string }; replayed?: boolean };
+export type GithubCreateResult = { status: 201; body: ReturnType<typeof success>; replayed?: boolean } | { status: 400; body: { error: typeof NO_EFFECTIVE_REPO_ERROR; message: string }; replayed?: boolean } | { status: 409; body: ReturnType<typeof mergeInProgressBody>; replayed?: boolean } | { status: 202; body: { error: "grounding_github_create_pending"; operationId: string; state?: GroundingGithubCreateOperation["state"] } | { error: "grounding_github_create_conflict"; operationId: string }; replayed?: boolean };
 
 /** The task has no usable effective repository (see `requireEffectiveRepo`): a first create is refused with 400, before any fence, operation row or provider call. */
 // A GroundingDecisionError so that `groundingTransaction` rethrows it instead of
 // reducing it to "unavailable"; `createOrResume` maps it to the 400 body.
 class NoEffectiveRepoError extends GroundingDecisionError {
   constructor(readonly requirement: Extract<EffectiveRepoRequirementResult, { ok: false }>) { super("precondition_failed"); }
+}
+
+// A new operation on a task a merge holds: refused before any fence or operation
+// row stays, and answered with the body every claim and status writer uses.
+class MergeHoldsTaskError extends GroundingDecisionError {
+  constructor(readonly retryAfterSeconds: number) { super("precondition_failed"); }
 }
 
 export class GroundingGithubCreateService {
@@ -146,6 +156,13 @@ export class GroundingGithubCreateService {
       await this.authorize(db, task, actor, request, delegate.id);
       await assertNoGroundingReservation(db, taskId);
       if (await db.groundingOperation.count({ where: { taskId, state: { in: ["RESERVED", "DISPATCHED"] } } })) throw new GroundingDecisionError("grounding_finalization_pending");
+      // The claim and state rule of every write of the PR fields, asked once,
+      // for a new operation: a resume or a replay of this key is not asked.
+      const refused = await prClaimStateRefusal(db, task, actor);
+      if (refused) throw new GroundingPrLinkRefused(refused);
+      // Its finishing write would lose to a live merge reservation, after the
+      // pull request exists and with the repository fence held.
+      if (task.mergeReservedAt && isMergeReservationLive(task)) throw new MergeHoldsTaskError(mergeReservationRetryAfterSeconds({ mergeReservedAt: task.mergeReservedAt }));
       return db.groundingGithubCreateOperation.create({ data: { id: owner.id, taskId, projectId: task.projectId, key, actorId: actor.tokenId, actorUserId: actor.userId, actorTeamId: actor.teamId,
         fingerprint: fingerprint(request), request: request as Prisma.InputJsonObject, delegateUserId: delegate.id } });
     });
@@ -158,6 +175,7 @@ export class GroundingGithubCreateService {
     try {
       reservation = await this.reserve(taskId, actor, key, request);
     } catch (error) {
+      if (error instanceof MergeHoldsTaskError) return { status: 409, body: mergeInProgressBody(error.retryAfterSeconds) };
       if (error instanceof NoEffectiveRepoError) return { status: 400, body: { error: NO_EFFECTIVE_REPO_ERROR, message: noEffectiveRepoMessage(error.requirement) } };
       throw error;
     }
@@ -203,7 +221,14 @@ export class GroundingGithubCreateService {
         const owner = fence(operation, request); const body = success(taskId, request, frozen);
         await withGithubFenceWrites(db, owner, taskId, async tx => {
           await assertNoGroundingReservation(tx, taskId);
-          await tx.task.update({ where: { id: taskId }, data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(task, actor) } });
+          // Only while the row still has what this call read before it went to
+          // GitHub. The repository fence refuses other writes meanwhile; a write
+          // that got past it leaves this call pending, without a second POST. A
+          // resume compares with its own fresh read, not with that of the POST.
+          const read = dispatch.task;
+          const written = await tx.task.updateMany({ where: taskStatusCasWhere(read, { branchName: read.branchName, prUrl: read.prUrl, prNumber: read.prNumber, ...prLinkReposWhere(read) }),
+            data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(task, actor) } });
+          if (written.count !== 1) conflict();
           await invalidateGroundingContext(tx, taskId);
           await logGroundingContextMutation(tx, { projectId: task.projectId, actorType: actor.type, actorId: actor.tokenId, taskIds: [taskId], reason: "github_pr_create_binding" });
           await tx.auditLog.create({ data: { action: "github.pr_created", actorId: operation.delegateUserId, projectId: task.projectId, taskId,

@@ -788,7 +788,7 @@ const githubPr = github.command("pr").description("Pull request operations");
 
 githubPr
   .command("create")
-  .description("Create a pull request via GitHub delegation")
+  .description("Create a pull request via GitHub delegation and record it on the task (needs the work claim, task in a work state)")
   .requiredOption("--task <id>", "Task id the PR belongs to")
   .requiredOption("--owner <owner>", "GitHub repo owner")
   .requiredOption("--repo <repo>", "GitHub repo name")

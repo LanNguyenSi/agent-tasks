@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-26T12:57:46Z
+timestamp: 2026-12-26T15:11:07Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -133,11 +133,11 @@ Configured fresh remote merges on an unprovisioned task require explicit
 server enrollment when the task's own project is selected by `creationPolicy`
 at startup: task merge, GitHub merge and finish with `autoMerge` then return
 `409 grounding_enrollment_required` (`grounding-task-completion.ts:118`,
-`routes/grounding-github.ts:142`). The routers make only that exact decision,
+`routes/grounding-github.ts:143`). The routers make only that exact decision,
 after admission, task lookup, the caller's access, durable keyed history and
 enrollment mode; outside the scope the untouched request reaches the legacy
 handler, including without an operation key
-(`grounding-task-completion.ts:122`, `routes/grounding-github.ts:141`). The
+(`grounding-task-completion.ts:122`, `routes/grounding-github.ts:142`). The
 legacy governance gates above are unchanged and run first. The legacy merge
 path is unchanged except for a target check at its effect boundary: with
 configuration enabled, `performPrMerge` checks the exact repository and PR
@@ -150,7 +150,7 @@ refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:305`, `routes/github.ts:958`). The check
+(`routes/github.ts:320`, `routes/github.ts:1046`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -171,19 +171,19 @@ GitHub UI, other apps) is not governed by the check. Grouped merge discovery and
 ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:320`,
-`backend/src/routes/github.ts:968`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:348`,
+`backend/src/routes/github.ts:1056`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`services/github-merge.ts:229`, `routes/github.ts:335`,
-`routes/github.ts:981`). The configured GitHub create and merge
+followed (`services/github-merge.ts:229`, `routes/github.ts:363`,
+`routes/github.ts:1069`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
-`routes/grounding-github.ts:130`), so a caller without access gets the legacy
+`routes/grounding-github.ts:131`), so a caller without access gets the legacy
 handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are
 the boundary and in-scope refusals, the refusal of renamed or transferred
-repository writes, the agent-scope admission check that runs first, a transient `503
+repository merges and comments, the agent-scope admission check that runs first, a transient `503
 grounding_verification_unavailable` from the Serializable routing read, and
 the GitHub merge route's `503` retry message. Enabling configuration still
 writes grounding history (webhook deliveries, for example), so it is one-way,
@@ -299,8 +299,9 @@ matching `[GH #<n>]` tasks outside the terminal states of their own workflow
 and `backlog` to that workflow's first terminal state (`done` in the built-in
 workflow);
 `pull_request` `opened` fills a missing `prNumber`, `prUrl` or `branchName`
-on the matching tasks (a filled field writes a `task.pr_submitted` audit row
-with `source: github_webhook`) and never creates a task, a merged `closed` applies the
+on the matching tasks (a number or URL only when the pair belongs to one pull
+request, and only while the fields are still as read; a filled field writes a
+`task.pr_submitted` audit row with `source: github_webhook`) and never creates a task, a merged `closed` applies the
 merge target above, and an unmerged `closed` adds a timeline entry only. A
 merged `closed` that moves nothing because the repository is bound to no
 project (the `githubRepo` comparison ignores letter case through

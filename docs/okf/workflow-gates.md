@@ -3,7 +3,7 @@ type: invariant
 title: "v2 transition gates: precondition rules, branch folding, cross-repo guard"
 description: "branchPresent/prPresent/ciGreen/prMerged return 422 precondition_failed; branchName is folded atomically into task_start's claim; prUrl payloads are checked against the project's linked repo."
 tags: [workflow, gates, transitions, precondition]
-timestamp: 2026-12-26T12:57:46Z
+timestamp: 2026-12-26T15:11:07Z
 sources:
   - backend/src/services/grounding-completion.ts
   - backend/src/services/grounding-finalization.ts
@@ -90,7 +90,7 @@ Public MCP transport remains separate follow-up work.
 
 **Cross-repo `prUrl` guard** (`checkPrRepoMatchesProject`, `backend/src/services/gates/pr-repo-matches-project.ts`, ADR-0010 §5b): on the `prUrl` write paths it reads the link with `readPrUrl` (`backend/src/services/gates/pr-url.ts`), as a browser reads it, and compares the owner and repository it names with `project.githubRepo` (or the task's `deliverableRepo`) without regard to case; the comparison is active only when one of them is set, while a github.com URL that is not a readable pull request URL is refused (`400 invalid_pr_url`) either way. A mismatch is rejected with `400 { error: "cross_repo_pr_rejected", message }`. Prevents an agent token valid for project A from driving a merge against project B's repo via a spoofed PR URL. `performPrMerge` (`backend/src/services/github-merge.ts`) runs the same check on the link the merge relies on and refuses a pull request of another repository before it reserves the task or calls GitHub. The server-side PR create and PR comment routes (`POST /github/pull-requests`, `POST /github/pull-requests/:n/comments`) do not take the "no binding means accept" branch: `requireEffectiveRepo` (same file) refuses a task whose effective repo (`deliverableRepo ?? githubRepo`) is unset, empty or not `owner/repo` with `400 { error: "no_effective_repo", message }` before the delegation lookup, after the project-access gate, with the Grounding effect-boundary refusal answering first where it is configured. A keyed create that the grouped Grounding create service owns (`GroundingGithubCreateService.authorize`, `backend/src/services/grounding-github-create.ts`) applies the same rule through `requireEffectiveRepo` and answers the same 400 from its first reservation transaction, before a fence, an operation row or a provider call; an existing operation whose task lost its repository is refused `409 precondition_failed`.
 
-The check runs in `judgePrLink` (`backend/src/services/pr-fields.ts:132#"checkPrRepoMatchesProject"`), the link and number rule of every writer: `task_finish` (`backend/src/routes/tasks.ts:4210#"judgePrLink"`), the human lane of `PATCH` (`backend/src/routes/tasks.ts:5737#"judgePrLink"`), the direct writes of enrolled tasks (`backend/src/services/grounding-direct-mutations.ts`, `backend/src/services/grounding-completion.ts`) and `prFieldsRule` (same file as the rule), which `submit-pr` and the agent lane of `PATCH /tasks/:id` share (work claim, work state, then link and number; an agent PATCH of `branchName` alone is also written on an initial state that no other actor has claimed). Only a changed link or number is judged: a new pull request URL sets its number and is stored in the canonical spelling (the stored pull request in another spelling counts as unchanged), a `prNumber` has to be that number (`400 pr_number_mismatch`), and on a task with an effective repository a number next to a link outside github.com is refused, so `prPresent` cannot be met with such a link there. The write of a changed link is conditional on the task's `deliverableRepo` and the project's `githubRepo` it was checked against (`409 conflict`), except the record of an already merged PR.
+The check runs in `judgePrLink` (`backend/src/services/pr-fields.ts:132#"checkPrRepoMatchesProject"`), the link and number rule of every writer: `task_finish` (`backend/src/routes/tasks.ts:4210#"judgePrLink"`), the human lane of `PATCH` (`backend/src/routes/tasks.ts:5737#"judgePrLink"`), the direct writes of enrolled tasks (`backend/src/services/grounding-direct-mutations.ts`, `backend/src/services/grounding-completion.ts`) and `prFieldsRule` (same file as the rule), which `submit-pr` and the agent lane of `PATCH /tasks/:id` share (work claim, work state, then link and number; an agent PATCH of `branchName` alone is also written on an initial state that no other actor has claimed). The PR create route (`backend/src/routes/github.ts`, `backend/src/services/grounding-github-create.ts` for a new grouped operation) asks the claim and state rule before GitHub (`prClaimStateRefusal`); the legacy route judges the returned link the same way and answers `409 conflict` with `pullRequest` when it records nothing. The legacy `opened` backfill (`backend/src/services/github-webhook.ts`) judges a URL it fills the same way and reads the task again after a lost write instead of answering `409`. Only a changed link or number is judged: a new pull request URL sets its number and is stored in the canonical spelling (the stored pull request in another spelling counts as unchanged), a `prNumber` has to be that number (`400 pr_number_mismatch`), and on a task with an effective repository a number next to a link outside github.com is refused, so `prPresent` cannot be met with such a link there. The write of a changed link is conditional on the task's `deliverableRepo` and the project's `githubRepo` it was checked against (`409 conflict`), except the record of an already merged PR.
 
 **`externalRef` idempotency**: `Task.externalRef` (nullable `String`) has `@@unique([projectId, externalRef])` in `backend/prisma/schema.prisma`. `POST /projects/:projectId/tasks` catches `Prisma.PrismaClientKnownRequestError` code `P2002` on that constraint and returns `409` (`conflict(c, ...)`) with a message naming the duplicate `externalRef`, repeated task-creation calls with the same external key are safe to retry.
 
@@ -119,16 +119,16 @@ project is in the configured `creationPolicy` scope): a fresh remote operation
 (task merge, GitHub merge, finish with `autoMerge`) on an unenrolled task in
 that scope returns `409 grounding_enrollment_required` before any remote
 effect rather than falling back to the unprovisioned handler
-(`grounding-task-completion.ts:118`, `routes/grounding-github.ts:142`), and
+(`grounding-task-completion.ts:118`, `routes/grounding-github.ts:143`), and
 outside it the untouched request falls back to the unprovisioned handler,
 including without an operation key (`grounding-task-completion.ts:122`,
-`routes/grounding-github.ts:141`). The unprovisioned handler's transition
+`routes/grounding-github.ts:142`). The unprovisioned handler's transition
 gates run as before; the handler is unchanged except for a target check at its
 effect boundary (`grounding-scope.ts:103`): with configuration enabled,
 `performPrMerge` checks the exact repository and PR number right before the
 GitHub merge call (`services/github-merge.ts:164`), and the legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:305`, `routes/github.ts:958`). The check refuses with
+(`routes/github.ts:320`, `routes/github.ts:1046`). The check refuses with
 `409 grounding_enrollment_required` a repository string that is not exactly
 canonical, an enforced repository, a protected/`EXTERNAL_V1`/bound/held task's
 PR (including such a task whose own repository string is not canonical and
@@ -146,16 +146,16 @@ access outside agent-tasks (tokens, the GitHub UI, other apps) is not governed
 by the check. With configuration enabled a GitHub redirect on any of the
 three legacy writes (a renamed or transferred repository) is answered with
 `409 github_redirect_refused` instead of being followed
-(`services/github-merge.ts:229`, `routes/github.ts:335`,
-`routes/github.ts:981`). The configured GitHub create and merge routes check
+(`services/github-merge.ts:229`, `routes/github.ts:363`,
+`routes/github.ts:1069`). The configured GitHub create and merge routes check
 the caller's project access with the legacy rule right after the task lookup,
 before any Grounding read or lock (`routes/grounding-github.ts:82`,
-`routes/grounding-github.ts:130`), so a caller without access gets the legacy
+`routes/grounding-github.ts:131`), so a caller without access gets the legacy
 handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are
 the boundary and in-scope refusals, the refusal of renamed or transferred
-repository writes, the agent-scope admission check that runs first, a
+repository merges and comments, the agent-scope admission check that runs first, a
 transient `503 grounding_verification_unavailable` from the Serializable
 routing read, and the GitHub merge route's `503` retry message. Enabling
 configuration still writes grounding history (webhook deliveries, for

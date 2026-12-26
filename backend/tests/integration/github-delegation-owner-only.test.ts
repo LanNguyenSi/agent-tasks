@@ -156,7 +156,12 @@ async function fixture(memberConsent: boolean, who: Who) {
 type Action = "PR create" | "PR comment" | "task merge" | "PR merge";
 
 async function run(action: Action, taskId: string, repo = REPO) {
-  if (action === "PR create") return post("/github/pull-requests", { taskId, ...repo, head: "feat/x", title: "t" });
+  if (action === "PR create") {
+    // The create route takes the holder of the work claim only.
+    const claimedByAgentId = actor.type === "agent" ? actor.tokenId : null;
+    await db.task.update({ where: { id: taskId }, data: { status: "in_progress", claimedByAgentId } });
+    return post("/github/pull-requests", { taskId, ...repo, head: "feat/x", title: "t" });
+  }
   if (action === "PR comment") return post(`/github/pull-requests/${PR_NUMBER}/comments`, { taskId, ...repo, body: "b" });
   await db.task.update({ where: { id: taskId }, data: { status: "review", prNumber: PR_NUMBER } });
   if (action === "task merge") return post(`/tasks/${taskId}/merge`, {});

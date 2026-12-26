@@ -242,8 +242,8 @@ write to a renamed or transferred repository with a redirect, and following it
 would send the write to a repository the check never saw, so a redirect answer
 is refused with `409 github_redirect_refused` (`{error, message}`) and the
 write is not re-sent to the redirect target. The unconfigured
-application sends the same request as before and keeps fetch's default
-redirect handling.
+application refuses a redirected PR create the same way; it sends the merge and
+the comment as before and keeps fetch's default redirect handling for them.
 
 Startup itself refuses to start when a project outside the enforced scope
 shares a GitHub repository with an enforced one, when an enforced project's
@@ -296,7 +296,7 @@ handing the request on.
 Outside the enforced scope the principal differences from the unconfigured
 application are the effect-boundary refusals above (including a refused
 comment on a peer's or an enforced repository's PR), the refusal of a
-redirected write to a renamed or transferred repository
+redirected merge or comment on a renamed or transferred repository
 (`409 github_redirect_refused`), the router's refusal for an in-scope task,
 the agent and scope admission check that runs before routing, a transient
 `503 grounding_verification_unavailable` when the Serializable routing read
@@ -346,6 +346,17 @@ create keys are trimmed, nonempty and at most 255 characters. Repository/PR
 input never silently rewrites a merge seed's authoritative binding. Pending
 remote results return 202; retry the original endpoint, actor, key and body.
 PR-create replay additionally requires a fresh read as described below.
+
+A new PR-create operation also follows the rule for writing a task's PR fields,
+the one `task_submit_pr` applies: without the work claim it is refused with
+`403 forbidden`, outside a work state with `409 bad_state`, before any fence,
+operation or POST; while a merge reservation is live it is refused the same way
+with `409 merge_in_progress`. A resume or replay of an existing key is not asked
+again. The finishing write records the pull request only while the task still
+has the status, claims and PR fields the same call read before it went to
+GitHub; if a write got past the repository fence, that call stays pending
+(`202`) and no second POST is sent. A resume compares with its own fresh read,
+so it completes over what that write left.
 
 Provisioned requests require an `Idempotency-Key` and a JSON object body. The
 key identifies one logical operation for its actor. The finish body defaults

@@ -550,6 +550,8 @@ it("configured unrelated unprovisioned local finish preserves compatibility", as
   await vi.waitFor(async () => expect(await store.db.comment.count({ where: { taskId: f.taskId } })).toBe(1)); expect(f.merge).not.toHaveBeenCalled();
 });
 
+/** A new grouped create takes the work claim holder on a task in a work state. */
+const inWorkState = (taskId: string) => store.db.task.update({ where: { id: taskId }, data: { status: "in_progress" } });
 function createFixture() {
   const raw = { number: 43, html_url: `https://github.com/acme/${repo}/pull/43`, title: "Create", head: { label: "acme:new", ref: "new", sha: f.head, repo: { full_name: `acme/${repo}`, owner: { login: "acme" } } }, base: { ref: "main", repo: { full_name: `acme/${repo}` } } };
   const proof = (operationId: string) => ({ ...structuredClone(raw), body: `\n\n${githubCreateCorrelationMarker(operationId)}` });
@@ -561,6 +563,7 @@ function createFixture() {
 it.each([true, false])("N27 configured create with enrolled=%s binds once; retry returns historical201 without POST", async enrolled => {
   if (enrolled) await f.evidence("merge");
   else { await store.db.groundingBinding.delete({ where: { taskId: f.taskId } }); await store.db.groundingCohort.delete({ where: { taskId: f.taskId } }); }
+  await inWorkState(f.taskId);
   const before = await f.snapshot(); const c = createFixture();
   const first = await c.a.fetch(request(c.body, "/api/github/pull-requests")); expect(first.status).toBe(201); const saved = await first.json();
   expect(saved).toEqual({ pullRequest: { number: 43, url: c.raw.html_url, title: "Create" }, task: { id: f.taskId, branchName: "new", prUrl: c.raw.html_url, prNumber: 43 } });
@@ -571,12 +574,69 @@ it.each([true, false])("N27 configured create with enrolled=%s binds once; retry
   const retry = await c.a.fetch(request({ ...c.body, idempotencyKey: "route-operation" }, "/api/github/pull-requests", null)); expect(retry.status).toBe(201); expect(await retry.json()).toEqual(saved); expect(retry.headers.get("X-Idempotent-Replay")).toBe("true");
   expect(await f.snapshot()).toEqual(after); expect(c.create).toHaveBeenCalledOnce();
 });
+// A new grouped create takes the work claim holder on a task in a work state,
+// with the answers of the legacy creator and of submit-pr.
+it.each([
+  ["without the work claim", { status: "in_progress", claimedByAgentId: null }, 403, "forbidden", "You do not hold a work claim on this task. Call task_start to claim it before task_submit_pr."],
+  ["in review", { status: "review" }, 409, "bad_state", "A task in review state 'review' takes no write of branch, PR or result fields. A request for changes moves it back to a work state."],
+  ["in a terminal state", { status: "done" }, 409, "bad_state", "Cannot submit a PR on a task in terminal state 'done'."],
+  ["in the initial state", { status: "open" }, 409, "bad_state", "A task in initial state 'open' takes no write of branch, PR or result fields."],
+] as const)("a new grouped create for a task %s is refused before any fence, operation or POST", async (_label, data, status, error, message) => {
+  await store.db.task.update({ where: { id: f.taskId }, data });
+  const before = await f.snapshot(); const c = createFixture();
+  const result = await c.a.fetch(request(c.body, "/api/github/pull-requests", "refused"));
+  expect(result.status).toBe(status); expect(await result.json()).toEqual({ error, message });
+  expect(c.create).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before);
+  expect(await store.db.groundingGithubCreateOperation.count({ where: { taskId: f.taskId } })).toBe(0);
+  expect(await store.db.groundingGithubFenceIntent.count({ where: { taskId: f.taskId } })).toBe(0);
+});
+it("a replay of a completed grouped create answers although the task moved on", async () => {
+  await inWorkState(f.taskId);
+  const c = createFixture();
+  const first = await c.a.fetch(request(c.body, "/api/github/pull-requests")); expect(first.status).toBe(201);
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, mergeReservedAt: new Date(), mergeReservedByUserId: ids.user } });
+  const replay = await c.a.fetch(request(c.body, "/api/github/pull-requests"));
+  expect(replay.status).toBe(201); expect(await replay.json()).toEqual(await first.json()); expect(c.create).toHaveBeenCalledOnce();
+});
+it.each([
+  ["live", 0, 409],
+  ["lapsed", 121_000, 201],
+] as const)("a new grouped create on a task with a %s merge reservation", async (_name, age, status) => {
+  await inWorkState(f.taskId);
+  await store.db.task.update({ where: { id: f.taskId }, data: { mergeReservedAt: new Date(Date.now() - age), mergeReservedByUserId: ids.user } });
+  const before = await f.snapshot(); const c = createFixture();
+  const result = await c.a.fetch(request(c.body, "/api/github/pull-requests", "reserved"));
+  expect(result.status).toBe(status);
+  if (status === 201) return;
+  const body = (await result.json()) as { retryAfterSeconds: number };
+  expect(body).toMatchObject({ error: "merge_in_progress", retryAfterSeconds: expect.any(Number) });
+  expect(result.headers.get("Retry-After")).toBe(String(body.retryAfterSeconds));
+  expect(c.create).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before);
+  expect(await store.db.groundingGithubCreateOperation.count({ where: { taskId: f.taskId } })).toBe(0);
+  expect(await store.db.groundingGithubFenceIntent.count({ where: { taskId: f.taskId } })).toBe(0);
+});
+it("a grouped create judges a task on its pinned workflow", async () => {
+  const task = await store.db.task.findUniqueOrThrow({ where: { id: f.taskId } });
+  const state = (name: string, terminal = false) => ({ name, label: name, terminal });
+  const workflow = await store.db.workflow.create({ data: { projectId: task.projectId, name: `pinned-${randomUUID()}`, definition: {
+    initialState: "queued", states: [state("queued"), state("building"), state("shipped", true)],
+    transitions: [{ from: "queued", to: "building" }, { from: "building", to: "shipped" }] } } });
+  const c = createFixture();
+  await store.db.task.update({ where: { id: f.taskId }, data: { workflowId: workflow.id, status: "queued" } });
+  const refused = await c.a.fetch(request(c.body, "/api/github/pull-requests", "pinned-initial"));
+  expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, "bad_state"]);
+  expect(c.create).not.toHaveBeenCalled();
+  // "building" is no state of the project default: only the pinned row allows it.
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "building" } });
+  expect((await c.a.fetch(request(c.body, "/api/github/pull-requests", "pinned"))).status).toBe(201);
+});
 it("N27 mounted create collides with committed merge reservation before POST", async () => {
   await f.evidence("merge"); f.merge.mockRejectedValueOnce(new Error("pending")); expect((await app().fetch(request(mergeBody()))).status).toBe(202);
   const c = createFixture(); const before = await f.snapshot(); const result = await c.a.fetch(request(c.body, "/api/github/pull-requests", "create"));
   expect(result.status).toBe(409); expect(c.create).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before);
 });
 it("configured create durable202 recovers by read and rejects changed key payload", async () => {
+  await inWorkState(f.taskId);
   const c = createFixture(); c.create.mockRejectedValueOnce(new Error("uncertain"));
   const first = await c.a.fetch(request(c.body, "/api/github/pull-requests")); expect(first.status).toBe(202); expect(await first.json()).toMatchObject({ error: "grounding_github_create_pending", state: "DISPATCHED" });
   expect((await c.a.fetch(request({ ...c.body, head: "other" }, "/api/github/pull-requests"))).status).toBe(409);
@@ -754,6 +814,7 @@ it("a legacy merge is refused before GitHub on all three paths while another ope
 it.each(["EXTERNAL_V1", "OFF"] as const)("a %s task outside the enforced scope keeps keyless and keyed creates on the grouped service", async mode => {
   const t = mode === "EXTERNAL_V1" ? f : await completionFixture(store, mode, deps => new GroundingGithubMergeService(deps));
   if (mode === "OFF") await store.db.project.update({ where: { id: t.projectId }, data: { githubRepo: `acme/${repo}` } });
+  await inWorkState(t.taskId);
   const c = createFixture();
   const a = app(f.service, new GroundingGithubCreateService({ db: store.db, provider: { create: c.create, read: c.read } }), emptyScope);
   const body = createRequest(t.taskId, "acme", repo, { head: "new" });

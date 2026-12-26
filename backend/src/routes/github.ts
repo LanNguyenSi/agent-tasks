@@ -27,6 +27,7 @@ import {
   isForeignDeliverable,
 } from "../services/gates/index.js";
 import { recordWorkActors } from "../services/review-gate.js";
+import { judgePrLink, prClaimStateRefusal, prLinkReposWhere } from "../services/pr-fields.js";
 import {
   isKnownState,
   isReviewState,
@@ -36,8 +37,13 @@ import {
 import { performPrMerge, type BeforeGithubMerge } from "../services/github-merge.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
 import { clearAllClaims } from "../services/task-claim-fields.js";
-import { GITHUB_FENCE_CONFLICT_MESSAGE, reserveTaskForMerge } from "../services/task-status-cas.js";
-import { releaseMergeReservation, type MergeReservation } from "../services/task-merge-reservation.js";
+import { GITHUB_FENCE_CONFLICT_MESSAGE, reserveTaskForMerge, taskStatusCasWhere } from "../services/task-status-cas.js";
+import {
+  isMergeReservationLive,
+  mergeReservationRetryAfterSeconds,
+  releaseMergeReservation,
+  type MergeReservation,
+} from "../services/task-merge-reservation.js";
 import { mergeInProgressBody } from "../middleware/error.js";
 import { logger } from "../lib/logger.js";
 import { groundingRedirectRefusal, groundingRemoteGuardFor, isGithubRedirect } from "../services/grounding-scope.js";
@@ -186,6 +192,14 @@ const createPrSchema = z.object({
   idempotencyKey: idempotencyKeySchema,
 });
 
+/**
+ * The status a create is stored under when the pull request exists but the task
+ * does not take it as this request's write. The idempotency store keeps 2xx
+ * outcomes only, and a repeat of the key must not post again, so this one is
+ * stored and answered as a 409.
+ */
+const CREATED_NOT_RECORDED = 202;
+
 githubRouter.post(
   "/pull-requests",
   requireScope(SCOPES.TasksUpdate),
@@ -215,7 +229,7 @@ githubRouter.post(
     // 1. Find the task and verify it exists
     const task = await prisma.task.findUnique({
       where: { id: body.taskId },
-      include: { project: { select: { id: true, teamId: true, githubRepo: true } } },
+      include: { workflow: true, project: { select: { id: true, teamId: true, githubRepo: true } } },
     });
 
     if (!task) {
@@ -288,8 +302,9 @@ githubRouter.post(
 
     // Everything below is the side-effect block: GitHub write + task update
     // + audit log. Wrapped so a caller that retries with the same
-    // `idempotencyKey` after a network timeout gets the stored 2xx response
-    // and does NOT create a second PR on GitHub. Gate checks above run on
+    // `idempotencyKey` after a network timeout gets the stored response (also
+    // the 409 for a created PR the task did not take from this request) and
+    // does NOT create a second PR on GitHub. Gate checks above run on
     // every retry (they're pure + cheap; the caller learns the current
     // answer, not a stale one).
     const outcome = await withIdempotency<unknown>(
@@ -306,6 +321,19 @@ githubRouter.post(
           const refused = await groundingGuard({ repo: `${body.owner}/${body.repo}`, kind: "create", taskId: task.id });
           if (refused) return { status: refused.status, body: { error: refused.error, message: refused.message } as const };
         }
+        // The claim and state rule of every write of the PR fields, before
+        // GitHub is asked for anything. Inside this block, so a replay of a
+        // stored idempotency key is answered although the task has moved on.
+        const refused = await prClaimStateRefusal(prisma, task, actor);
+        if (refused) return { status: refused.status, body: refused.body };
+        // Nor while a merge holds the task: the write below would lose to its
+        // reservation. A lapsed reservation does not count.
+        if (task.mergeReservedAt && isMergeReservationLive(task)) {
+          const retryAfterSeconds = mergeReservationRetryAfterSeconds({ mergeReservedAt: task.mergeReservedAt });
+          c.header("Retry-After", String(retryAfterSeconds));
+          return { status: 409, body: mergeInProgressBody(retryAfterSeconds) };
+        }
+
         let ghResponse: Response | undefined;
         let ghBody: unknown;
         let existingPullRequest: ExistingPullRequest | undefined;
@@ -315,9 +343,9 @@ githubRouter.post(
             `https://api.github.com/repos/${body.owner}/${body.repo}/pulls`,
             {
               method: "POST",
-              // With Grounding configured a redirect (a renamed or transferred
-              // repository) is answered below instead of followed.
-              ...(groundingGuard ? { redirect: "manual" as const } : {}),
+              // A redirect (a renamed or transferred repository) is answered
+              // below instead of followed.
+              redirect: "manual",
               headers: {
                 ...githubHeaders(delegationUser.githubAccessToken),
                 "Content-Type": "application/json",
@@ -331,8 +359,8 @@ githubRouter.post(
             },
           );
           // A redirect answer is not a created PR: re-sending the POST would
-          // reach a repository the check above never saw, so it is refused.
-          if (groundingGuard && isGithubRedirect(ghResponse)) {
+          // create one under a repository name the checks above never saw.
+          if (isGithubRedirect(ghResponse)) {
             await ghResponse.body?.cancel().catch(() => undefined);
             return { status: groundingRedirectRefusal.status, body: { error: groundingRedirectRefusal.error, message: groundingRedirectRefusal.message } as const };
           }
@@ -413,16 +441,54 @@ githubRouter.post(
           title: string;
         };
 
-        await prisma.task.update({
-          where: { id: body.taskId },
-          data: {
-            branchName: body.head,
-            prUrl: pr.html_url,
-            prNumber: pr.number,
-            ...recordWorkActors(task, actor),
-          },
-        });
+        // The link rule, against the repository the task delivers into.
+        const link = judgePrLink(
+          task,
+          { branchName: body.head, prUrl: pr.html_url, prNumber: pr.number },
+          { repeated: "derive" },
+        );
+        // The pull request exists from here on, so whatever happens to the
+        // task write, the answer names it.
+        let recorded: { prUrl: string } | null = null;
+        let held = false;
+        let writeFailed = false;
+        if (link.ok) {
+          const actors = recordWorkActors(task, actor);
+          try {
+            // The write lands only while the row still has the status, claims
+            // and field values that were read before GitHub was called.
+            const written = await prisma.task.updateMany({
+              where: taskStatusCasWhere(task, {
+                branchName: task.branchName,
+                prUrl: task.prUrl,
+                prNumber: task.prNumber,
+                ...prLinkReposWhere(task),
+              }),
+              data: { ...link.fields, ...actors },
+            });
+            if (written.count === 1) {
+              recorded = link.fields;
+            } else {
+              // The opened delivery of this very pull request may have filled
+              // the fields first: with status, claims and repositories as read,
+              // a row that holds exactly this branch and link records it.
+              const own = { ...link.fields, ...prLinkReposWhere(task) };
+              const kept = actors.workActors
+                ? (await prisma.task.updateMany({ where: taskStatusCasWhere(task, own), data: actors })).count
+                : await prisma.task.count({ where: taskStatusCasWhere(task, own) });
+              if (kept === 1) recorded = link.fields;
+              else held = (await prisma.task.count({ where: { id: task.id, ...link.fields } })) === 1;
+            }
+          } catch (err) {
+            writeFailed = true;
+            logger.error(
+              { component: "github-pr-create", taskId: task.id, prNumber: pr.number, errMessage: err instanceof Error ? err.message : String(err) },
+              "failed to write a created pull request to its task",
+            );
+          }
+        }
 
+        // Audited either way: the pull request exists on GitHub.
         await logAuditEvent({
           action: "github.pr_created",
           actorId: delegationUser.userId,
@@ -436,8 +502,30 @@ githubRouter.post(
             repo: body.repo,
             prNumber: pr.number,
             prUrl: pr.html_url,
+            ...(recorded || held ? {} : { recordedOnTask: false }),
           },
         });
+
+        if (!recorded) {
+          // The MCP server keeps 300 characters of this message, so the link
+          // and what to do come first.
+          const what = `PR #${pr.number} (${pr.html_url}) was created`;
+          const message = !link.ok
+            ? `${what}, outside the task's repository. The claim holder records it with task_submit_pr, with the task's repository in the link; do not create it again.`
+            : writeFailed
+              ? `${what}, but writing it to the task failed. Unless the task shows it, the claim holder records it with task_submit_pr; do not create it again.`
+              : held
+                ? `${what} and the task records it, but the task changed meanwhile; do not create it again.`
+                : `${what}, but the task changed and does not record it. The claim holder records it with task_submit_pr; do not create it again.`;
+          return {
+            status: CREATED_NOT_RECORDED,
+            body: {
+              error: "conflict",
+              message,
+              pullRequest: { number: pr.number, url: pr.html_url, title: pr.title },
+            },
+          };
+        }
 
         // Audit a foreign-deliverable PR link — only when the effective
         // repo actually diverges from project.githubRepo (an active override).
@@ -449,7 +537,7 @@ githubRouter.post(
             projectId: task.project.id,
             taskId: task.id,
             payload: {
-              prUrl: pr.html_url,
+              prUrl: recorded.prUrl,
               deliverableRepo: effectiveRepo,
               projectRepo: task.project.githubRepo,
               actorType: "agent",
@@ -469,7 +557,7 @@ githubRouter.post(
             task: {
               id: task.id,
               branchName: body.head,
-              prUrl: pr.html_url,
+              prUrl: recorded.prUrl,
               prNumber: pr.number,
             },
           },
@@ -482,7 +570,7 @@ githubRouter.post(
     }
     return c.json(
       outcome.body,
-      outcome.status as ContentfulStatusCode,
+      (outcome.status === CREATED_NOT_RECORDED ? 409 : outcome.status) as ContentfulStatusCode,
     );
   },
 );

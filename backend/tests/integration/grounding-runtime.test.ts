@@ -276,6 +276,8 @@ it("real composed CODE_HEAD creation and grouped GitHub merge retain one databas
     });
   });
   vi.stubGlobal("fetch", fetchMock);
+  // The create route takes the holder of the work claim on a task in a work state.
+  await store.db.task.update({ where: { id: task.id }, data: { status: "in_progress", claimedByAgentId: ids.agent } });
   const create = await target.request(request("/github/pull-requests", { taskId: task.id, owner: "acme", repo: repo.split("/")[1], head: "feature", title: "Code change" }, token, "create"));
   expect(create.status).toBe(201);
   expect(await store.db.groundingGithubCreateOperation.findFirstOrThrow({ where: { taskId: task.id } })).toMatchObject({ state: "COMPLETED" });

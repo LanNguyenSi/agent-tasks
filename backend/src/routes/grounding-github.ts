@@ -103,6 +103,7 @@ export function createGroundingGithubRouter(deps: GroundingTaskCompletionDepende
       if (!deps.githubCreate) unavailable();
       const { taskId: _taskId, idempotencyKey: _key, ...request } = input.data;
       const result = await deps.githubCreate.createOrResume(taskId, actor, operationKey.value, request);
+      if (result.status === 409 && result.body.retryAfterSeconds !== undefined) c.header("Retry-After", String(result.body.retryAfterSeconds));
       if (result.replayed) c.header("X-Idempotent-Replay", "true");
       return c.json(result.body, result.status);
     } catch (error) {

@@ -114,7 +114,7 @@ DELETE /api/tasks/:id/dependencies/:blockerTaskId         # Remove blocker
 POST /api/projects/:id/tasks/import                       # Batch CSV/Excel import
 
 # GitHub PR Delegation (agents; the token creator's GitHub connection and consent)
-POST /api/github/pull-requests                            # Create PR
+POST /api/github/pull-requests                            # Create a PR and record it on the task; needs the work claim and a work state (403 forbidden / 409 bad_state before GitHub is called), see agent-workflow.md
 POST /api/github/pull-requests/:prNumber/merge            # Merge PR
 POST /api/github/pull-requests/:prNumber/comments         # Comment on PR
 

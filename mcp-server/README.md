@@ -249,7 +249,9 @@ consent flag is missing. All of them are **agent-only**: human
 sessions cannot call them; use the regular `gh` CLI or the GitHub web UI
 for human-authored PRs.
 
-On success, `pull_requests_create` patches the task's `branchName`,
+`pull_requests_create` writes the task's PR fields, so the agent must hold the
+task's work claim and the task must be in a work state, as for
+`task_submit_pr`. On success, `pull_requests_create` patches the task's `branchName`,
 `prUrl`, and `prNumber` server-side, and `pull_requests_merge` transitions
 the task to `done`. No extra `tasks_update` / `tasks_transition` call
 needed — one tool call drives both the GitHub action and the task-state
