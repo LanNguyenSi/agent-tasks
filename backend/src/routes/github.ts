@@ -472,10 +472,10 @@ githubRouter.post(
               // The opened delivery of this very pull request may have filled
               // the fields first: with status, claims and repositories as read,
               // a row that holds exactly this branch and link records it.
-              const where = taskStatusCasWhere(task, { ...link.fields, ...prLinkReposWhere(task) });
+              const own = { ...link.fields, ...prLinkReposWhere(task) };
               const kept = actors.workActors
-                ? (await prisma.task.updateMany({ where, data: actors })).count
-                : await prisma.task.count({ where });
+                ? (await prisma.task.updateMany({ where: taskStatusCasWhere(task, own), data: actors })).count
+                : await prisma.task.count({ where: taskStatusCasWhere(task, own) });
               if (kept === 1) recorded = link.fields;
               else held = (await prisma.task.count({ where: { id: task.id, ...link.fields } })) === 1;
             }
