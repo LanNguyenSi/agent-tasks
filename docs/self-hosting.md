@@ -9,6 +9,7 @@ reference: [docs/okf/deploy.md](okf/deploy.md). Backups, restore and
 the destructive-schema procedure: [docs/ops-backups.md](ops-backups.md).
 Restoring onto a newly provisioned host after the old one is lost:
 [Restoring on a new host](ops-backups.md#restoring-on-a-new-host).
+Set up the nightly backup on a new install: [Backups](#backups).
 
 All commands run from the deployment directory on the server, where
 `docker-compose.prod.yml` and its `.env` live. Always pass
@@ -310,6 +311,25 @@ docker run --rm -v "$UPLOADS_VOL":/v alpine chown -R 1000:1000 /v
 Rolling back to an older (root) image keeps working: root can read and write
 files owned by uid 1000. After a restore from a backup that predates the
 non-root images, run the same command again (`docs/ops-backups.md`, "Restoring").
+
+## Backups
+
+Nothing backs the stack up until you schedule it. `scripts/backup.sh`
+writes a database dump and an uploads archive as a pair into `BACKUP_DIR`
+(default `/root/agent-tasks-backups`, refused inside the checkout), and
+`scripts/backup.sh --check` verifies the newest pair. As a crontab of root,
+with the deployment directory in place of `/path/to/agent-tasks`:
+
+```cron
+15 3 * * * /path/to/agent-tasks/scripts/backup.sh >> /var/log/agent-tasks-backup.log 2>&1
+15 9 * * * /path/to/agent-tasks/scripts/backup.sh --check >/dev/null
+```
+
+Exit codes: `0` success, `1` the backup failed, `2` usage or setup error,
+`4` (`--check` only) no complete and recent enough pair. The check covers
+this host only: copying the pairs off the host, together with the `.env`,
+stays a separate step. Details, settings and restore:
+[docs/ops-backups.md](ops-backups.md#the-backup-script).
 
 ## Related
 

@@ -309,8 +309,8 @@ services:
 
 volumes:
   agent_tasks_postgres:
-  # Human-uploaded task attachments. NOT covered by the Postgres backups: add
-  # this named volume to the VPS backup scope separately.
+  # Human-uploaded task attachments. NOT covered by the Postgres backups:
+  # scripts/backup.sh archives this volume (docs/ops-backups.md).
   agent_tasks_uploads:
 
 networks:
