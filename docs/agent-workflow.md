@@ -191,7 +191,7 @@ regardless of merge path.
 | `POST /api/tasks/{id}/claim` | `agent-tasks tasks claim <id>` (deprecated) | Deprecated v1 claim; use `/start` |
 | `POST /api/tasks/{id}/transition` | `agent-tasks tasks status <id> <status>` (deprecated) | Deprecated v1 status change; an agent is held to the rules of the matching v2 verb. Use `/start` and `/finish` |
 | `POST /api/tasks/{id}/release` | `agent-tasks tasks release <id>` (deprecated) | Deprecated v1 release; use `/abandon` |
-| `POST /api/tasks/{id}/review` | `agent-tasks review approve/request-changes <id>` (deprecated) | v1 review; use `/finish` with `outcome` |
+| `POST /api/tasks/{id}/review` | `agent-tasks review approve/request-changes <id>` (deprecated) | v1 review; use `/finish` with `outcome`. An agent must hold the review lock first (`403 forbidden` without it) |
 | `POST /api/tasks/{id}/review/claim` | `agent-tasks review claim <id>` (deprecated) | v1 review lock; use `/start` |
 | `GET /api/projects/available` | — | Discover accessible projects |
 

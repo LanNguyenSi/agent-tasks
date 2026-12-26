@@ -173,7 +173,10 @@ transition independently.
   deliberately ungated.
 - **The `/tasks/:id/review` endpoint** (approve / request changes) manages
   its own state transitions without calling the transition handler, so the
-  review flow is also not affected.
+  review flow is also not affected. It does ask an agent for the review lock,
+  in every governance mode: an agent that does not hold it gets `403
+  forbidden`, also when it holds the work claim, and takes it with
+  `POST /tasks/:id/review/claim` first. A human needs no lock there.
 - **Admin force** (documented below) remains the explicit manual escape
   hatch with full audit.
 

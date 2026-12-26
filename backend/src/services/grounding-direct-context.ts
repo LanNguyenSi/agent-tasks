@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import type { Actor } from "../types/auth.js";
-import { GroundingAccessError, groundingAuthority, groundingWorkflow, mismatch, type GroundingAuthority, type GroundingTask } from "./grounding-context.js";
+import { AGENT_REVIEW_LOCK_REFUSAL, GroundingAccessError, groundingAuthority, groundingWorkflow, mismatch, type GroundingAuthority, type GroundingTask } from "./grounding-context.js";
 import { isReviewState, isTerminalState, approveTarget, requestChangesTarget } from "./default-workflow.js";
 import { checkReviewApprovalGate } from "./review-gate.js";
 import { DEMOTE_STATE_CONFLICT_MESSAGE } from "./task-demote.js";
@@ -9,6 +9,11 @@ import { DEMOTE_STATE_CONFLICT_MESSAGE } from "./task-demote.js";
 /** A demote refused because the task is claimed or its status changed under the lock: a bad_state 409 that carries the same message as the REST demote. */
 export class GroundingDemoteRefused extends GroundingAccessError {
   constructor() { super("bad_state", 409); this.message = DEMOTE_STATE_CONFLICT_MESSAGE; }
+}
+
+/** A direct review by an agent without the review lock: a 403 whose text names the next step. */
+export class GroundingReviewLockRequired extends GroundingAccessError {
+  constructor() { super("forbidden", 403, AGENT_REVIEW_LOCK_REFUSAL); }
 }
 
 export const directDescriptorSchema = z.object({
@@ -33,6 +38,8 @@ export async function resolveDirectGroundingTarget(db: Prisma.TransactionClient,
   const direct = readDirectDescriptor(descriptor)!;
   await requireDirectActor(db, task, actor, direct.endpoint, authority);
   if (force && (direct.endpoint !== "transition" || actor.type !== "human" || !await authority.hasRole(actor, task.projectId, "ADMIN", db))) throw new GroundingAccessError("forbidden", 403);
+  // An agent decides a review only while it holds the task's review lock, in every governance mode; a work claim does not count.
+  if (direct.endpoint === "review" && actor.type === "agent" && task.reviewClaimedByAgentId !== actor.tokenId) throw new GroundingReviewLockRequired();
   const { definition, def, workflowId } = await groundingWorkflow(db, task);
   const to = direct.target;
   const fromReview = isReviewState(def, task.status);

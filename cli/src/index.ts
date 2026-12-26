@@ -893,7 +893,7 @@ const review = program
 
 review
   .command("approve <task-id>")
-  .description("[deprecated] Approve a task — use 'tasks finish --outcome approve' (v2)")
+  .description("[deprecated] Approve a task; use 'tasks finish --outcome approve' (v2). An agent token must hold the review claim first")
   .option("-c, --comment <text>", "Review comment")
   .option("--json", "JSON output")
   .option("--quiet", "Only task ID")
@@ -908,7 +908,7 @@ review
 
 review
   .command("request-changes <task-id>")
-  .description("[deprecated] Request changes — use 'tasks finish --outcome request_changes' (v2)")
+  .description("[deprecated] Request changes; use 'tasks finish --outcome request_changes' (v2). An agent token must hold the review claim first")
   .option("-c, --comment <text>", "Review comment")
   .option("--json", "JSON output")
   .option("--quiet", "Only task ID")

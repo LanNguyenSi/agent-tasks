@@ -291,12 +291,13 @@ describe("not matched: the read-only refusal comes before REST's own transition 
 describe("Idempotency-Key on the routes that read one", () => {
   // Each body is a disposition on the provisioned task: without a key it
   // executes under a generated key, so a key taken as absent would write.
-  const dispositions: { endpoint: "transition" | "review" | "patch"; status: string; body: unknown; caller: keyof typeof auth }[] = [
-    { endpoint: "transition", status: "in_progress", body: { status: "open" }, caller: "agent" },
-    { endpoint: "review", status: "review", body: { action: "request_changes" }, caller: "agent" },
-    { endpoint: "patch", status: "in_progress", body: { status: "open" }, caller: "human" },
+  const dispositions: { endpoint: "transition" | "review" | "patch"; task: Prisma.TaskUncheckedUpdateInput & Record<string, unknown>; body: unknown; caller: keyof typeof auth }[] = [
+    { endpoint: "transition", task: { status: "in_progress" }, body: { status: "open" }, caller: "agent" },
+    // An agent's review decision needs the review lock.
+    { endpoint: "review", task: { status: "review", reviewClaimedByAgentId: ids.agent }, body: { action: "request_changes" }, caller: "agent" },
+    { endpoint: "patch", task: { status: "in_progress" }, body: { status: "open" }, caller: "human" },
   ];
-  for (const { endpoint, status, body, caller } of dispositions) {
+  for (const { endpoint, task, body, caller } of dispositions) {
     it.each<[string, string | string[]]>([
       ["an empty", ""],
       ["a whitespace-only", "   "],
@@ -304,14 +305,14 @@ describe("Idempotency-Key on the routes that read one", () => {
       ["a too long", "k".repeat(129)],
       ["a duplicated (a, b)", ["a", "b"]],
     ])(`${endpoint}: %s key is the REST /advance 400, nothing written`, async (_label, key) => {
-      await setTask(f.taskId, { status });
+      await setTask(f.taskId, task);
       const before = await written(f.taskId);
       expect(await send(mounted(), request(endpoint, f.taskId, caller, key, body))).toEqual({ status: 400, body: INVALID_KEY });
       expect(await written(f.taskId)).toEqual(before);
     });
 
     it(`${endpoint}: an empty-key retry of a disposition never executes, a keyless call executes once`, async () => {
-      await setTask(f.taskId, { status });
+      await setTask(f.taskId, task);
       const before = await written(f.taskId);
       for (let attempt = 0; attempt < 2; attempt++) {
         expect(await send(mounted(), request(endpoint, f.taskId, caller, "", body))).toEqual({ status: 400, body: INVALID_KEY });
@@ -323,7 +324,7 @@ describe("Idempotency-Key on the routes that read one", () => {
     });
 
     it(`${endpoint}: a valid key executes the disposition once and replays it`, async () => {
-      await setTask(f.taskId, { status });
+      await setTask(f.taskId, task);
       const first = await send(mounted(), request(endpoint, f.taskId, caller, "loop-key-1", body));
       expect(first.status, JSON.stringify(first.body)).toBe(200);
       const retry = await send(mounted(), request(endpoint, f.taskId, caller, "loop-key-1", body));
@@ -332,13 +333,13 @@ describe("Idempotency-Key on the routes that read one", () => {
     });
   }
 
-  for (const { endpoint, status, body, caller } of dispositions) {
+  for (const { endpoint, task, body, caller } of dispositions) {
     it.each([
       ["an empty", ""],
       ["a malformed", "bad key"],
     ])(`${endpoint} on an unprovisioned task: %s key reaches the REST handler, which answers and writes as it does for the same request`, async (_label, key) => {
-      const plain = await twin({ status });
-      const oracle = await twin({ status });
+      const plain = await twin(task);
+      const oracle = await twin(task);
       const answer = await sameAsRest(plain, oracle, taskId => request(endpoint, taskId, caller, key, body));
       expect(answer.status, JSON.stringify(answer.body)).toBe(200);
     });

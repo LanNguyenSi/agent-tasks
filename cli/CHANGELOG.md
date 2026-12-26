@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `review approve` and `review request-changes`: the help text and `docs/commands.md` say that an agent token must hold the task's review claim first, because the backend now answers `403` without it. Text only, no behavior change in the CLI.
 - Docs only: `docs/commands.md` and `docs/workflows.md` say whose consent the GitHub delegation commands need: the user who created the agent token, as a team member with GitHub connected.
 - Docs only: `docs/configuration.md` now points to **Team settings → API Tokens** as the place tokens are minted (the API Tokens section lives on the team settings page). Wording only.
 - `tasks start` prints `expectedFinishState: none (finish is refused from this stage)` when the backend sends `null` (a multi-stage workflow's first stage, such as the `coding-agent` template's `spec`), and an `advanceTargets` line when the backend lists stages the task can be advanced to; the `StartResult` type carries both. A four-state start prints as before.

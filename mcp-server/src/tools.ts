@@ -1098,7 +1098,8 @@ export function buildTools(
       name: "review_approve",
       description:
         DEPRECATED +
-        "Use task_finish with outcome=\"approve\" instead (after task_start on a review task).",
+        "Use task_finish with outcome=\"approve\" instead (after task_start on a review task). " +
+        "An agent must hold the task's review claim before this call, or the backend answers 403.",
       inputShape: {
         taskId: uuid(),
         comment: z.string().max(5000).optional(),
@@ -1110,7 +1111,8 @@ export function buildTools(
       name: "review_request_changes",
       description:
         DEPRECATED +
-        "Use task_finish with outcome=\"request_changes\" instead (after task_start on a review task).",
+        "Use task_finish with outcome=\"request_changes\" instead (after task_start on a review task). " +
+        "An agent must hold the task's review claim before this call, or the backend answers 403.",
       inputShape: {
         taskId: uuid(),
         comment: z.string().max(5000).optional(),

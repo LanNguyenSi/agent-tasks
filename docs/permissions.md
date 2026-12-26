@@ -32,7 +32,7 @@ A person joins a team only by consent: a team Admin's "add member" creates an in
 | Configure team SSO | no | no | no† | token‡ |
 
 `*` Only with the matching token scopes.
-`§` Any member with project write access may claim the review lock and approve, subject to the distinct-reviewer rule of the project's `governanceMode`. The Reviewer role controls who receives `review_needed` signals. A custom workflow can restrict the `review → done` edge to a role with `requiredRole`, which `/transition`, `/finish` and `PATCH` check; the v1 `POST /tasks/:id/review` route does not.
+`§` Any member with project write access may claim the review lock and approve, subject to the distinct-reviewer rule of the project's `governanceMode`. The Reviewer role controls who receives `review_needed` signals. A custom workflow can restrict the `review → done` edge to a role with `requiredRole`, which `/transition`, `/finish` and `PATCH` check; the v1 `POST /tasks/:id/review` route does not. That route takes an agent's decision only while the agent holds the review lock (`403 forbidden` without it, in every `governanceMode`); it asks a human for no lock.
 `¶` Not when it would leave the team without an Admin: removing, leaving and demoting the last Admin answer `409 last_admin`.
 `†` SSO configuration is deliberately **not** tied to the ADMIN role: a stolen admin session cookie must not be able to redirect the IdP.
 `‡` SSO configuration runs only through an agent token with the `sso:admin` scope. The token is team-scoped and handed out of band to the person responsible for the IdP. See [enterprise-sso.md](enterprise-sso.md).
