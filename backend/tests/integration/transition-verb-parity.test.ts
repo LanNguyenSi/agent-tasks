@@ -774,12 +774,16 @@ describe("a task enrolled in Grounding", () => {
   });
 
   // The same request on an enrolled task and on a task without an enrollment:
-  // status, error, message and the columns it leaves are the same. The
-  // differences that remain for an enrolled task, none of them in this table:
+  // both answers have the same status, error and message (ids aside) and leave
+  // the same columns. A row whose answers differ says so in `enrolled`. The
+  // differences that remain and are not in this table:
   //   - a move of a protected task into a review or terminal state needs a
-  //     receipt and an Idempotency-Key;
-  //   - an agent's move from the initial state straight into a terminal one
-  //     asks for the work claim first;
+  //     receipt and an Idempotency-Key, and the debug-grounding finish gate does
+  //     not apply;
+  //   - a move from the initial state straight into a terminal one asks for the
+  //     work claim, and for none of tasks:claim, the refusal of a claimed task,
+  //     the single-claim rule, blockers and the confidence threshold (the rows
+  //     on an end from the initial state);
   //   - a move along no edge that the claim rules let through answers 409
   //     bad_state (400 bad_request without an enrollment);
   //   - a role or workflow gate refusal of a move other than a work start is a
@@ -801,6 +805,10 @@ describe("a task enrolled in Grounding", () => {
     const move = (status: string) => ({ path: "/transition", body: { status } });
     const patch = (body: Record<string, unknown>) => ({ method: "PATCH" as const, body });
     const submit = { path: "/submit-pr", body: { branchName: "topic", prUrl: PULL, prNumber: 43 } };
+    const SELF_LOOP = { initialState: "open", states: states("open", "in_progress", "done"), transitions: [{ from: "open", to: "open" }, { from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }] };
+    // From the initial state with the work claim, in a project that allows self-review.
+    const end = { ...move("done"), workflow: DIRECT_CLOSE, task: { status: "open" }, project: SOLO };
+    const ENDED = { code: 200, after: { status: "done", claimedByAgentId: null } };
 
     interface SameRow {
       name: string;
@@ -814,11 +822,14 @@ describe("a task enrolled in Grounding", () => {
       otherClaim?: true;
       /** The task depends on an open one. */
       blocked?: true;
+      workflow?: object;
       code: number;
       error?: string;
       message?: string;
       /** Columns after the request; a refusal leaves them as seeded. */
       after?: Record<string, unknown>;
+      /** A documented difference: what the enrolled task answers and leaves instead. */
+      enrolled?: { code: number; error?: string; message?: string; after?: Record<string, unknown> };
     }
     const SAME: SameRow[] = [
       { name: "a work start takes the claim", ...start, task: OPEN, code: 200, after: { status: "in_progress", claimedByAgentId: ids.agent } },
@@ -829,8 +840,22 @@ describe("a task enrolled in Grounding", () => {
       { name: "a blocked work start", ...start, task: OPEN, blocked: true, code: 409, error: "blocked" },
       { name: "a work start below the confidence threshold", ...start, task: OPEN, project: { confidenceThreshold: 100, enforcementMode: "BLOCK" }, code: 422, error: "low_confidence" },
       { name: "a work start out of backlog", ...start, task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+      { name: "a move from backlog to the initial state", ...move("open"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+      { name: "a move from backlog to a terminal state", ...move("done"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+      { name: "a self-loop on the initial state keeps the claim", ...move("open"), workflow: SELF_LOOP, task: { status: "open" }, code: 200, after: { status: "open", claimedByAgentId: ids.agent } },
 
-      { name: "a move out of a work state without the claim", ...move("review"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
+      // An end straight from the initial state: a task without an enrollment
+      // runs the checks of a work start and takes no claim; an enrolled one
+      // asks for the work claim alone.
+      { name: "an end from the initial state by the claim holder", ...end, code: 409, error: "conflict", message: "Task is already claimed", enrolled: ENDED },
+      { name: "an end from the initial state without a claim", ...end, task: OPEN, code: 200, after: { status: "done", claimedByAgentId: null },
+        enrolled: { code: 403, error: "forbidden", message: NO_CLAIM } },
+      { name: "an end from the initial state without tasks:claim", ...end, by: without("tasks:claim"), code: 403, error: "forbidden", message: "Missing scope: tasks:claim, tasks:transition", enrolled: ENDED },
+      { name: "an end from the initial state by an agent that holds another claim", ...end, otherClaim: true, code: 409, error: "already_claimed", enrolled: ENDED },
+      { name: "an end from the initial state of a blocked task", ...end, blocked: true, code: 409, error: "conflict", enrolled: ENDED },
+      { name: "an end from the initial state below the confidence threshold", ...end, project: { ...SOLO, confidenceThreshold: 100, enforcementMode: "BLOCK" }, code: 409, error: "conflict", enrolled: ENDED },
+
+      { name: "a move out of a work state without the claim", ...move("review"), task: UNCLAIMED, code: 403, error: "forbidden", message: "a human has to move it back to the initial state first." },
       { name: "a return without the claim", ...move("open"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a move along no edge without the claim", ...move("in_progress"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a move out of a work state by the holder of the review lock", ...move("open"), task: { claimedByAgentId: null, reviewClaimedByAgentId: ids.agent }, code: 403, error: "forbidden", message: NO_CLAIM },
@@ -854,6 +879,7 @@ describe("a task enrolled in Grounding", () => {
       { name: "PATCH of the branch with a result on an unclaimed open task", ...patch({ branchName: "topic", result: "notes" }), task: OPEN, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
       { name: "PATCH of the PR url on an unclaimed open task", ...patch({ prUrl: PULL }), task: OPEN, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
       { name: "PATCH of the PR number without the claim", ...patch({ prNumber: 42 }), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "an empty PATCH without the claim", ...patch({}), task: UNCLAIMED, code: 200, after: {} },
       { name: "PATCH of the result without the claim", ...patch({ result: "notes" }), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
       { name: "PATCH of the result in review", ...patch({ result: "notes" }), task: REVIEW, code: 409, error: "bad_state", message: "A task in review state" },
       { name: "PATCH of a number that is not the link's", ...patch({ prNumber: 43 }), code: 400, error: "pr_number_mismatch" },
@@ -867,11 +893,13 @@ describe("a task enrolled in Grounding", () => {
 
     it.each(SAME)("$name", async (row) => {
       shared.githubToken = null;
+      const answers: unknown[] = [];
       for (const enrollment of ["enrolled", "none"]) {
         await enrolled.db.task.updateMany({ data: { claimedByAgentId: null, claimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedByUserId: null } });
         const f = await completionFixture(enrolled, "OFF");
         if (enrollment === "none") await enrolled.db.groundingCohort.delete({ where: { taskId: f.taskId } });
         await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "REQUIRES_DISTINCT_REVIEWER", ...row.project } });
+        if (row.workflow) await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: row.workflow as Prisma.InputJsonValue } });
         if (row.task) await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
         if (row.otherClaim) await enrolled.db.task.create({ data: { projectId: f.projectId, title: "Other", status: "in_progress", claimedByAgentId: ids.agent } });
         if (row.blocked) await enrolled.db.task.update({ where: { id: f.taskId }, data: { blockedBy: { create: { projectId: f.projectId, title: "Blocker", status: "open" } } } });
@@ -881,12 +909,15 @@ describe("a task enrolled in Grounding", () => {
 
         const answer = (await res.json()) as { error?: string; message?: string };
         const where = `${enrollment}: ${JSON.stringify(answer)}`;
-        expect([res.status, answer.error], where).toEqual([row.code, row.error]);
-        if (row.message) expect(answer.message, where).toContain(row.message);
+        const expected = (enrollment === "enrolled" && row.enrolled) || row;
+        expect([res.status, answer.error], where).toEqual([expected.code, expected.error]);
+        if (expected.message) expect(answer.message, where).toContain(expected.message);
+        answers.push({ status: res.status, error: answer.error, message: answer.message?.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "<id>") });
         const task = await f.task();
-        if (row.after) expect(task, where).toMatchObject(row.after);
+        if (expected.after) expect(task, where).toMatchObject(expected.after);
         else expect(task, where).toEqual(before);
       }
+      if (!row.enrolled) expect(answers[0]).toEqual(answers[1]);
     });
   });
 

@@ -140,7 +140,15 @@ export function createGroundingDirectTaskRouter(deps: GroundingTaskCompletionDep
         // stored answer for this key was returned above, ahead of this.
         if (endpoint === "transition" && actor.type === "agent" && isWorkStart(def, task.status, to)) {
           handOffWorkStart(c.req.raw, key ? { record: (db, answer) => recordWorkStartOperation(db, { taskId, actor, key, transport, from: task.status, to, answer }) } : {});
-          return next();
+          await next();
+          // A request with the same key that ran alongside may have taken the
+          // start since the lookup above. Its stored answer is this request's
+          // answer too; a key used for another request leaves the refusal.
+          if (key && deps.service && !c.res.ok) {
+            const winner = await deps.service.lookupRouteOperation(taskId, actor, key, transport).catch(() => null);
+            if (winner?.state === "COMPLETED") c.res = c.json(z.object({ route: z.record(z.string(), z.unknown()) }).parse(winner.result).route);
+          }
+          return;
         }
         descriptor = { version: 1, endpoint, target: to };
         const forced = "force" in body && body.force === true;

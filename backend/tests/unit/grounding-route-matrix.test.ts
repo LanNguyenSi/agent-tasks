@@ -160,19 +160,94 @@ it("a work start on /transition is answered again from the same Idempotency-Key"
   expect([other.status, await other.json()]).toEqual([409, { error: "grounding_operation_conflict" }]);
   expect(await snapshot()).toEqual(after);
 });
-it("a work start whose key was used since its lookup answers 409 and claims nothing", async () => {
+it("parallel work starts with one Idempotency-Key all get the one stored answer", async () => {
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
-  expect((await app().fetch(request({ status: "in_progress" }))).status).toBe(200);
+  const a = app();
+  const responses = await Promise.all([1, 2, 3].map(() => a.fetch(request({ status: "in_progress" }))));
+  expect(responses.map(r => r.status)).toEqual([200, 200, 200]);
+  const [first, ...others] = await Promise.all(responses.map(r => r.json()));
+  for (const other of others) expect(other).toEqual(first);
+  expect((await snapshot()).operations).toHaveLength(1);
+  // The claim's audit events are written after the answer.
+  await vi.waitFor(async () => {
+    const actions = (await snapshot()).audit.map(entry => entry.action).filter(action => action === "task.claimed" || action === "task.transitioned");
+    expect(actions.sort()).toEqual(["task.claimed", "task.transitioned"]);
+  });
+});
+// The lookup ahead of the hand-off misses the key and the route still reads the
+// task as open, as for a request that ran alongside the one that stored it.
+it("a work start that lost to the same request is answered from its stored answer", async () => {
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const first = await app().fetch(request({ status: "in_progress" }));
+  expect(first.status).toBe(200);
   const before = await snapshot();
-  // The lookup ahead of the hand-off misses it, as for a request that ran alongside.
   const lookup = vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
+  const response = await staleRead({ status: "open" }).fetch(request({ status: "in_progress" }));
+  expect(lookup).toHaveBeenCalled();
+  expect([response.status, await response.json()]).toEqual([200, await first.json()]);
+  expect(await snapshot()).toEqual(before);
+});
+it("a work start whose key another request used since its lookup stays refused and claims nothing", async () => {
+  // The claimant's return is stored under the key.
+  expect((await app().fetch(request({ status: "open" }))).status).toBe(200);
+  const before = await snapshot();
+  vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
   const response = await app().fetch(request({ status: "in_progress" }));
-  expect(lookup).toHaveBeenCalledTimes(1);
   expect(response.status).toBe(409);
   // The start's gate events are written ahead of the claim write, as on /start; the claim itself is rolled back.
   const after = await snapshot();
   expect([after.task, after.binding, after.operations]).toEqual([before.task, before.binding, before.operations]);
+});
+it("a work start under a live merge reservation stores no answer", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, mergeReservedByAgentId: REVIEWER_TOKEN, mergeReservedAt: new Date() } });
+  for (const attempt of ["first", "retry"]) {
+    const response = await app().fetch(request({ status: "in_progress" }));
+    expect([response.status, (await response.json() as { error: string }).error], attempt).toEqual([409, "merge_in_progress"]);
+  }
+  const after = await snapshot();
+  expect(after.operations).toEqual([]);
+  expect(after.task).toMatchObject({ status: "open", claimedByAgentId: null });
+});
+it("a replayed work start names the gates the start skipped", async () => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Gated start", isDefault: true, definition: {
+    initialState: "open", states: ["open", "in_progress", "done"].map(name => ({ name, label: name, terminal: name === "done" })),
+    transitions: [{ from: "open", to: "in_progress", requires: ["ciGreen"] }, { from: "in_progress", to: "done" }],
+  } } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, deliverableRepo: "other/repo" } });
+  const a = app();
+  const first = await a.fetch(request({ status: "in_progress" }));
+  expect(first.status, JSON.stringify(await first.clone().json())).toBe(200);
+  const body = await first.json();
+  expect(body).toMatchObject({ skippedGates: [{ rule: "ciGreen" }] });
+  expect(await (await a.fetch(request({ status: "in_progress" }))).json()).toEqual(body);
+});
+// The direct route's unlocked read sees the earlier workflow, the task router the edited one.
+it("a handed-over work start whose target turned terminal writes nothing", async () => {
+  const definition = (terminal: string[]) => ({ initialState: "open", states: ["open", "in_progress", "done"].map(name => ({ name, label: name, terminal: terminal.includes(name) })), transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }] });
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Edited", isDefault: true, definition: definition(["in_progress", "done"]) } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const before = await snapshot();
+  const workflow = new Proxy(store.db.workflow, { get: (target, property) => property === "findMany"
+    ? async (args: Parameters<typeof target.findMany>[0]) => (await target.findMany(args)).map(row => ({ ...row, definition: definition(["done"]) }))
+    : Reflect.get(target, property) });
+  const response = await app(undefined, new Proxy(store.db, { get: (target, property) => {
+    if (property === "workflow") return workflow;
+    const value = Reflect.get(target, property);
+    return typeof value === "function" ? value.bind(target) : value;
+  } })).fetch(request({ status: "in_progress" }));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([409, "conflict"]);
+  expect(await snapshot()).toEqual(before);
+});
+it("an attempt refused for another reviewer's lock names the conflict as /transition does", async () => {
+  await store.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "AUTONOMOUS" } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByAgentId: REVIEWER_TOKEN, reviewClaimedAt: new Date() } });
+  const answers = [];
+  for (const call of [request({ version: 1, endpoint: "transition", target: "done" }, "grounding-attempts/direct", token, null), request({ status: "done" })]) {
+    const response = await app().fetch(call);
+    answers.push([response.status, await response.json()]);
+  }
+  expect(answers[0]).toEqual([409, { error: "reviewer_conflict", message: expect.stringContaining("A reviewer already holds the review claim") }]);
+  expect(answers[1]).toEqual(answers[0]);
 });
 it("a work start on /transition without a key, or refused, stores no operation", async () => {
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: REVIEWER_TOKEN } });

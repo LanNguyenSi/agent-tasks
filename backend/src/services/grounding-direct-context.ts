@@ -4,6 +4,7 @@ import type { Actor } from "../types/auth.js";
 import { AGENT_REVIEW_LOCK_REFUSAL, GroundingAccessError, groundingAuthority, groundingWorkflow, mismatch, type GroundingAuthority, type GroundingTask } from "./grounding-context.js";
 import { isInitialState, isReviewState, isTerminalState, isWorkState, approveTarget, requestChangesTarget, type WorkflowDefinitionShape } from "./default-workflow.js";
 import { checkReviewApprovalGate, distinctReviewerRejectionMessage, terminalWithoutReviewMessage } from "./review-gate.js";
+import { NO_CLAIM_ON_TASK_MESSAGE, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE, REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE } from "./claim-refusal-texts.js";
 import { GroundingAdvanceRefused } from "./task-advance.js";
 import { GovernanceMode, resolveGovernanceMode } from "../lib/governance-mode.js";
 import { DEMOTE_STATE_CONFLICT_MESSAGE } from "./task-demote.js";
@@ -24,10 +25,6 @@ class GroundingClaimRefused extends GroundingAdvanceRefused {
 }
 const claimRefused = (message: string) => new GroundingClaimRefused(403, "forbidden", message);
 
-// The texts of `finishClaimRefusal` and `reviewExitRefusal` in routes/tasks.ts.
-const NO_CLAIM_ON_MOVE = "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.";
-const REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER = "This task is in review state and the project requires a distinct reviewer. A separate agent or user must claim the review (task_start) and approve it.";
-const REVIEW_EXIT_REVIEWER_CONFLICT = "A reviewer already holds the review claim for this task. Wait for them to finish or release their claim, then retry.";
 
 /**
  * The claim rules of the task router for an agent that moves a task out of a
@@ -41,26 +38,27 @@ function requireAgentClaim(def: WorkflowDefinitionShape, task: GroundingTask, ac
   const holdsWork = task.claimedByAgentId === actor.tokenId;
   const holdsReview = task.reviewClaimedByAgentId === actor.tokenId;
   const fromReview = isReviewState(def, task.status);
-  if (!holdsWork && !(holdsReview && fromReview)) throw claimRefused(NO_CLAIM_ON_MOVE);
+  if (!holdsWork && !(holdsReview && fromReview)) throw claimRefused(NO_CLAIM_ON_TASK_MESSAGE);
   if (!fromReview || !holdsWork || holdsReview) return;
   if (resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER) {
     if (isTerminalState(def, to)) return;
-    throw claimRefused(REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER);
+    throw claimRefused(REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE);
   }
-  if (task.reviewClaimedByUserId || task.reviewClaimedByAgentId) throw new GroundingClaimRefused(409, "reviewer_conflict", REVIEW_EXIT_REVIEWER_CONFLICT);
+  if (task.reviewClaimedByUserId || task.reviewClaimedByAgentId) throw new GroundingClaimRefused(409, "reviewer_conflict", REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE);
 }
 
 /**
  * Whether an agent's /transition is a work start, which the task router's own
  * start path serves (claim scope, single active claim, backlog, blockers,
  * confidence, gates, the claim itself): an edge from the initial state into a
- * work state, and a move out of backlog towards one, which that path refuses.
+ * work state, and every move out of backlog, which that path refuses.
  * A move from the initial state straight into a terminal one is a completion
  * and stays on the direct route, which asks for a receipt.
  */
 export function isWorkStart(def: WorkflowDefinitionShape, from: string, to: string) {
-  if (!def.states.some(state => state.name === to) || isInitialState(def, to) || isTerminalState(def, to)) return false;
-  return from === "backlog" || (isInitialState(def, from) && def.transitions.some(t => t.from === from && t.to === to));
+  if (from === "backlog") return true;
+  if (isInitialState(def, to) || isTerminalState(def, to)) return false;
+  return isInitialState(def, from) && def.transitions.some(t => t.from === from && t.to === to);
 }
 
 /** What the direct route passes on with a work start it hands to the task router. */
@@ -122,7 +120,7 @@ export async function resolveDirectGroundingTarget(db: Prisma.TransactionClient,
   if (!edge && !discard && !promote && !reopen && !demote) throw new GroundingAccessError("bad_state", 409);
   // What is left to decide here out of the initial state is a completion (or a
   // move by the claim holder): without the work claim the agent starts first.
-  if (agentMove && isInitialState(def, task.status) && !holdsWork) throw claimRefused(NO_CLAIM_ON_MOVE);
+  if (agentMove && isInitialState(def, task.status) && !holdsWork) throw claimRefused(NO_CLAIM_ON_TASK_MESSAGE);
   if (edge?.requiredRole && !await authority.hasRole(actor, task.projectId, edge.requiredRole, db)) throw new GroundingAccessError("forbidden", 403);
   const terminal = isTerminalState(def, to);
   // A discard is a disposition even when a custom workflow includes abandoned as terminal.

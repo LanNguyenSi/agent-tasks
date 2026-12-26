@@ -118,6 +118,7 @@ import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { GITHUB_BACKED_RULES, parseOwnerRepo } from "../services/transition-rules.js";
 import { changesPrLink, judgePrLink, namesOnlyBranch, prFieldsRule, prLinkReposWhere, type PrFields } from "../services/pr-fields.js";
 import { handedOffWorkStart } from "../services/grounding-direct-context.js";
+import { NO_CLAIM_ON_TASK_MESSAGE, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE, REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE } from "../services/claim-refusal-texts.js";
 import { githubPrUrlInput } from "../services/gates/pr-url.js";
 import { performPrMerge, type BeforeGithubMerge, type MergeResult } from "../services/github-merge.js";
 import { groundingRemoteGuardFor } from "../services/grounding-scope.js";
@@ -2674,10 +2675,7 @@ function finishClaimRefusal(
   opts: { workClaimOnly?: boolean } = {},
 ): Response | null {
   if (held.work || (held.review && !opts.workClaimOnly)) return null;
-  return forbidden(
-    c,
-    "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.",
-  );
+  return forbidden(c, NO_CLAIM_ON_TASK_MESSAGE);
 }
 
 /**
@@ -2694,19 +2692,13 @@ function reviewExitRefusal(
 ): Response | null {
   if (!held.work || held.review) return null;
   if (resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER) {
-    return forbidden(
-      c,
-      "This task is in review state and the project requires a distinct reviewer. " +
-        "A separate agent or user must claim the review (task_start) and approve it.",
-    );
+    return forbidden(c, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE);
   }
   if (!task.reviewClaimedByUserId && !task.reviewClaimedByAgentId) return null;
   return c.json(
     {
       error: "reviewer_conflict",
-      message:
-        "A reviewer already holds the review claim for this task. " +
-        "Wait for them to finish or release their claim, then retry.",
+      message: REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE,
     },
     409,
   );

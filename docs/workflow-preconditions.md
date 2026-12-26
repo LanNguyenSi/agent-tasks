@@ -77,7 +77,9 @@ with the claim rules of the table and these differences:
   receipt and an `Idempotency-Key`; the debug-grounding finish gate does not
   apply;
 - a move from the initial state straight into a terminal state needs the work
-  claim;
+  claim, and runs none of the other checks of a work start: neither
+  `tasks:claim`, the refusal of an already claimed task, the single active claim,
+  blockers nor the confidence threshold is asked;
 - a move along no edge of the workflow that the claim rules let through answers
   `409 bad_state` (`400 bad_request` without an enrollment);
 - a missing `requiredRole` is a bare `403` and a failed gate `409

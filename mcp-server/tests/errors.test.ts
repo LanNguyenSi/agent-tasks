@@ -89,7 +89,7 @@ describe("mapBackendError catalog", () => {
     const err = mapBackendError(403, {
       error: "forbidden",
       message:
-        "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.",
+        "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session. If it is in a work state with no claim, a human has to move it back to the initial state first.",
     });
     expect(err.error.code).toBe("not_claimed");
     expect(err.error.recipe).toBe("call task_start to claim this task first");
