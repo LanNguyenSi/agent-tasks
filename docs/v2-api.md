@@ -84,7 +84,7 @@ POST /api/tasks/:id/transition     # v1; validated against the workflow; an agen
 GET  /api/tasks/:id/instructions   # Agent context: state, instructions, allowed transitions
 
 # Review (v1; prefer /start and /finish)
-POST /api/tasks/:id/review                                # Approve or request changes
+POST /api/tasks/:id/review                                # Approve or request changes; an agent must hold the review lock (403 forbidden without it)
 POST /api/tasks/:id/review/claim                          # Take the review lock. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/review/release                        # Release the review lock. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 

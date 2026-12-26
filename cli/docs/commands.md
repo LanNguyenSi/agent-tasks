@@ -244,6 +244,8 @@ agent-tasks github pr comment <pr-number> "LGTM" \
 | `review claim <id>` | `tasks start <id>` (polymorphic on review-state tasks) |
 | `review release <id>` | `tasks abandon <id>` |
 
+`review approve` and `review request-changes` take an agent token's decision only while that token holds the task's review claim; without it the server answers `403`. Take the claim first with `tasks start <id>` on the task in review.
+
 The first invocation of a deprecated command in a process emits a single stderr line; subsequent calls in the same process are silent.
 
 `tasks claim --force --force-reason "<text>"` overrides the confidence gate. The reason must be at least 10 characters and is required with `--force`; the CLI checks both before sending anything, and `--force-reason` without `--force` is an error. The server still requires the operator-only `confidence:override` token scope (403 without it) and records the reason in the audit event. In WARN or OFF mode the flag has no effect.

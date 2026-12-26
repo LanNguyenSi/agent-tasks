@@ -48,7 +48,7 @@ import {
   type ExternalGroundingHint,
   type GroundingRouteContext,
 } from "../services/grounding-route-context.js";
-import { GroundingAccessError } from "../services/grounding-context.js";
+import { AGENT_REVIEW_LOCK_REFUSAL, GroundingAccessError } from "../services/grounding-context.js";
 import { DEMOTE_STATE_CONFLICT_MESSAGE, demoteSourceStatusMessage } from "../services/task-demote.js";
 
 // Signals that become meaningless once the underlying task is `done`.
@@ -8734,6 +8734,14 @@ taskRouter.post(
     // PROJECT_VIEWER is read-only. Agents are scope-gated above.
     if (!(await requireProjectWrite(actor, task.projectId))) {
       return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+    }
+
+    // An agent decides a review only while it holds this task's review lock,
+    // in every governance mode: a work claim does not count, and the lock is
+    // taken before the call. Asked before the state and the gate. A human
+    // needs no lock here.
+    if (actor.type === "agent" && !heldClaims(task, actor).review) {
+      return forbidden(c, AGENT_REVIEW_LOCK_REFUSAL);
     }
 
     const effectiveDef = await resolveEffectiveDefinition(task, prisma);

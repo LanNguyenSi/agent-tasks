@@ -12,7 +12,7 @@ import { directAdvanceTransport, directPatchSchema, directReviewSchema, directTr
 import { directAgentPatchSchema, directRespecSchema, mutateDirectTask, rejectEnrolledDelete } from "../services/grounding-direct-mutations.js";
 import { approveTarget, requestChangesTarget } from "../services/default-workflow.js";
 import type { GroundingDirectDescriptor } from "../services/grounding-direct-context.js";
-import { GroundingDemoteRefused, resolveDirectGroundingTarget } from "../services/grounding-direct-context.js";
+import { GroundingDemoteRefused, GroundingReviewLockRequired, resolveDirectGroundingTarget } from "../services/grounding-direct-context.js";
 import { demoteSourceStatusMessage } from "../services/task-demote.js";
 import type { GroundingRouteTransport, OperationInput } from "../services/grounding-operations.js";
 import { clearDisposition } from "../services/confidence-telemetry.js";
@@ -24,7 +24,7 @@ import { forbidden, notFound } from "../middleware/error.js";
 
 function routeError(error: unknown, c: Context<{ Variables: AppVariables }>, descriptor?: GroundingDirectDescriptor) {
   if (error instanceof z.ZodError) return c.json({ error: "validation_error", details: error.issues }, 400);
-  if (error instanceof GroundingDemoteRefused) return c.json({ error: error.code, message: error.message }, error.status);
+  if (error instanceof GroundingDemoteRefused || error instanceof GroundingReviewLockRequired) return c.json({ error: error.code, message: error.message }, error.status);
   if (error instanceof GroundingAdvanceRefused) return c.json(error.refusal.body, error.refusal.status);
   if (error instanceof GroundingAccessError) return c.json({ error: error.code }, error.status);
   if (error instanceof GroundingReceiptVerificationError) return c.json({ error: error.code, ...(descriptor ? { groundingHint: {

@@ -82,6 +82,8 @@ export const CREATE_CONSENT_REFUSAL = "The acting user (for an agent token, its 
 export const NO_CLAIM_REFUSAL = "You hold neither the work claim nor the review claim on this task";
 export const WORK_CLAIM_REFUSAL = "Finishing work requires the work claim on this task and no review claim";
 export const REVIEW_CLAIM_REFUSAL = "Approving or requesting changes requires the review claim on this task, or the work claim while no review claim is held";
+/** The refusal of an agent's approval or request for changes without the review lock, on both kinds of review route. */
+export const AGENT_REVIEW_LOCK_REFUSAL = "An agent approves or requests changes only while it holds the review claim on this task. Take the review claim first (POST /tasks/:id/review/claim), then send the request again";
 export const KEY_OTHER_ACTOR_REFUSAL = "This Idempotency-Key was already used on this task by a different caller";
 export const ATTEMPT_OTHER_ACTOR_REFUSAL = "The active grounding attempt was issued to a different caller; issue a new one with task_grounding_attempt_create";
 export function roleRefusal(to: string, role: string): string { return `The transition to ${to} requires the ${role} project role`; }

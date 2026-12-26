@@ -53,6 +53,8 @@ function request(body: unknown, endpoint = "transition", auth = token, key: stri
 }
 async function snapshot() { return { ...await f.snapshot(), comments: await store.db.comment.findMany({ where: { taskId: f.taskId }, orderBy: { id: "asc" } }), signals: await store.db.signal.findMany({ where: { taskId: f.taskId }, orderBy: { id: "asc" } }) }; }
 type Endpoint = "patch" | "transition" | "review";
+/** An agent's review decision needs the review lock; the fixture's agent holds the work claim already. */
+async function enterReviewWithLock() { await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByAgentId: ids.agent, reviewClaimedAt: new Date() } }); }
 async function evidence(endpoint: Endpoint, target = "review", auth = endpoint === "patch" ? human : token) {
   const a = app(); const issued = await a.fetch(request({ version: 1, endpoint, target }, "grounding-attempts/direct", auth, null));
   expect(issued.status, JSON.stringify(await issued.clone().json())).toBe(201);
@@ -64,7 +66,7 @@ async function evidence(endpoint: Endpoint, target = "review", auth = endpoint =
 }
 for (const endpoint of ["transition", "patch", "review"] as const) it.each(["missing", "wrong", "valid"])(`N-07/N-12 mounted ${endpoint} with %s receipt`, async kind => {
   const target = endpoint === "review" ? "done" : "review";
-  if (endpoint === "review") await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } });
+  if (endpoint === "review") await enterReviewWithLock();
   await store.db.task.update({ where: { id: f.taskId }, data: { metadata: { debugFlavor: false, sessionId: "forged", currentPhase: "pass", pass: true, receipt: "forged" } } });
   if (kind !== "missing") await evidence(endpoint, target);
   if (kind === "wrong") f.head = "c".repeat(40);
@@ -197,7 +199,7 @@ it("grounded work finish from a work state with no review edge is refused before
   expect((await f.snapshot()).attempts).toHaveLength(0);
 });
 it("N-16 legacy request_changes and backlog discard are non-success dispositions", async () => {
-  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } }); await evidence("review", "done");
+  await enterReviewWithLock(); await evidence("review", "done");
   expect((await app().fetch(request({ action: "request_changes", comment: "Needs work" }, "review", token, null))).status).toBe(200);
   expect((await f.snapshot()).attempts[0].state).toBe("SUPERSEDED");
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "backlog", claimedByAgentId: null } });
@@ -213,7 +215,7 @@ it("N-17 admin force requires right and reason, and mandatory audit rolls back",
   expect(await store.db.auditLog.count({ where: { taskId: f.taskId, action: "task.grounding.overridden" } })).toBe(1); expect((await f.snapshot()).receipts).toHaveLength(0);
 });
 it("receipt, effects and status roll back together on positive mandatory audit failure", async () => {
-  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } }); await evidence("review", "done"); const before = await snapshot();
+  await enterReviewWithLock(); await evidence("review", "done"); const before = await snapshot();
   vi.spyOn(audit, "logGroundingDecision").mockRejectedValueOnce(new Error("audit unavailable"));
   expect((await app().fetch(request({ action: "approve", comment: "Reviewed" }, "review"))).status).toBe(503); expect(await snapshot()).toEqual(before);
   expect((await app().fetch(request({ action: "approve", comment: "Reviewed" }, "review"))).status).toBe(200);
@@ -420,13 +422,14 @@ it("non-success PATCH can change context atomically while discarding backlog", a
 
 it.each(["distinct", "review-lock", "role", "CI"] as const)("direct endpoint retains %s policy", async denial => {
   if (denial === "distinct" || denial === "review-lock") {
-    await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } });
+    // The lock holder is the work claimant, so only the distinct-reviewer rule refuses it.
+    await enterReviewWithLock();
     if (denial === "distinct") await store.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "REQUIRES_DISTINCT_REVIEWER" } });
     else {
       const reviewer = await store.db.agentToken.create({ data: { teamId: ids.team, createdById: ids.user, name: "Other reviewer", tokenHash: randomUUID(), scopes: ["tasks:transition"] } });
       await store.db.task.update({ where: { id: f.taskId }, data: { reviewClaimedByAgentId: reviewer.id } });
     }
-    expect((await app().fetch(request({ action: "approve" }, "review"))).status).toBe(denial === "distinct" ? 403 : 409);
+    expect((await app().fetch(request({ action: "approve" }, "review"))).status).toBe(403);
   } else {
     await store.db.workflow.create({ data: { projectId: f.projectId, name: "Gated", isDefault: true, definition: { initialState: "open", states: [{ name: "open", label: "Open", terminal: false }, { name: "in_progress", label: "Work", terminal: false }, { name: "review", label: "Review", terminal: false }, { name: "done", label: "Done", terminal: true }], transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "review", ...(denial === "role" ? { requiredRole: "HUMAN_MEMBER" } : { requires: ["ciGreen"] }) }, { from: "review", to: "done" }] } } });
     if (denial === "CI") await evidence("transition");
@@ -515,3 +518,67 @@ it.each(["issue", "upload", "complete", "patch", "create"] as const)("queued %s 
 it.each(["token-scopes", "token-revoke", "token-expire", "project-demote"] as const)("queued completion rechecks %s", async revoke => { await queuedAuthority("complete", revoke); }, 20000);
 
 it("queued legacy release rechecks a revoked agent token", async () => { await queuedAuthority("release", "token-revoke"); }, 20000);
+
+const NO_LOCK = { error: "forbidden", message: "An agent approves or requests changes only while it holds the review claim on this task. Take the review claim first (POST /tasks/:id/review/claim), then send the request again" };
+const MODES = ["AUTONOMOUS", "AWAITS_CONFIRMATION", "REQUIRES_DISTINCT_REVIEWER"] as const;
+/** The review endpoint's two actions, and the direct attempt issued for each. */
+const REVIEW_CALLS = [
+  { call: "approve", path: "review", body: { action: "approve", comment: "Reviewed" } },
+  { call: "request_changes", path: "review", body: { action: "request_changes", comment: "Needs work" } },
+  { call: "the approval attempt", path: "grounding-attempts/direct", body: { version: 1, endpoint: "review", target: "done" } },
+  { call: "the request-changes attempt", path: "grounding-attempts/direct", body: { version: 1, endpoint: "review", target: "in_progress" } },
+] as const;
+async function otherReviewer() {
+  return (await store.db.agentToken.create({ data: { teamId: ids.team, createdById: ids.user, name: "Other reviewer", tokenHash: randomUUID(), scopes: ["tasks:transition"] } })).id;
+}
+/** An enrolled task whose work claimant is the fixture's agent, in review unless `row` says otherwise. */
+async function enrolledInReview(mode: typeof MODES[number], lockHolder: string | null, row: { status?: string; reviewClaimedByUserId?: string } = {}) {
+  await store.db.project.update({ where: { id: f.projectId }, data: { governanceMode: mode } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByAgentId: lockHolder, reviewClaimedAt: lockHolder || row.reviewClaimedByUserId ? new Date() : null, ...row } });
+}
+/** The ways an agent can lack the lock; `other` is another agent's token. */
+const WITHOUT_LOCK: Record<string, (other: string) => { lock?: string; row?: { status?: string; reviewClaimedByUserId?: string } }> = {
+  "its own work claim only": () => ({}),
+  "the lock held by another agent": other => ({ lock: other }),
+  "the lock held by the human who created its token": () => ({ row: { reviewClaimedByUserId: ids.user } }),
+  "no lock on a task outside review": () => ({ row: { status: "in_progress" } }),
+};
+
+describe.each(MODES)("an enrolled task under %s", mode => {
+  it.each(REVIEW_CALLS.flatMap(call => Object.keys(WITHOUT_LOCK).map(claims => ({ ...call, claims }))))("$call by an agent with $claims: 403 names the next step, nothing written", async ({ path, body, claims }) => {
+    const { lock, row } = WITHOUT_LOCK[claims](await otherReviewer());
+    await enrolledInReview(mode, lock ?? null, row);
+    const before = await snapshot();
+    const response = await app().fetch(request(body, path));
+    expect({ status: response.status, body: await response.json() }).toEqual({ status: 403, body: NO_LOCK });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  const distinct = mode === "REQUIRES_DISTINCT_REVIEWER";
+  it.each(REVIEW_CALLS.filter(call => call.path !== "review"))("$call by a human is answered as before", async ({ body }) => {
+    await enrolledInReview(mode, null);
+    const unlocked = await app().fetch(request(body, "grounding-attempts/direct", human, null));
+    // A request for changes is no success, so no attempt is issued for it: bad_state once the gate lets the human through.
+    const through = body.target === "done" ? 201 : 409;
+    expect(unlocked.status).toBe(distinct ? 403 : through);
+    if (distinct) expect(await unlocked.json()).toEqual({ error: "forbidden" });
+    await enrolledInReview(mode, await otherReviewer());
+    const locked = await app().fetch(request(body, "grounding-attempts/direct", human, null));
+    expect({ status: locked.status, body: await locked.json() }).toEqual({ status: 409, body: { error: "bad_state" } });
+  });
+});
+
+it("a direct approval attempt is refused at upload and completion once the agent's review lock is gone", async () => {
+  await enterReviewWithLock();
+  const issued = await app().fetch(request({ version: 1, endpoint: "review", target: "done" }, "grounding-attempts/direct"));
+  expect(issued.status, JSON.stringify(await issued.clone().json())).toBe(201);
+  const challenge = await issued.json() as GroundingChallenge;
+  const receipt = f.issuer.receipt(challenge);
+  await store.db.task.update({ where: { id: f.taskId }, data: { reviewClaimedByAgentId: null, reviewClaimedAt: null } });
+  const before = await snapshot();
+  for (const call of [request({ session, receipt }, `grounding-attempts/${challenge.attemptId}/receipt`), request({ action: "approve" }, "review")]) {
+    const response = await app().fetch(call);
+    expect({ status: response.status, body: await response.json() }).toEqual({ status: 403, body: NO_LOCK });
+  }
+  expect(await snapshot()).toEqual(before);
+});
