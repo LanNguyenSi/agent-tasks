@@ -41,8 +41,10 @@ file from its own path, so it can be started from any directory.
 - **Publishing**: both files get their final names only after both
   succeeded. The dump needs `pg_dump` to exit 0 and its completion marker as
   a whole line in the last 10 lines, the archive needs `tar` to exit 0 and
-  `gzip -t` to accept it. A failed run leaves the earlier pairs as they
-  were, a failed second run of the same day included.
+  `gzip -t` to accept it. An upload that arrives while `tar` reads the volume
+  makes it exit 1 with a whole archive; that status is accepted when `gzip -t`
+  passes, and the run logs that files changed. A failed run leaves the
+  earlier pairs as they were, a failed second run of the same day included.
 - **Same day**: a successful second run replaces that day's pair. Before
   taking another dump during an incident, copy the day's earlier pair
   elsewhere if you may need it.
@@ -53,11 +55,16 @@ file from its own path, so it can be started from any directory.
   leaves that directory behind, and the message names it. When no
   `backup.sh` is running, move any `previous-*` file in it back to
   `$BACKUP_DIR` under its name without `previous-`, then remove the
-  directory.
+  directory. A `previous-db-*` alone is moved back too. One exception: a
+  `previous-uploads-*` without its `previous-db-*`, while `$BACKUP_DIR` has
+  the `uploads-*.tgz` of that date, is a leftover of a run killed after it
+  published the new pair. Do not move it back, that would pair the new dump
+  with the old archive.
 - **Retention**: after a successful run, the files of dates more than
   `KEEP_DAYS` days back are removed (a dump or an archive that is alone for
   its date too), except the newest complete pair. Files with other names are
-  never touched.
+  never touched. Retention trusts the clock of the host: a run with a clock
+  far ahead removes every older pair.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -72,14 +79,17 @@ An empty value means the default.
 | 0 | the pair is written | the newest pair is complete and recent enough |
 | 1 | the backup failed, another run holds the lock, or an old pair could not be removed | not used |
 | 2 | usage or setup error | usage or setup error |
-| 4 | not used | no pair, or the newest one is incomplete or older than the limit |
+| 4 | not used | no pair, or the newest one is incomplete, older than the limit or dated in the future |
 
 `--check` writes nothing and needs no running stack. The newest pair is the
-one with the latest date in its name, so a dump taken alone by
-[step 1](#1-database-dump) counts as an incomplete pair. Its age is the file
-time of the older of its two files (a file time in the future counts as
-recent). It covers **this host only**: a pair that passes has not been
-copied anywhere, and the off-host copy stays a separate step
+one with the latest date in its name, so a `db-<date>.sql` without its
+archive counts as an incomplete pair (the files of a run by hand have other
+names and are not looked at). Its age is the file time of the older of its
+two files. The date in the name has to fit as well: a pair dated more than
+the limit plus one day back is too old, whatever its file times say, so copy
+a pair back with `scp -p`. A date in the name more than one day after today,
+or a file time more than 24 hours ahead, fails the check. It covers **this
+host only**: a pair that passes has not been copied anywhere, and the off-host copy stays a separate step
 ([step 3](#3-copy-both-off-the-host)).
 
 ## Schedule
@@ -146,8 +156,11 @@ the compose file (`agent_tasks` for both).
 
 The shell redirect creates the output file before `pg_dump` has written
 anything, so a failed or killed dump leaves a non-empty, truncated file
-that looks like a backup. Therefore the dump is written under a name that
-`db-*.sql` does not match and gets its final name only after two checks
+that looks like a backup. The files of a run by hand carry the prefix
+`manual-`: under the script's names they would replace the nightly file of the
+same day and leave it beside the other half of the pair. The script never
+touches them, so delete them by hand. Therefore the dump is written under a
+name that `*.sql` does not match and gets its final name only after two checks
 passed: `pg_dump` exited 0, and the file ends with its completion marker
 `-- PostgreSQL database dump complete`. The marker is not the very last
 line (`pg_dump` 16 writes a `\unrestrict` line and blank lines after it),
@@ -158,7 +171,7 @@ stops the script:
 
 ```bash
 (
-  DUMP="$BACKUP_DIR/db-$(date +%F).sql"
+  DUMP="$BACKUP_DIR/manual-db-$(date +%F).sql"
   docker compose -f docker-compose.prod.yml exec -T db \
     pg_dump -U agent_tasks -d agent_tasks > "$DUMP.partial" \
     || { echo "$(date '+%F %T') backup FAILED: pg_dump exited non-zero, partial dump at $DUMP.partial" >&2; exit 1; }
@@ -194,7 +207,7 @@ echo "$UPLOADS_VOL"
 
 Then tar the volume out with a throwaway container: the volume mounted
 read-only at `/data`, `$BACKUP_DIR` mounted at `/backup`. As in step 1, the
-archive is written under a name that `uploads-*.tgz` does not match and gets
+archive is written under a name that `*.tgz` does not match and gets
 its final name only after `tar` exited 0, because a failed or killed `tar`
 leaves a truncated file under whatever name it was given. The block is a
 subshell: pasted into an interactive shell, a failure ends the block with a
@@ -205,7 +218,7 @@ only after success:
 
 ```bash
 (
-  ARCHIVE="$BACKUP_DIR/uploads-$(date +%F).tgz"
+  ARCHIVE="$BACKUP_DIR/manual-uploads-$(date +%F).tgz"
   docker run --rm -v "$UPLOADS_VOL":/data:ro -v "$BACKUP_DIR":/backup alpine \
     tar czf "/backup/$(basename "$ARCHIVE").partial" -C /data . \
     || { echo "$(date '+%F %T') backup FAILED: tar exited non-zero, partial archive at $ARCHIVE.partial" >&2; exit 1; }
@@ -216,7 +229,7 @@ only after success:
 
 What to do with the `.partial` file after a failure is under
 [Leftovers of a failed step](#leftovers-of-a-failed-step).
-`tar tzf "$BACKUP_DIR/uploads-$(date +%F).tgz"` lists the archive when you
+`tar tzf "$BACKUP_DIR/manual-uploads-$(date +%F).tgz"` lists the archive when you
 want to check it.
 
 The archive records the numeric owner of every file. The backend container
@@ -227,10 +240,10 @@ backup, carries root owners until it is chowned (step 3 of "Restoring").
 
 ### Leftovers of a failed step
 
-A failed dump of step 1 leaves `db-<date>.sql.partial` behind in
+A failed dump of step 1 leaves `manual-db-<date>.sql.partial` behind in
 `$BACKUP_DIR`, and a failed or killed `tar` of step 2 leaves
-`uploads-<date>.tgz.partial`. Neither is a backup: they are not named
-`db-*.sql` or `uploads-*.tgz`, so `--check`, the restore commands and the
+`manual-uploads-<date>.tgz.partial`. Neither is a backup: their names end in
+`.partial`, so `--check`, the restore commands and the
 copy in step 3 do not pick them up, and the script never touches them. After
 reading the error message, delete the file by its literal path and rerun the
 step; a rerun on the same day overwrites it anyway. Do not rename it to make
@@ -242,11 +255,11 @@ files.)
 
 A backup that only exists on the production host is not a backup. Copy
 both artifacts and verify the copies arrived. Copy only a pair whose steps
-1 and 2 both finished; never copy a `.partial` file (`db-*.sql.partial` or
-`uploads-*.tgz.partial`):
+1 and 2 both finished; never copy a `.partial` file. For a pair made by hand,
+put `manual-` in front of both names:
 
 ```bash
-scp "$BACKUP_DIR"/db-YYYY-MM-DD.sql "$BACKUP_DIR"/uploads-YYYY-MM-DD.tgz \
+scp -p "$BACKUP_DIR"/db-YYYY-MM-DD.sql "$BACKUP_DIR"/uploads-YYYY-MM-DD.tgz \
   ops@<backup-host>:/backups/
 ssh ops@<backup-host> 'ls -l /backups'
 ```
@@ -301,7 +314,13 @@ Prerequisites, in this order:
 4. **The two artifacts** copied back from the off-host copy into a private
    `BACKUP_DIR` on this host (the reverse of
    [step 3 of Backing up](#3-copy-both-off-the-host)), the dump and the
-   uploads archive from the same point in time.
+   uploads archive from the same point in time. Keep the file times
+   (`scp -p`), `--check` reads them:
+
+   ```bash
+   scp -p ops@<backup-host>:/backups/db-YYYY-MM-DD.sql \
+     ops@<backup-host>:/backups/uploads-YYYY-MM-DD.tgz "$BACKUP_DIR"/
+   ```
 
 Build the images, then create the containers and the volumes without
 starting `migrate` or `backend`. `create` builds only the image of the
@@ -642,10 +661,13 @@ To apply a destructive change on purpose, on the host:
    docker compose -f docker-compose.prod.yml stop backend
    ```
 
-4. Back up the database as in [Backing up, step 1](#1-database-dump). The
-   dump lands in `$BACKUP_DIR` (set it as in that section), outside the deploy checkout (an untracked
+4. Back up the database as in [Backing up, step 1](#1-database-dump), with
+   `DUMP="$BACKUP_DIR/pre-change-$(date +%F).sql"` in place of the block's
+   `DUMP=` line. The script never touches that name; under `db-<date>.sql` a later run
+   of the same day would replace the file with a dump of the changed schema.
+   The dump lands in `$BACKUP_DIR` (set it as in that section), outside the deploy checkout (an untracked
    file there makes relay's `git_clean` preflight block the next deploy)
-   and readable only by you. Step 1 gives the file its `db-*.sql` name only
+   and readable only by you. Step 1 gives the file its final `.sql` name only
    after `pg_dump` exited 0 and the completion marker was found, so continue
    only when that block finished without a failure message (a file named
    `.partial` is not a dump).
@@ -672,7 +694,8 @@ down until the automatic rollback completes.
 
 After step 5, rolling back the images no longer brings the data back. To
 recover, reset the deploy checkout to the previous commit, rebuild, restore
-the dump with the backend stopped (as in [Restoring](#restoring)), then start
+the `pre-change-<date>.sql` of step 4 with the backend stopped (as in
+[Restoring](#restoring), with `DUMP` set to that file), then start
 the backend. As when aborting, the destructive commit is still upstream:
 before relay deploys again, revert it upstream, and trigger no relay deploy
 until then.

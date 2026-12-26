@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **A backup script for the production stack, `scripts/backup.sh`.** It writes a database dump and an uploads archive as a pair (both published only after both succeeded, mode 0600, outside the checkout, old pairs removed after a successful run), and `scripts/backup.sh --check` exits non-zero when the newest pair on the host is missing, incomplete or older than the limit. Nothing schedules it: add the cron lines of `docs/ops-backups.md`. The off-host copy stays a separate step.
+- **A backup script for the production stack, `scripts/backup.sh`.** It writes a database dump and an uploads archive as a pair (both published only after both succeeded, mode 0600, outside the checkout, a successful run removes pairs older than `KEEP_DAYS`, default 14 days), and `scripts/backup.sh --check` exits non-zero when the newest pair on the host is missing, incomplete, older than the limit or dated in the future. The removal also takes hand-made `db-<date>.sql` files and lone halves of a pair with such a date in `BACKUP_DIR`, and the default directory `/root/agent-tasks-backups` may already hold older dumps: move aside what you want to keep before the first run. Nothing schedules it: add the cron lines of `docs/ops-backups.md`. The off-host copy stays a separate step.
 
 ### Security
 

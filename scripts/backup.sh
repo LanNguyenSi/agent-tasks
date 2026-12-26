@@ -119,19 +119,35 @@ done
 dir="${existing%/}$missing"
 
 check_backups() {
-  local latest problem now file mtime
+  local latest problem today age_days now file mtime
   [ -d "$dir" ] || { echo "backup --check: no backup: $dir does not exist" >&2; return 4; }
   latest="$(pair_dates)"
   latest="${latest%%$'\n'*}"
   [ -n "$latest" ] || { echo "backup --check: no backup pair in $dir" >&2; return 4; }
   problem="$(pair_problem "$latest")" \
     || { echo "backup --check: the newest pair is incomplete: $problem" >&2; return 4; }
+  today="$(date +%F)" || return 4
+  age_days=$(($(day_number "$today") - $(day_number "$latest")))
+  # one day ahead is let through: the name carries the date of the host's time zone
+  if [ "$age_days" -lt -1 ]; then
+    echo "backup --check: the newest pair is dated in the future: $latest" >&2
+    return 4
+  fi
+  # a copy made without the file times is still caught by the date in the name
+  if [ $((age_days * 24)) -gt $((max_age + 24)) ]; then
+    echo "backup --check: too old: the newest pair is dated $latest, the limit is $max_age hours" >&2
+    return 4
+  fi
   now="$(date +%s)" || return 4
   for file in "$dir/db-$latest.sql" "$dir/uploads-$latest.tgz"; do
     # GNU stat, then BSD stat
     mtime="$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file")" || return 4
     if [ $((now - mtime)) -gt $((max_age * 3600)) ]; then
       echo "backup --check: too old: $file is older than $max_age hours" >&2
+      return 4
+    fi
+    if [ $((mtime - now)) -gt 86400 ]; then
+      echo "backup --check: the file time of $file is more than 24 hours in the future" >&2
       return 4
     fi
   done
@@ -157,7 +173,7 @@ require_count KEEP_DAYS "$keep_days"
 lock="$dir/.backup.lock"
 if ! mkdir -- "$lock" 2>/dev/null; then
   [ -d "$lock" ] || refuse "cannot write to BACKUP_DIR $dir"
-  fail "$lock exists: another backup is running, or a killed run left it. When no backup.sh is running, move any previous-* file in it back to $dir under its name without 'previous-', then remove it: rm -r $lock"
+  fail "$lock exists: another backup is running, or a killed run left it. When no backup.sh is running, move any previous-* file in it back to $dir under its name without 'previous-' (not a previous-uploads-* without its previous-db-* while $dir has the uploads-* file of that date: it is a leftover), then remove it: rm -r $lock"
 fi
 
 swapping=0
@@ -197,8 +213,11 @@ image="$(docker inspect --format '{{.Image}}' "$backend")" || fail "cannot inspe
 # umask above decides the file's mode.
 docker run --rm --pull never --network none --log-driver none --user 0:0 \
   -v "$volume:/data:ro" --entrypoint tar "$image" czf - -C /data . >"$lock/uploads.tgz" \
-  || fail "tar of the uploads volume failed"
+  && tar_status=0 || tar_status=$?
+# 1 is GNU tar's "a file changed while it was read": the archive is whole
+[ "$tar_status" -le 1 ] || fail "tar of the uploads volume failed (exit $tar_status)"
 archive_complete "$lock/uploads.tgz" || fail "the uploads archive fails gzip -t"
+[ "$tar_status" -eq 0 ] || say "files changed while the uploads archive was written"
 
 # Publish. A previous pair of the same day is set aside first: at no moment does
 # a new dump stand beside an old archive.

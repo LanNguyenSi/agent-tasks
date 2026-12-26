@@ -36,6 +36,8 @@ cat >"$BIN/docker" <<'STUB'
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
   "compose -f "*" exec -T db pg_dump -U agent_tasks -d agent_tasks")
+    # like the real `exec -T`, which reads whatever is on its stdin
+    [ -z "${FAKE_READS_STDIN:-}" ] || cat >/dev/null
     if [ -n "${FAKE_HOLD:-}" ]; then
       : >"$FAKE_HOLD.started"
       for _ in $(seq 1 200); do [ -e "$FAKE_HOLD" ] || break; sleep 0.05; done
@@ -59,7 +61,9 @@ case "$*" in
   "run --rm --pull never --network none --log-driver none --user 0:0 -v "*":/data:ro --entrypoint tar "*" czf - -C /data .")
     case "${FAKE_TAR:-ok}" in
       ok) cat "$FAKE_WORK/uploads.tgz" ;;
-      fail) cat "$FAKE_WORK/uploads.tgz"; exit 1 ;;
+      changed) cat "$FAKE_WORK/uploads.tgz"; exit 1 ;;
+      changed_cut) head -c 20 "$FAKE_WORK/uploads.tgz"; exit 1 ;;
+      exit2) cat "$FAKE_WORK/uploads.tgz"; exit 2 ;;
       truncated) head -c 20 "$FAKE_WORK/uploads.tgz" ;;
       empty) ;;
     esac ;;
@@ -69,6 +73,7 @@ STUB
 
 cat >"$BIN/date" <<'STUB'
 #!/bin/sh
+[ "$*" != "${FAKE_DATE_FAIL:-}" ] || exit 1
 if [ "$*" = "+%F" ] && [ -f "$FAKE_CLOCK" ]; then cat "$FAKE_CLOCK"; else exec /bin/date "$@"; fi
 STUB
 
@@ -84,7 +89,21 @@ if [ -n "${FAKE_MV_THEN_FAIL:-}" ]; then
 fi
 exec /bin/mv "$@"
 STUB
-chmod +x "$BIN/docker" "$BIN/date" "$BIN/mv"
+cat >"$BIN/stat" <<'STUB'
+#!/bin/sh
+[ -z "${FAKE_STAT_FAIL:-}" ] || exit 1
+exec /usr/bin/stat "$@"
+STUB
+
+# refuses the removal whose arguments contain FAKE_RM_FAIL
+cat >"$BIN/rm" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${FAKE_RM_FAIL:-}" ]; then
+  case "$*" in *"$FAKE_RM_FAIL"*) echo "stub rm: refused" >&2; exit 1 ;; esac
+fi
+exec /bin/rm "$@"
+STUB
+chmod +x "$BIN/docker" "$BIN/date" "$BIN/mv" "$BIN/stat" "$BIN/rm"
 
 passed=0
 failed=0
@@ -196,6 +215,16 @@ d="$WORK/window"
 run "$d" FAKE_DUMP=marker_then FAKE_LINES_AFTER=9
 check "marker as the 10th line from the end counts" [ "$rc" -eq 0 ]
 
+d="$WORK/changed"
+run "$d" FAKE_TAR=changed
+check "tar status 1 with an intact archive: exit 0" [ "$rc" -eq 0 ]
+check "tar status 1: the pair is written" [ "$(names "$d")" = "./db-$TODAY.sql ./uploads-$TODAY.tgz " ]
+check "tar status 1: logged" says "files changed while the uploads archive was written"
+
+echo "left on stdin" >"$WORK/stdin"
+left="$({ run "$WORK/stdin_run" FAKE_READS_STDIN=1; cat; } <"$WORK/stdin")"
+check "a run leaves the caller's stdin unread" [ "$left" = "left on stdin" ]
+
 # ---- a failed run changes nothing ------------------------------------------
 
 n=0
@@ -223,7 +252,8 @@ no backend container|FAKE_PS=none|no backend container
 inspect of the volume fails|FAKE_VOLUME=fail|cannot inspect
 no uploads volume|FAKE_VOLUME=none|no volume at /app/uploads
 inspect of the image fails|FAKE_IMAGE=fail|cannot inspect
-tar fails|FAKE_TAR=fail|tar of the uploads volume failed
+tar exits 2 with an intact archive|FAKE_TAR=exit2|tar of the uploads volume failed (exit 2)
+tar status 1 with a broken archive|FAKE_TAR=changed_cut|fails gzip -t
 archive cut off|FAKE_TAR=truncated|fails gzip -t
 archive empty|FAKE_TAR=empty|fails gzip -t
 dump cannot be set aside|FAKE_MV_FAIL=/.backup.lock/previous-db-2001-03-15.sql|cannot set the previous dump aside
@@ -363,6 +393,15 @@ check "names: old halves go, every other name stays" [ "$(names "$d")" = "$(
   cd "$d" && { tr ' ' '\n' <<<"$others"; echo "./db-2001-03-14.sql"; echo "./db-$TODAY.sql"
     echo "./uploads-$TODAY.tgz"; } | grep . | LC_ALL=C sort | tr '\n' ' ')" ]
 
+d="$WORK/refused_removal"
+mkdir "$d"
+seed_pair "$d" 2001-01-01
+run "$d" FAKE_RM_FAIL=2001-01-01
+check "old pair not removable: exit 1" [ "$rc" -eq 1 ]
+check "old pair not removable: says so" says "the old pair of 2001-01-01 was not removed"
+check "old pair not removable: the new pair is kept" \
+  [ "$(names "$d")" = "./db-2001-01-01.sql ./db-$TODAY.sql ./uploads-2001-01-01.tgz ./uploads-$TODAY.tgz " ]
+
 # the clock jumps a month forward while the dump runs: the pair just written is
 # older than KEEP_DAYS, and it is the newest complete one
 d="$WORK/jump"
@@ -399,6 +438,7 @@ make_case() {
     cut_archive) seed_pair "$d" 2001-03-15; head -c 20 "$WORK/uploads.tgz" >"$d/uploads-2001-03-15.tgz" ;;
     newer_broken) seed_pair "$d" 2001-03-14; seed_dump "$d" 2001-03-15 ;;
     newer_good) seed_dump "$d" 2001-03-14; seed_pair "$d" 2001-03-15 ;;
+    dated_*) seed_pair "$d" "${1#dated_}" ;;
     *) seed_pair "$d" 2001-03-15 ;;
   esac
   case "$1" in
@@ -408,6 +448,9 @@ make_case() {
     old_dump) age_file 30 "$d/db-2001-03-15.sql" ;;
     old_archive) age_file 30 "$d/uploads-2001-03-15.tgz" ;;
     future) age_file -5 "$d/db-2001-03-15.sql" ;;
+    ahead23) age_file -23 "$d/db-2001-03-15.sql" ;;
+    ahead25) age_file -25 "$d/db-2001-03-15.sql" ;;
+    far_ahead) age_file -100000 "$d/uploads-2001-03-15.tgz" ;;
   esac
 }
 
@@ -432,6 +475,19 @@ done <<'ROWS'
 good||0|is complete and at most 26 hours old
 newer_good||0|the pair of 2001-03-15
 future||0|is complete
+ahead23||0|is complete
+ahead25||4|db-2001-03-15.sql is more than 24 hours in the future
+far_ahead||4|uploads-2001-03-15.tgz is more than 24 hours in the future
+dated_2001-03-16||0|is complete
+dated_2001-03-17||4|dated in the future: 2001-03-17
+dated_2999-01-01||4|dated in the future: 2999-01-01
+dated_2001-03-13||0|is complete
+dated_2001-03-12||4|is dated 2001-03-12
+dated_2001-03-12|BACKUP_MAX_AGE_HOURS=48|0|is complete
+dated_2001-03-11|BACKUP_MAX_AGE_HOURS=48|4|is dated 2001-03-11
+good|FAKE_DATE_FAIL=+%F|4|
+good|FAKE_DATE_FAIL=+%s|4|
+good|FAKE_STAT_FAIL=1|4|
 missing||4|does not exist
 empty||4|no backup pair
 no_archive||4|uploads-2001-03-15.tgz is missing
