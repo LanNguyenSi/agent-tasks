@@ -51,8 +51,8 @@ When a client calls `POST /api/tasks/:id/transition` with
 ### Agents on `/transition`
 
 An agent token passes the decisions of the v2 verb for the same change before
-the rules above, with the same status and error codes. This describes the
-handler of a task that is not enrolled in Grounding.
+the rules above, with the same status and error codes. This holds for a task
+enrolled in Grounding too; what differs there is listed below the table.
 
 Write access to the project comes first, right after project access and ahead of
 every row below: an agent token without it gets `403 forbidden`, as on the verbs.
@@ -66,6 +66,28 @@ every row below: an agent token without it gets `403 forbidden`, as on the verbs
 | Into a review-like or terminal state, not from review | `task_finish` | The debug-grounding finish gate (`409 grounding_required`, see [governance.md](governance.md#debug-grounding-finish-gate-opt-in)). An edge from the initial state straight into a terminal one does not classify the task, so the gate applies there only to a task that already carries the debug flavor |
 | Into a terminal state, under a required distinct reviewer | `task_finish` | An approval, from whatever state: the review lock is held, and neither the caller nor the holder of the lock worked on the task (`403 forbidden`, audited as `task.review_rejected_self_reviewer`). The built-in `in_progress → done` is therefore refused to the work claimant; in the other governance modes it goes through. See [governance.md](governance.md#who-worked-on-a-task) |
 | Out of a terminal state (custom workflow) | none | No matching verb and no claim rule beyond the scope for giving up a held work claim: the claim, the blockers and the single-claim limit are not checked |
+
+On a task enrolled in Grounding the handler above serves only a work start (an
+edge out of the initial state into a work state) and any move out of backlog.
+Every other move runs on the Grounding direct route
+([grounding-receipt-contract.md](grounding-receipt-contract.md#direct-task-route-authority)),
+with the claim rules of the table and these differences:
+
+- a move of a protected task into a review-like or terminal state needs a
+  receipt and an `Idempotency-Key`; the debug-grounding finish gate does not
+  apply;
+- a move from the initial state straight into a terminal state needs the work
+  claim, and runs none of the other checks of a work start: neither
+  `tasks:claim`, the refusal of an already claimed task, the single active claim,
+  blockers nor the confidence threshold is asked;
+- a move along no edge of the workflow that the claim rules let through answers
+  `409 bad_state` (`400 bad_request` without an enrollment);
+- a missing `requiredRole` is a bare `403` and a failed gate `409
+  precondition_failed`;
+- unknown body fields are refused with `400`, and an `Idempotency-Key` header
+  is read: a used key is answered with the stored answer, a malformed one with
+  `400`;
+- a refused approval writes no `task.review_rejected_self_reviewer` event.
 
 The holder of a review lock on a task in a work stage is the exception to "same
 answer": `task_finish` answers `409 bad_state`, while `/transition` asks for the

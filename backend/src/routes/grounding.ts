@@ -6,6 +6,7 @@ import { GroundingAttemptsService, groundingSessionSchema } from "../services/gr
 import { GroundingAccessError, groundingIntentSchema } from "../services/grounding-context.js";
 import { GroundingReceiptVerificationError } from "../services/grounding-receipt.js";
 import { unstorableTextResponse } from "../lib/error-handler.js";
+import { GroundingAdvanceRefused } from "../services/task-advance.js";
 
 const issueSchema = z.object({ intent: groundingIntentSchema }).strict();
 const ingestSchema = z.object({ session: groundingSessionSchema, receipt: z.string() }).strict();
@@ -47,6 +48,8 @@ export function createGroundingRouter(service?: GroundingAttemptsService) {
     // report it as a grounding failure.
     const unstorable = unstorableTextResponse(error, c);
     if (unstorable) return unstorable;
+    // A claim rule's refusal carries the answer the task router gives for it.
+    if (error instanceof GroundingAdvanceRefused) return c.json(error.refusal.body, error.refusal.status);
     if (error instanceof GroundingAccessError) return c.json({ error: error.code, ...(error.detail ? { message: error.detail } : {}) }, error.status);
     if (error instanceof GroundingReceiptVerificationError) {
       const status = error.code === "grounding_verification_unavailable" ? 503

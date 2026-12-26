@@ -115,7 +115,8 @@ fields and `POST /tasks/{id}/transition` still work, but `/start`,
 `/submit-pr` and `/finish` are the sequence the MCP verbs and the CLI use.
 For an agent, `/transition` applies the rules of the matching v2 verb: moving
 a task out of `open` takes the work claim as `/start` does, moving it on from a
-work stage needs that claim, and moving it back to `open` gives the claim up
+work stage needs that claim, and moving it back to `open` gives the claim up.
+That holds for a task enrolled in Grounding too
 (see [workflow-preconditions.md](workflow-preconditions.md#agents-on-transition)).
 
 ## GitHub credentials
@@ -124,7 +125,7 @@ This repository does not ship a GitHub token helper. When the project has a link
 
 ## Writing the PR fields
 
-`POST /api/tasks/{id}/submit-pr` and an agent's `PATCH /api/tasks/{id}` of `branchName`, `prUrl`, `prNumber` or `result` share one rule. It is described here for a task without a grounding enrollment.
+`POST /api/tasks/{id}/submit-pr` and an agent's `PATCH /api/tasks/{id}` of `branchName`, `prUrl`, `prNumber` or `result` share one rule. It holds for a task with a grounding enrollment too, where claim, state and link are asked again under the task lock: a request that lost that race gets the rule's own refusal there instead of the `409 conflict` below, and a PATCH leaves no `task.pr_fields_updated` event.
 
 - The caller holds the work claim, else `403`. The review claim does not count.
 - The task is in a work state. A state the workflow does not define, the initial state, a review state and a terminal state answer `409 bad_state`. An author who linked the wrong pull request on a task in review needs a request for changes (which moves the task back to a work state) or a human project admin.

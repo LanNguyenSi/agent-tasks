@@ -95,7 +95,7 @@ import {
   isKnownState,
   type WorkflowDefinitionShape,
 } from "../services/default-workflow.js";
-import { advanceResponseFields, advanceTaskSchema, decideAdvance,
+import { advanceResponseFields, advanceTaskSchema, decideAdvance, GroundingAdvanceRefused,
   gatesForTransitionOrNull, workStagePreview, advanceIdempotencyKeySchema as sharedAdvanceIdempotencyKeySchema } from "../services/task-advance.js";
 import {
   buildTaskStatusFilter,
@@ -116,7 +116,9 @@ import {
 import { findDelegationUser } from "../services/github-delegation.js";
 import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { GITHUB_BACKED_RULES, parseOwnerRepo } from "../services/transition-rules.js";
-import { changesPrLink, judgePrLink, prFieldsRule, prLinkReposWhere, type PrFields } from "../services/pr-fields.js";
+import { changesPrLink, judgePrLink, namesOnlyBranch, prFieldsRule, prLinkReposWhere, type PrFields } from "../services/pr-fields.js";
+import { handedOffWorkStart } from "../services/grounding-direct-context.js";
+import { NO_CLAIM_ON_TASK_MESSAGE, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE, REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE } from "../services/claim-refusal-texts.js";
 import { githubPrUrlInput } from "../services/gates/pr-url.js";
 import { performPrMerge, type BeforeGithubMerge, type MergeResult } from "../services/github-merge.js";
 import { groundingRemoteGuardFor } from "../services/grounding-scope.js";
@@ -394,6 +396,8 @@ async function releaseHeldMergeReservation(c: Context, handlerFailed = false): P
 
 export const taskRouter = new Hono<{ Variables: AppVariables }>();
 taskRouter.onError((error, c) => {
+  // A rule refused under the lock of a Grounding write carries its own answer.
+  if (error instanceof GroundingAdvanceRefused) return c.json(error.refusal.body, error.refusal.status);
   if (error instanceof GroundingAccessError) {
     if (error.code === "not_found") return notFound(c);
     if (error.code === "forbidden") return forbidden(c);
@@ -2541,9 +2545,11 @@ async function claimAndStart(
     reason: string;
     /** The `via` of the audit events. */
     via: string;
+    /** Runs in the claim write's transaction once the claim is taken. */
+    record?: (db: Prisma.TransactionClient) => Promise<void>;
   },
 ) {
-  const { task, actor, target, foldedBranchName, reclassify = false, reason, via } = input;
+  const { task, actor, target, foldedBranchName, reclassify = false, reason, via, record } = input;
   const presentation = await presentGroundingRouteContext(prisma, {
     taskId: task.id,
     projectId: task.projectId,
@@ -2593,6 +2599,7 @@ async function claimAndStart(
           ...(flavor.isFresh || reclassify ? { metadata: flavor.mergedMetadata as Prisma.InputJsonValue } : {}),
         },
       });
+      if (value.count === 1) await record?.(db);
       return { value, changed: value.count === 1 };
     },
   });
@@ -2668,10 +2675,7 @@ function finishClaimRefusal(
   opts: { workClaimOnly?: boolean } = {},
 ): Response | null {
   if (held.work || (held.review && !opts.workClaimOnly)) return null;
-  return forbidden(
-    c,
-    "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.",
-  );
+  return forbidden(c, NO_CLAIM_ON_TASK_MESSAGE);
 }
 
 /**
@@ -2688,19 +2692,13 @@ function reviewExitRefusal(
 ): Response | null {
   if (!held.work || held.review) return null;
   if (resolveGovernanceMode(task.project) === GovernanceMode.REQUIRES_DISTINCT_REVIEWER) {
-    return forbidden(
-      c,
-      "This task is in review state and the project requires a distinct reviewer. " +
-        "A separate agent or user must claim the review (task_start) and approve it.",
-    );
+    return forbidden(c, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE);
   }
   if (!task.reviewClaimedByUserId && !task.reviewClaimedByAgentId) return null;
   return c.json(
     {
       error: "reviewer_conflict",
-      message:
-        "A reviewer already holds the review claim for this task. " +
-        "Wait for them to finish or release their claim, then retry.",
+      message: REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE,
     },
     409,
   );
@@ -5672,12 +5670,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
     // The same rule and write as POST /tasks/:id/submit-pr. Agents cannot set
     // deliverableRepo (see forbiddenFields above), but an admin's override
     // applies to the cross-repo guard on their prUrl.
-    const branchNameOnly =
-      body.branchName !== undefined &&
-      body.prUrl === undefined &&
-      body.prNumber === undefined &&
-      body.result === undefined;
-    const ruled = await prFieldsRule(prisma, task, actor, async () => ({ ok: true, fields: body }), branchNameOnly);
+    const ruled = await prFieldsRule(prisma, task, actor, async () => ({ ok: true, fields: body }), namesOnlyBranch(body));
     if (!ruled.ok) return c.json(ruled.body, ruled.status);
     const written = await writePrFields(c, actor, task, ruled.fields, "patch");
     if (!written.ok) return written.response;
@@ -8117,6 +8110,14 @@ taskRouter.post(
     // task without holding or taking a claim.
     const fromInitial = isInitialState(effectiveDef, previousStatus);
     const fromReview = isReviewState(effectiveDef, previousStatus);
+    // A work start of an enrolled task, handed over by the Grounding direct
+    // route. It is served only as a work start: should the task have moved
+    // since that route read it, the generic write below would pass the
+    // Grounding protocol by.
+    const handOff = handedOffWorkStart(c.req.raw);
+    if (handOff && previousStatus !== "backlog" && !(fromInitial && status !== previousStatus && !isTerminalState(effectiveDef, status))) {
+      return conflict(c, STATUS_CHANGED_CONFLICT_MESSAGE);
+    }
     const held = heldClaims(task, actor);
     // A work start takes the work claim, so it needs the claim scope too.
     const workStartRefusal = async (): Promise<Response | null> =>
@@ -8182,6 +8183,13 @@ taskRouter.post(
           target: status,
           reason: "task_transition_work_claim",
           via: "task_transition",
+          record: handOff?.record && (async (db) => {
+            const claimed = await db.task.findUniqueOrThrow({ where: { id: task.id }, include: taskInclude });
+            await handOff.record!(db, {
+              task: await withInReviewState(claimed, db),
+              ...(decision.skipped.length > 0 ? { skippedGates: decision.skipped } : {}),
+            });
+          }),
         });
         if (!started.ok) return started.response;
         void logAuditEvent({

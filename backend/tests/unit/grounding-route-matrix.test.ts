@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { beforeAll, afterAll, beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import { beforeAll, afterAll, beforeEach, afterEach, describe, it, expect, vi, onTestFinished } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 const harness = vi.hoisted(() => ({ db: null as PrismaClient | null, wrapper: { start: vi.fn(), getLedgerSummary: vi.fn() } }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: new Proxy({}, { get: (_target, property) => { const value = Reflect.get(harness.db!, property); return typeof value === "function" ? value.bind(harness.db) : value; } }) }));
@@ -24,9 +24,12 @@ let store: Awaited<ReturnType<typeof completionStore>>;
 let f: Awaited<ReturnType<typeof completionFixture>>;
 let human: string;
 const token = "grounding-direct-test-token";
+// Another token of the team, for a claim that is not the caller's.
+const REVIEWER_TOKEN = "00000000-0000-4000-8000-0000000000c3";
 beforeAll(async () => {
   store = await completionStore(); harness.db = store.db;
   await store.db.agentToken.update({ where: { id: ids.agent }, data: { tokenHash: createHash("sha256").update(token).digest("hex") } });
+  await store.db.agentToken.create({ data: { id: REVIEWER_TOKEN, teamId: ids.team, createdById: ids.user, name: "Other", tokenHash: REVIEWER_TOKEN, scopes: [] } });
   human = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
 }, 60000);
 afterAll(async () => { if (store) await store.close(); });
@@ -47,7 +50,7 @@ beforeEach(async () => {
   harness.wrapper.getLedgerSummary.mockReset().mockRejectedValue(new Error("ledger must not run"));
 });
 afterEach(() => { harness.db = store.db; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-function app(creationPolicy?: GroundingCreationPolicy) { const scope = { projectIds: new Set([f.projectId]), repos: new Set<string>() }; return createApp("", f.attempts, { db: store.db, service: f.service, creationPolicy, scope, remoteGuard: createGroundingRemoteTargetGuard({ db: store.db, scope }) }); }
+function app(creationPolicy?: GroundingCreationPolicy, db: PrismaClient = store.db) { const scope = { projectIds: new Set([f.projectId]), repos: new Set<string>() }; return createApp("", f.attempts, { db, service: f.service, creationPolicy, scope, remoteGuard: createGroundingRemoteTargetGuard({ db: store.db, scope }) }); }
 function request(body: unknown, endpoint = "transition", auth = token, key: string | null = "operation") {
   return new Request(`http://localhost/api/tasks/${f.taskId}${endpoint === "patch" || endpoint === "delete" ? "" : `/${endpoint}`}`, { method: endpoint === "patch" ? "PATCH" : endpoint === "delete" ? "DELETE" : "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth}`, ...(key ? { "Idempotency-Key": key } : {}) }, ...(endpoint === "delete" ? {} : { body: JSON.stringify(body) }) });
 }
@@ -89,9 +92,268 @@ it.each(["patch", "transition"] as const)("claimless human %s retains direct wri
   await evidence(endpoint, "review", human);
   expect((await app().fetch(request({ status: "review" }, endpoint, human))).status).toBe(200);
 });
-it("claimless scoped agent transition retains direct authority", async () => {
+it("claimless scoped agent transition is refused at the attempt and at the move, nothing written", async () => {
   await store.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: null } });
-  await evidence("transition"); expect((await app().fetch(request({ status: "review" }))).status).toBe(200);
+  const before = await snapshot();
+  const attempt = request({ version: 1, endpoint: "transition", target: "review" }, "grounding-attempts/direct", token, null);
+  // Without a key too: the claim is asked before the key a completion needs.
+  for (const call of [attempt, request({ status: "review" }), request({ status: "review" }, "transition", token, null)]) {
+    const response = await app().fetch(call);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden", message: expect.stringContaining("Call task_start") });
+  }
+  expect(await snapshot()).toEqual(before);
+});
+// A work start invalidates the same Grounding state whichever writer serves it:
+// the direct disposition (still the path of a human /transition) and the task
+// router's own start (the path of an agent).
+it.each<[string, () => Request]>([
+  ["a human /transition", () => request({ status: "in_progress" }, "transition", human)],
+  ["an agent /transition", () => request({ status: "in_progress" })],
+  ["an agent /start", () => request({}, "start", token, null)],
+])("a work start by %s supersedes the attempt and keeps the receipt", async (_name, start) => {
+  await evidence("transition");
+  // Back to the initial state without a route, so the attempt is still active.
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const before = await snapshot();
+  expect(before.attempts.map(a => a.state)).toEqual(["ACTIVE"]);
+  const response = await app().fetch(start());
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  const after = await snapshot();
+  expect(after.attempts.map(a => a.state)).toEqual(["SUPERSEDED"]);
+  expect(after.receipts).toEqual(before.receipts);
+  expect(after.finalizations).toEqual([]);
+  expect(after.cohort).toEqual(before.cohort);
+  expect(after.binding).toEqual({ ...before.binding, activeAttemptId: null, contextDigest: null, contextRevision: before.binding!.contextRevision + 1 });
+});
+// An agent on an enrolled task, from the unclaimed initial state to review.
+it.each(["the task verbs", "the direct routes"] as const)("an agent takes an enrolled task from open to review through %s", async lane => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, branchName: null, prUrl: null, prNumber: null } });
+  const a = app();
+  const send = async (call: Request, status = 200) => {
+    const response = await a.fetch(call);
+    expect(response.status, JSON.stringify(await response.clone().json())).toBe(status);
+    return response.json();
+  };
+  await send(lane === "the task verbs" ? request({}, "start", token, null) : request({ status: "in_progress" }, "transition", token, "start"));
+  await send(request({ branchName: "branch" }, "patch", token, null));
+  await send(request({ branchName: "branch", prUrl: `${PULL}/42`, prNumber: 42 }, "submit-pr", token, null));
+  const direct = lane === "the direct routes";
+  const challenge = await send(request(direct ? { version: 1, endpoint: "transition", target: "review" } : { intent: "finish" }, direct ? "grounding-attempts/direct" : "grounding-attempts", token, null), 201) as GroundingChallenge;
+  await send(request({ session, receipt: f.issuer.receipt(challenge) }, `grounding-attempts/${challenge.attemptId}/receipt`, token, null));
+  await send(direct ? request({ status: "review" }, "transition", token, "done") : request({}, "finish"));
+  expect(await f.task()).toMatchObject({ status: "review", claimedByAgentId: ids.agent, prUrl: `${PULL}/42` });
+});
+it("a work start on /transition is answered again from the same Idempotency-Key", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const a = app();
+  const first = await a.fetch(request({ status: "in_progress" }));
+  expect(first.status, JSON.stringify(await first.clone().json())).toBe(200);
+  const body = await first.json();
+  expect(body).toMatchObject({ task: { status: "in_progress", claimedByAgentId: ids.agent, inReviewState: false } });
+  const after = await snapshot();
+  expect(after.operations).toMatchObject([{ key: "operation", state: "COMPLETED" }]);
+  const retry = await a.fetch(request({ status: "in_progress" }));
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual(body);
+  const other = await a.fetch(request({ status: "review" }));
+  expect([other.status, await other.json()]).toEqual([409, { error: "grounding_operation_conflict" }]);
+  expect(await snapshot()).toEqual(after);
+});
+it("parallel work starts with one Idempotency-Key all get the one stored answer", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const a = app();
+  const responses = await Promise.all([1, 2, 3].map(() => a.fetch(request({ status: "in_progress" }))));
+  expect(responses.map(r => r.status)).toEqual([200, 200, 200]);
+  const [first, ...others] = await Promise.all(responses.map(r => r.json()));
+  for (const other of others) expect(other).toEqual(first);
+  expect((await snapshot()).operations).toHaveLength(1);
+  // The claim's audit events are written after the answer.
+  await vi.waitFor(async () => {
+    const actions = (await snapshot()).audit.map(entry => entry.action).filter(action => action === "task.claimed" || action === "task.transitioned");
+    expect(actions.sort()).toEqual(["task.claimed", "task.transitioned"]);
+  });
+});
+// The lookup ahead of the hand-off misses the key and the route still reads the
+// task as open, as for a request that ran alongside the one that stored it.
+it("a work start that lost to the same request is answered from its stored answer", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const first = await app().fetch(request({ status: "in_progress" }));
+  expect(first.status).toBe(200);
+  const before = await snapshot();
+  const lookup = vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
+  const response = await staleRead({ status: "open" }).fetch(request({ status: "in_progress" }));
+  expect(lookup).toHaveBeenCalled();
+  expect([response.status, await response.json()]).toEqual([200, await first.json()]);
+  expect(await snapshot()).toEqual(before);
+});
+it("a stored answer sent in place of a write conflict carries no Retry-After", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const first = await app().fetch(request({ status: "in_progress" }));
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  await store.db.$executeRawUnsafe("CREATE FUNCTION undo_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$");
+  onTestFinished(async () => { await store.db.$executeRawUnsafe("DROP FUNCTION undo_task_update() CASCADE"); });
+  await store.db.$executeRawUnsafe(`CREATE TRIGGER undo_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${f.taskId}') EXECUTE FUNCTION undo_task_update()`);
+  const conflict = await app().fetch(request({ status: "in_progress" }, "transition", token, "another"));
+  expect([conflict.status, conflict.headers.get("Retry-After")]).toEqual([409, "1"]);
+  vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
+  const response = await app().fetch(request({ status: "in_progress" }));
+  expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([200, null, await first.json()]);
+});
+it("a work start whose key another request used since its lookup stays refused and claims nothing", async () => {
+  // The claimant's return is stored under the key.
+  expect((await app().fetch(request({ status: "open" }))).status).toBe(200);
+  const before = await snapshot();
+  vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
+  const response = await app().fetch(request({ status: "in_progress" }));
+  // The start's own refusal, not the lookup's conflict.
+  expect([response.status, await response.json()]).toEqual([409, { error: "conflict", message: "Task state changed before the request completed" }]);
+  // The start's gate events are written ahead of the claim write, as on /start; the claim itself is rolled back.
+  const after = await snapshot();
+  expect([after.task, after.binding, after.operations]).toEqual([before.task, before.binding, before.operations]);
+});
+it("a work start under a live merge reservation stores no answer", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, mergeReservedByAgentId: REVIEWER_TOKEN, mergeReservedAt: new Date() } });
+  for (const attempt of ["first", "retry"]) {
+    const response = await app().fetch(request({ status: "in_progress" }));
+    expect([response.status, (await response.json() as { error: string }).error], attempt).toEqual([409, "merge_in_progress"]);
+  }
+  const after = await snapshot();
+  expect(after.operations).toEqual([]);
+  expect(after.task).toMatchObject({ status: "open", claimedByAgentId: null });
+});
+it("a replayed work start names the gates the start skipped", async () => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Gated start", isDefault: true, definition: {
+    initialState: "open", states: ["open", "in_progress", "done"].map(name => ({ name, label: name, terminal: name === "done" })),
+    transitions: [{ from: "open", to: "in_progress", requires: ["ciGreen"] }, { from: "in_progress", to: "done" }],
+  } } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, deliverableRepo: "other/repo" } });
+  const a = app();
+  const first = await a.fetch(request({ status: "in_progress" }));
+  expect(first.status, JSON.stringify(await first.clone().json())).toBe(200);
+  const body = await first.json();
+  expect(body).toMatchObject({ skippedGates: [{ rule: "ciGreen" }] });
+  expect(await (await a.fetch(request({ status: "in_progress" }))).json()).toEqual(body);
+});
+// The direct route's unlocked read sees the earlier workflow, the task router the edited one.
+it("a handed-over work start whose target turned terminal writes nothing", async () => {
+  const definition = (terminal: string[]) => ({ initialState: "open", states: ["open", "in_progress", "done"].map(name => ({ name, label: name, terminal: terminal.includes(name) })), transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }] });
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Edited", isDefault: true, definition: definition(["in_progress", "done"]) } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const before = await snapshot();
+  const workflow = new Proxy(store.db.workflow, { get: (target, property) => property === "findMany"
+    ? async (args: Parameters<typeof target.findMany>[0]) => (await target.findMany(args)).map(row => ({ ...row, definition: definition(["done"]) }))
+    : Reflect.get(target, property) });
+  const response = await app(undefined, new Proxy(store.db, { get: (target, property) => {
+    if (property === "workflow") return workflow;
+    const value = Reflect.get(target, property);
+    return typeof value === "function" ? value.bind(target) : value;
+  } })).fetch(request({ status: "in_progress" }));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([409, "conflict"]);
+  expect(await snapshot()).toEqual(before);
+});
+it("an attempt refused for another reviewer's lock names the conflict as /transition does", async () => {
+  await store.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "AUTONOMOUS" } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByAgentId: REVIEWER_TOKEN, reviewClaimedAt: new Date() } });
+  const answers = [];
+  for (const call of [request({ version: 1, endpoint: "transition", target: "done" }, "grounding-attempts/direct", token, null), request({ status: "done" })]) {
+    const response = await app().fetch(call);
+    answers.push([response.status, await response.json()]);
+  }
+  expect(answers[0]).toEqual([409, { error: "reviewer_conflict", message: expect.stringContaining("A reviewer already holds the review claim") }]);
+  expect(answers[1]).toEqual(answers[0]);
+});
+it("a work start on /transition without a key, or refused, stores no operation", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: REVIEWER_TOKEN } });
+  expect((await app().fetch(request({ status: "in_progress" }))).status).toBe(409);
+  await store.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: null } });
+  expect((await app().fetch(request({ status: "in_progress" }, "transition", token, null))).status).toBe(200);
+  expect((await snapshot()).operations).toEqual([]);
+});
+it("a return to the initial state releases the work claim and supersedes the attempt", async () => {
+  await evidence("transition");
+  const before = await snapshot();
+  const response = await app().fetch(request({ status: "open" }));
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await response.json()).toMatchObject({ task: { status: "open", claimedByAgentId: null, claimedByAgent: null } });
+  const after = await snapshot();
+  expect(after.task).toMatchObject({ claimedByAgentId: null, claimedAt: null });
+  expect(after.attempts.map(a => a.state)).toEqual(["SUPERSEDED"]);
+  expect(after.binding!.contextRevision).toBe(before.binding!.contextRevision + 1);
+  expect(after.audit.filter(a => a.action === "task.released").map(a => a.payload)).toEqual([{ actorType: "agent", claimType: "work", via: "task_transition" }]);
+});
+// A custom workflow may end a task straight from its initial state: a completion, which no work start serves.
+it("an agent ends a task from the initial state only with the work claim", async () => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Direct end", isDefault: true, definition: {
+    initialState: "open", states: ["open", "in_progress", "done"].map(name => ({ name, label: name, terminal: name === "done" })),
+    transitions: [{ from: "open", to: "in_progress" }, { from: "open", to: "done" }, { from: "in_progress", to: "done" }],
+  } } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const before = await snapshot();
+  for (const call of [request({ version: 1, endpoint: "transition", target: "done" }, "grounding-attempts/direct", token, null), request({ status: "done" }), request({ status: "done" }, "transition", token, null)]) {
+    const response = await app().fetch(call);
+    expect([response.status, (await response.json() as { message?: string }).message]).toEqual([403, expect.stringContaining("Call task_start")]);
+  }
+  expect(await snapshot()).toEqual(before);
+});
+/** The direct route's unlocked read of the task answers `stale`; every write and every locked read sees the row. */
+function staleRead(stale: Record<string, unknown>) {
+  const task = new Proxy(store.db.task, { get: (target, property) => property === "findUnique"
+    ? async (args: Parameters<typeof target.findUnique>[0]) => { const row = await target.findUnique(args); return row && { ...row, ...stale }; }
+    : Reflect.get(target, property) });
+  return app(undefined, new Proxy(store.db, { get: (target, property) => {
+    if (property === "task") return task;
+    const value = Reflect.get(target, property);
+    return typeof value === "function" ? value.bind(target) : value;
+  } }));
+}
+it.each<[string, Record<string, unknown>, string]>([
+  ["a move out of a work state", { status: "in_progress" }, "review"],
+  ["a return", { status: "in_progress" }, "open"],
+])("%s whose claim was released before the lock is refused under it", async (_name, stored, target) => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { ...stored, claimedByAgentId: null } });
+  const before = await snapshot();
+  // The successful one needs a key, the disposition none.
+  const response = await staleRead({ claimedByAgentId: ids.agent }).fetch(request({ status: target }));
+  expect([response.status, await response.json()]).toEqual([403, { error: "forbidden", message: expect.stringContaining("Call task_start") }]);
+  expect(await snapshot()).toEqual(before);
+});
+it("a handed-over work start that meets a task which moved on writes nothing", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } });
+  const before = await snapshot();
+  // Unlocked the direct route reads the task as open; the task router reads it in review, where its claimant may leave it.
+  const response = await staleRead({ status: "open" }).fetch(request({ status: "in_progress" }));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([409, "conflict"]);
+  expect(await snapshot()).toEqual(before);
+});
+it("an agent PATCH whose claim was released before the lock is refused under it", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: null } });
+  const before = await snapshot();
+  const response = await staleRead({ claimedByAgentId: ids.agent }).fetch(request({ result: "notes" }, "patch", token, null));
+  expect([response.status, await response.json()]).toEqual([403, { error: "forbidden", message: expect.stringContaining("Call task_start") }]);
+  expect(await snapshot()).toEqual(before);
+});
+it("an agent PATCH without the claim is told so ahead of a pending merge", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review" } });
+  await f.evidence("approve"); await f.service.reserveMerge(f.taskId, actor, "reserve", { action: "approve" });
+  await store.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: null } });
+  const response = await app().fetch(request({ result: "notes" }, "patch", token, null));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([403, "forbidden"]);
+});
+// submit-pr asks GitHub about the PR author between its first check and its write.
+it.each<[string, Record<string, unknown>, number, string]>([
+  ["moved to review", { status: "review" }, 409, "A task in review state"],
+  ["released", { claimedByAgentId: null }, 403, "You do not hold a work claim"],
+])("enrolled submit-pr of a task %s before the lock is refused under it", async (_name, change, status, message) => {
+  const github = vi.fn(async () => {
+    await store.db.task.update({ where: { id: f.taskId }, data: change });
+    return new Response(JSON.stringify({ user: { login: "completion" } }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", github);
+  const response = await writePr("submit-pr", { prUrl: `${PULL}/43`, prNumber: 43 });
+  expect(github).toHaveBeenCalledTimes(1);
+  expect([response.status, (await response.json() as { message?: string }).message]).toEqual([status, expect.stringContaining(message)]);
+  expect((await f.task()).prUrl).toBe(`${PULL}/42`);
 });
 it.each(["direct-to-v2", "v2-to-direct", "wrong-endpoint"])("receipt route isolation: %s", async lane => {
   if (lane === "direct-to-v2") await evidence("transition");

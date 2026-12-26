@@ -149,6 +149,8 @@ beforeEach(async () => {
   harness.wrapper.start.mockReset().mockRejectedValue(new Error("wrapper must not run"));
   harness.wrapper.getLedgerSummary.mockReset().mockRejectedValue(new Error("legacy must not run"));
   await store.db.agentToken.update({ where: { id: ids.agent }, data: { scopes: ["tasks:transition", "tasks:update", "tasks:claim", "tasks:read"], revokedAt: null } });
+  // An agent holds one active claim: a test starts without the claims of the tests before it.
+  await store.db.task.updateMany({ data: { claimedByAgentId: null } });
   f = await completionFixture(store);
 });
 afterEach(() => {
@@ -204,7 +206,7 @@ describe("grounding-enrolled task on a stored legacy workflow definition", () =>
 
   it("the remapped start edge of the full template works on the grounded direct paths", async () => {
     await storeWorkflow(codingAgentDefinition);
-    await setStatus("open", true);
+    await setStatus("open", false);
     const transition = await agentPost("transition", { status: "spec" });
     expect(transition.status).toBe(200);
     expect((await f.task()).status).toBe("spec");
@@ -223,11 +225,12 @@ describe("grounding-enrolled task on a stored legacy workflow definition", () =>
       ),
     });
     await store.db.task.update({ where: { id: f.taskId }, data: { branchName: null } });
-    await setStatus("open", true);
+    await setStatus("open", false);
 
     const res = await agentPost("transition", { status: "spec" });
 
-    expect(res.status).toBe(409);
+    // The task router's start path serves the agent: its status and body.
+    expect(res.status).toBe(422);
     expect(((await res.json()) as { error: string }).error).toBe("precondition_failed");
     expect((await f.task()).status).toBe("open");
   });

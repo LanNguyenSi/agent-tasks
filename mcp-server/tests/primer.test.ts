@@ -595,7 +595,7 @@ describe("wrap()'s actual error text matches errors.ts and WORKFLOW_PRIMER's Err
     const backendBody = {
       error: "forbidden",
       message:
-        "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session.",
+        "You do not hold a claim on this task. Call task_start to claim it before task_finish, even if you just finished an unrelated task in the same session. If it is in a work state with no claim, a human has to move it back to the initial state first.",
     };
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify(backendBody), {
