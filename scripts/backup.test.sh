@@ -72,11 +72,15 @@ cat >"$BIN/date" <<'STUB'
 if [ "$*" = "+%F" ] && [ -f "$FAKE_CLOCK" ]; then cat "$FAKE_CLOCK"; else exec /bin/date "$@"; fi
 STUB
 
-# fails the one rename whose arguments match FAKE_MV_FAIL
+# fails the one rename whose arguments match FAKE_MV_FAIL; one that matches
+# FAKE_MV_THEN_FAIL is done and still reported as failed
 cat >"$BIN/mv" <<'STUB'
 #!/usr/bin/env bash
 if [ -n "${FAKE_MV_FAIL:-}" ]; then
   case "$*" in *$FAKE_MV_FAIL) echo "stub mv: refused" >&2; exit 1 ;; esac
+fi
+if [ -n "${FAKE_MV_THEN_FAIL:-}" ]; then
+  case "$*" in *$FAKE_MV_THEN_FAIL) /bin/mv "$@"; exit 1 ;; esac
 fi
 exec /bin/mv "$@"
 STUB
@@ -226,13 +230,16 @@ dump cannot be set aside|FAKE_MV_FAIL=/.backup.lock/previous-db-2001-03-15.sql|c
 archive cannot be set aside|FAKE_MV_FAIL=/.backup.lock/previous-uploads-2001-03-15.tgz|cannot set the previous archive aside
 dump cannot be published|FAKE_MV_FAIL=/.backup.lock/db.sql*|cannot publish
 archive cannot be published|FAKE_MV_FAIL=/.backup.lock/uploads.tgz*|cannot publish
+archive moved but reported as failed|FAKE_MV_THEN_FAIL=/.backup.lock/uploads.tgz*|cannot publish
 ROWS
 
 # without an older pair of the same day there is nothing to restore, only to drop
-d="$WORK/fail_first"
-run "$d" FAKE_MV_FAIL='/.backup.lock/uploads.tgz*'
-check "failed first publish: exit 1" [ "$rc" -eq 1 ]
-check "failed first publish: no file under a final name, no lock" [ -z "$(names "$d")" ]
+for fault in FAKE_MV_FAIL FAKE_MV_THEN_FAIL; do
+  d="$WORK/first_$fault"
+  run "$d" "$fault=/.backup.lock/uploads.tgz*"
+  check "failed first publish ($fault): exit 1" [ "$rc" -eq 1 ]
+  check "failed first publish ($fault): no file under a final name, no lock" [ -z "$(names "$d")" ]
+done
 
 d="$WORK/no_restore"
 mkdir "$d"
@@ -266,6 +273,7 @@ the checkout itself|/|$CHECKOUT|inside the checkout
 a new directory in the checkout|/|$CHECKOUT/new/deeper|inside the checkout
 through ..|/|$WORK/outside/../checkout/sub|inside the checkout
 through a symlink|/|$WORK/outside/to-checkout/backups|inside the checkout
+through a symlink to a subdirectory|/|$WORK/outside/to-sub|inside the checkout
 through a symlink and ..|/|$WORK/outside/to-sub/..|inside the checkout
 relative, from inside the checkout|$CHECKOUT/sub|backups|inside the checkout
 .. behind a missing directory|/|$WORK/outside/missing/../../checkout/x|does not exist
@@ -273,6 +281,12 @@ a file|/|$WORK/outside/file|is not a directory
 below a file|/|$WORK/outside/file/x|is not a directory
 a dangling symlink|/|$WORK/outside/dangling|is not a directory
 ROWS
+
+# a CDPATH of the caller must not send the script's own lookup elsewhere
+mkdir -p "$WORK/decoy/scripts"
+RUN_SCRIPT=scripts/backup.sh RUN_CWD="$CHECKOUT" run "$CHECKOUT/sub" CDPATH="$WORK/decoy"
+check "CDPATH: the checkout is still refused" says "inside the checkout $CHECKOUT"
+check "CDPATH: exit 2" [ "$rc" -eq 2 ]
 
 d="$CHECKOUT-backups"
 run "$d"

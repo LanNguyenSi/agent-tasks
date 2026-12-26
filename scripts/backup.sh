@@ -149,7 +149,6 @@ fi
 
 keep_days="${KEEP_DAYS:-14}"
 require_count KEEP_DAYS "$keep_days"
-keep_days=$((10#$keep_days))
 
 [ -d "$dir" ] || mkdir -p -- "$dir" || refuse "cannot create BACKUP_DIR $dir"
 
