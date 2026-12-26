@@ -335,6 +335,7 @@ while IFS='|' read -r label today keep stays goes; do
   seed_pair "$d" "$goes"
   TODAY="$today" run "$d" KEEP_DAYS="$keep"
   check "retention $label: exit 0" [ "$rc" -eq 0 ]
+  check "retention $label: nothing but log lines" [ -z "$(grep -v " backup " <<<"$out")" ]
   check "retention $label: exactly the age limit stays, one day more goes" [ "$(names "$d")" = \
     "./db-$stays.sql ./db-$today.sql ./uploads-$stays.tgz ./uploads-$today.tgz " ]
 done <<'ROWS'
