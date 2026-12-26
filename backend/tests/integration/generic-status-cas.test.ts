@@ -155,6 +155,7 @@ import { logAuditEvent } from "../../src/services/audit.js";
 import { emitTaskAvailableSignal } from "../../src/services/task-signal.js";
 import { emitReviewSignal, emitTaskApprovedSignal } from "../../src/services/review-signal.js";
 import { githubRouter } from "../../src/routes/github.js";
+import { appErrorHandler } from "../../src/lib/error-handler.js";
 import { handleIssuesEvent, handlePullRequestEvent, handlePullRequestReviewEvent } from "../../src/services/github-webhook.js";
 import { webhookRouter } from "../../src/routes/webhooks.js";
 import { findDelegationUser } from "../../src/services/github-delegation.js";
@@ -2014,9 +2015,12 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
   let repo: string;
   /** Every request sent to GitHub, as its method. */
   let sent: string[];
-  /** Runs while GitHub creates the pull request; `exists` then makes the POST answer that one is open. */
+  /** Makes the POST answer that a pull request is already open. */
   let github422: boolean;
+  /** Runs while GitHub creates the pull request. */
   let whileCreating: (() => Promise<unknown>) | null;
+  /** The link GitHub answers the POST with, when it is not the requested repository's. */
+  let createdUrl: string | null;
   const prUrl = () => `https://github.com/${repo}/pull/1`;
 
   beforeEach(async () => {
@@ -2028,13 +2032,14 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     sent = [];
     github422 = false;
     whileCreating = null;
+    createdUrl = null;
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       sent.push(method);
       if (method === "GET") return Response.json([{ number: 1, html_url: prUrl() }]);
       if (github422) return Response.json({ message: "A pull request already exists for acme:feat/x." }, { status: 422 });
       await whileCreating?.();
-      return Response.json({ number: 1, html_url: prUrl(), title: "T" }, { status: 201 });
+      return Response.json({ number: 1, html_url: createdUrl ?? prUrl(), title: "T" }, { status: 201 });
     });
   });
   afterEach(() => {
@@ -2044,7 +2049,7 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
 
   const claimedTask = (overrides: Record<string, unknown> = {}) =>
     seedTask({ status: "in_progress", claimedByAgentId: agent.tokenId, claimedAt: new Date(), ...overrides });
-  function create(taskId: string, idempotencyKey?: string) {
+  function create(taskId: string, idempotencyKey?: string, base?: string) {
     const app = new Hono<{ Variables: AppVariables }>();
     app.use("*", async (c, next) => {
       c.set("actor", agent);
@@ -2052,11 +2057,12 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
       await next();
     });
     app.route("/", githubRouter);
+    app.onError(appErrorHandler);
     const [owner, name] = repo.split("/");
     return app.request("/pull-requests", {
       method: "POST",
       headers: PATCH_HEADERS,
-      body: JSON.stringify({ taskId, owner, repo: name, head: "feat/x", title: "T", idempotencyKey }),
+      body: JSON.stringify({ taskId, owner, repo: name, head: "feat/x", base, title: "T", idempotencyKey }),
     });
   }
   const submit = (taskId: string) =>
@@ -2147,28 +2153,141 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     );
   });
 
-  it("does not store the 409: a repeat of the key asks again, and GitHub names the open pull request", async () => {
+  it("stores the 409 after a created pull request: the key posts no second one", async () => {
     const taskId = await claimedTask();
     whileCreating = () => db.task.update({ where: { id: taskId }, data: { branchName: "theirs" } });
-    expect((await create(taskId, "key-1")).status).toBe(409);
-    github422 = true;
+    const first = await create(taskId, "key-1");
+    expect(first.status).toBe(409);
+    whileCreating = null;
 
     const repeat = await create(taskId, "key-1");
 
-    expect(repeat.status).toBe(422);
-    expect(await repeat.json()).toMatchObject({ error: "github_error", existingPullRequest: { number: 1, url: prUrl() } });
+    expect(repeat.status).toBe(409);
+    expect(repeat.headers.get("X-Idempotent-Replay")).toBe("true");
+    expect(await repeat.json()).toEqual({ ...((await first.json()) as object), _idempotent_replay: true });
+    // The same key with another base is another request, not a second try.
+    expect((await create(taskId, "key-1", "release")).status).toBe(409);
+    expect(sent).toEqual(["POST"]);
+  });
+
+  const openedDelivery = () =>
+    handlePullRequestEvent({
+      action: "opened",
+      repository: { full_name: repo },
+      pull_request: {
+        number: 1,
+        title: "T",
+        body: null,
+        html_url: prUrl(),
+        state: "open",
+        merged: false,
+        head: { ref: "feat/x", repo: { full_name: repo } },
+      },
+    } as never);
+
+  // The opened delivery of the created pull request is handled before the
+  // create's own write; then another writer may change the row once more.
+  it.each<[string, Record<string, unknown>, Record<string, unknown> | null, number, string | null]>([
+    ["nothing else", {}, null, 201, null],
+    ["its actor already recorded", { workActors: "self" }, null, 201, null],
+    ["the status moved", {}, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
+    ["the claim moved", {}, { claimedByAgentId: null }, 409, "and the task records it, but the task changed meanwhile"],
+    ["another number is stored", {}, { prNumber: 9 }, 409, "but the task changed and does not record it"],
+    ["another link is stored", {}, { prUrl: "https://github.com/x/y/pull/1" }, 409, "but the task changed and does not record it"],
+    ["another branch is stored", {}, { branchName: "theirs" }, 409, "but the task changed and does not record it"],
+  ])("answers by the row when the opened delivery wrote first and %s", async (_name, seeded, then, status, message) => {
+    const actorEntry = `agent:${agent.tokenId}`;
+    const taskId = await claimedTask({ branchName: "feat/x", ...(seeded.workActors ? { workActors: [actorEntry] } : {}) });
+    whileCreating = async () => {
+      await openedDelivery();
+      expect(await taskRow(taskId)).toMatchObject({ prUrl: prUrl(), prNumber: 1 });
+      if (then) await db.task.update({ where: { id: taskId }, data: then });
+    };
+
+    const res = await create(taskId);
+
+    expect(res.status).toBe(status);
+    const answered = (await res.json()) as { message?: string };
+    if (message) expect(answered.message).toContain(message);
+    const audit = vi.mocked(logAuditEvent).mock.calls.map(([event]) => event).find((event) => event.action === "github.pr_created" && event.taskId === taskId);
+    expect((audit!.payload as { recordedOnTask?: boolean }).recordedOnTask).toBe(message?.includes("does not record") ? false : undefined);
+    if (status === 201) expect((await taskRow(taskId)).workActors).toEqual([actorEntry]);
+  });
+
+  it("names the pull request and keeps the key when writing it to the task throws", async () => {
+    const error = vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+    const taskId = await claimedTask();
+    whileCreating = async () => {
+      shared.beforeTaskWrite = async () => {
+        throw new Error("write refused");
+      };
+    };
+
+    const res = await create(taskId, "key-1");
+
+    expect(res.status).toBe(409);
+    const answered = (await res.json()) as object;
+    expect(answered).toEqual({
+      error: "conflict",
+      message: `PR #1 (${prUrl()}) was created, but writing it to the task failed. Unless the task shows it, the claim holder records it with task_submit_pr; do not create it again.`,
+      pullRequest: { number: 1, url: prUrl(), title: "T" },
+    });
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ taskId, prNumber: 1, errMessage: "write refused" }), expect.any(String));
+    expect(logAuditEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "github.pr_created", taskId, payload: expect.objectContaining({ recordedOnTask: false }) }),
+    );
+    expect(await (await create(taskId, "key-1")).json()).toEqual({ ...answered, _idempotent_replay: true });
+    expect(sent).toEqual(["POST"]);
+    error.mockRestore();
+  });
+
+  it("names a link outside the task's repository, records nothing, and submit-pr takes the requested repository's link", async () => {
+    const taskId = await claimedTask();
+    createdUrl = "https://github.com/acme/elsewhere/pull/1";
+
+    const res = await create(taskId);
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      message: `PR #1 (${createdUrl}) was created, outside the task's repository. The claim holder records it with task_submit_pr, with the task's repository in the link; do not create it again.`,
+    });
+    expect(await taskRow(taskId)).toMatchObject({ prUrl: null, prNumber: null });
+    expect((await submit(taskId)).status).toBe(200);
+  });
+
+  it.each<[string, number, number]>([
+    ["live", 0, 409],
+    ["lapsed", 121_000, 201],
+  ])("asks GitHub for no pull request while a merge holds the task (%s reservation)", async (_name, age, status) => {
+    const taskId = await claimedTask({ mergeReservedAt: new Date(Date.now() - age), mergeReservedByUserId: userId });
+
+    const res = await create(taskId);
+
+    expect(res.status).toBe(status);
+    expect(sent).toEqual(status === 201 ? ["POST"] : []);
+    if (status === 409) {
+      const body = (await res.json()) as { retryAfterSeconds: number };
+      expect(body).toMatchObject({ error: "merge_in_progress", message: expect.stringContaining("merge is in progress") });
+      expect(res.headers.get("Retry-After")).toBe(String(body.retryAfterSeconds));
+    }
   });
 
   // The MCP server keeps the first 300 characters of an error message.
-  it("keeps the link and the way to record it within 300 characters for the longest repository names", async () => {
+  it.each<[string, (taskId: string) => void]>([
+    ["the task changed", (id) => void (whileCreating = () => db.task.update({ where: { id }, data: { branchName: "theirs" } }))],
+    ["the write threw", () => void (whileCreating = async () => (shared.beforeTaskWrite = async () => Promise.reject(new Error("refused"))))],
+    ["the link is elsewhere", () => void (createdUrl = `https://github.com/${"x".repeat(39)}/${"y".repeat(100)}/pull/1`)],
+  ])("keeps the link and the way to record it within 300 characters for the longest repository names when %s", async (_name, arrange) => {
+    const error = vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
     repo = await ownRepo(`${"o".repeat(39)}/${"r".repeat(100)}`);
     const taskId = await claimedTask();
-    whileCreating = () => db.task.update({ where: { id: taskId }, data: { branchName: "theirs" } });
+    arrange(taskId);
 
     const { message } = (await (await create(taskId)).json()) as { message: string };
 
-    expect(message.slice(0, 300)).toContain(`PR #1 (${prUrl()})`);
+    expect(message.slice(0, 300)).toContain(`PR #1 (${createdUrl ?? prUrl()})`);
     expect(message.slice(0, 300)).toContain("task_submit_pr");
+    error.mockRestore();
   });
 });
 
@@ -2232,24 +2351,26 @@ describe("the opened-PR backfill fills empty fields and writes over nothing", ()
     expect(submitted(other)).toEqual([]);
   });
 
-  // [stored URL, stored number] -> [URL, number] after the delivery of PR 1
-  it.each<[string, (l: string) => [string | null, number | null], (l: string) => [string | null, number | null]]>([
-    ["nothing stored", () => [null, null], (l) => [l, 1]],
-    ["its number stored", () => [null, 1], (l) => [l, 1]],
-    ["another number stored", () => [null, 9], () => [null, 9]],
-    ["its link stored in another spelling", (l) => [`${l}/files`, null], (l) => [`${l}/files`, 1]],
-    ["a link of another number stored", (l) => [l.replace(/1$/, "9"), null], (l) => [l.replace(/1$/, "9"), null]],
-    ["a link on another host stored", () => ["https://ci.example.com/1", null], () => ["https://ci.example.com/1", null]],
-    ["its link and another number stored", (l) => [l, 9], (l) => [l, 9]],
+  // [stored URL, stored number] -> [URL, number, branch] after the delivery of
+  // PR 1. No branch name is stored, so the task is found by its title.
+  it.each<[string, (l: string) => [string | null, number | null], (l: string) => [string | null, number | null, string | null]]>([
+    ["nothing stored", () => [null, null], (l) => [l, 1, BRANCH]],
+    ["its number stored", () => [null, 1], (l) => [l, 1, BRANCH]],
+    ["its link and number stored", (l) => [l, 1], (l) => [l, 1, BRANCH]],
+    ["another number stored", () => [null, 9], () => [null, 9, null]],
+    ["its link stored in another spelling", (l) => [`${l}/files`, null], (l) => [`${l}/files`, 1, BRANCH]],
+    ["a link of another number stored", (l) => [l.replace(/1$/, "9"), null], (l) => [l.replace(/1$/, "9"), null, null]],
+    ["a link on another host stored", () => ["https://ci.example.com/1", null], () => ["https://ci.example.com/1", null, null]],
+    ["its link and another number stored", (l) => [l, 9], (l) => [l, 9, null]],
   ])("with %s", async (_name, stored, after) => {
     const [prUrl, prNumber] = stored(link());
-    const taskId = await matched({ prUrl, prNumber });
+    const taskId = await matched({ prUrl, prNumber, branchName: null, title: "[PR #1] work" });
     const warn = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
 
     await handlePullRequestEvent(opened() as never);
 
-    const [url, number] = after(link());
-    expect(await fields(taskId)).toEqual({ branchName: BRANCH, prUrl: url, prNumber: number });
+    const [url, number, branchName] = after(link());
+    expect(await fields(taskId)).toEqual({ branchName, prUrl: url, prNumber: number });
     // Nothing to fill is not a lost write.
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
@@ -2264,22 +2385,28 @@ describe("the opened-PR backfill fills empty fields and writes over nothing", ()
     [
       "a PR URL",
       onTask(() => ({ prUrl: "https://github.com/x/y/pull/5" })),
-      () => ({ branchName: BRANCH, prUrl: "https://github.com/x/y/pull/5", prNumber: null }),
+      () => ({ branchName: null, prUrl: "https://github.com/x/y/pull/5", prNumber: null }),
     ],
-    ["a PR number", onTask(() => ({ prNumber: 9 })), () => ({ branchName: BRANCH, prUrl: null, prNumber: 9 })],
+    ["a PR number", onTask(() => ({ prNumber: 9 })), () => ({ branchName: null, prUrl: null, prNumber: 9 })],
     [
       "a deliverable repository elsewhere",
       onTask(() => ({ deliverableRepo: "acme/elsewhere" })),
       () => ({ branchName: null, prUrl: null, prNumber: null }),
     ],
     [
-      "the project's repository",
+      "the project's repository in another letter case",
       () => db.project.update({ where: { id: projectId }, data: { githubRepo: repo.toUpperCase() } }),
+      () => ({ branchName: BRANCH, prUrl: link(), prNumber: 1 }),
+    ],
+    [
+      "the project moving to another repository",
+      () => db.project.update({ where: { id: projectId }, data: { githubRepo: "acme/elsewhere" } }),
       () => ({ branchName: null, prUrl: null, prNumber: null }),
     ],
   ])("reads again after losing to a write of %s and names what it replaced", async (_name, theirs, expected) => {
     const taskId = await matched({ branchName: null, title: "[PR #1] work" });
     let read: Awaited<ReturnType<typeof fields>> | undefined;
+    const warn = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
     shared.beforeTaskWrite = async () => {
       await theirs(taskId);
       read = await fields(taskId);
@@ -2289,6 +2416,9 @@ describe("the opened-PR backfill fills empty fields and writes over nothing", ()
 
     const result = await fields(taskId);
     expect(result).toEqual(expected());
+    // Stopping or having nothing left to fill is not giving up.
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
     const unchanged = JSON.stringify(result) === JSON.stringify(read);
     expect(submitted(taskId)).toEqual(
       unchanged

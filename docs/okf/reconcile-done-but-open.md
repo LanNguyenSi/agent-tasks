@@ -114,7 +114,7 @@ handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are
 the boundary and in-scope refusals, the refusal of renamed or transferred
-repository writes, the agent-scope admission check that runs first, a
+repository merges and comments, the agent-scope admission check that runs first, a
 transient `503 grounding_verification_unavailable` from the Serializable
 routing read, and the GitHub merge route's `503` retry message. The boundary
 read is point-in-time, one database round trip before the GitHub call, and

@@ -351,7 +351,8 @@ type MatchedTask = Awaited<ReturnType<typeof findTasksByPr>>[number];
  * The empty PR fields of `task` that an opened pull request fills. A URL is
  * filled only when the pair it leaves passes the link rule (`judgePrLink`), so
  * not next to the stored number of another pull request; a number is filled on
- * its own only when the stored URL names this pull request.
+ * its own only when the stored URL names this pull request, and a branch name
+ * only when the stored link and number are empty or name it too.
  */
 function prBackfill(
   task: MatchedTask,
@@ -369,15 +370,18 @@ function prBackfill(
   } else if (!task.prNumber && samePullRequest(task.prUrl, pr.prUrl)) {
     updates.prNumber = pr.prNumber;
   }
-  if (!task.branchName && pr.headBranch) updates.branchName = pr.headBranch;
+  const namesThisPr =
+    (!task.prUrl || samePullRequest(task.prUrl, pr.prUrl)) && (!task.prNumber || task.prNumber === pr.prNumber);
+  if (!task.branchName && pr.headBranch && namesThisPr) updates.branchName = pr.headBranch;
   return updates;
 }
 
 /**
  * Backfills the PR fields of one matched task. The write lands only while the
- * fields and the repositories are still as read; after a lost race the task is
- * looked up again, with the same match rules, and the fields are decided again,
- * so the audit row names the values the write really replaced.
+ * fields and the repositories are still as read; after a lost race the project
+ * and the task are looked up again, with the same match rules, and the fields
+ * are decided again, so the audit row names the values the write really
+ * replaced. A project that no longer names the delivery's repository ends it.
  */
 async function backfillPrFields(
   project: { id: string; githubRepo: string | null },
@@ -385,9 +389,10 @@ async function backfillPrFields(
   pr: { prNumber: number; prUrl: string; headBranch?: string },
   repoFullName: string,
 ): Promise<void> {
+  let bound = project;
   let task: MatchedTask | undefined = matched;
   for (let attempt = 0; attempt < WEBHOOK_WRITE_ATTEMPTS && task; attempt++) {
-    const updates = prBackfill(task, project, pr);
+    const updates = prBackfill(task, bound, pr);
     if (Object.keys(updates).length === 0) return;
     const written = await prisma.task.updateMany({
       where: {
@@ -395,7 +400,7 @@ async function backfillPrFields(
         branchName: task.branchName,
         prUrl: task.prUrl,
         prNumber: task.prNumber,
-        ...prLinkReposWhere({ deliverableRepo: task.deliverableRepo, project }),
+        ...prLinkReposWhere({ deliverableRepo: task.deliverableRepo, project: bound }),
       },
       data: updates,
     });
@@ -419,6 +424,12 @@ async function backfillPrFields(
       });
       return;
     }
+    const current = await prisma.project.findFirst({
+      where: { id: project.id, githubRepo: githubRepoFilter(repoFullName) },
+      select: { id: true, githubRepo: true },
+    });
+    if (!current) return;
+    bound = current;
     task = (await findTasksByPr(project.id, pr, repoFullName)).find((found) => found.id === matched.id);
   }
   if (task) {

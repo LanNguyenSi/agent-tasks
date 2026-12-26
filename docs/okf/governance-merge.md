@@ -150,7 +150,7 @@ refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:306`, `routes/github.ts:1000`). The check
+(`routes/github.ts:320`, `routes/github.ts:1045`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -171,11 +171,11 @@ GitHub UI, other apps) is not governed by the check. Grouped merge discovery and
 ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:327`,
-`backend/src/routes/github.ts:1010`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:348`,
+`backend/src/routes/github.ts:1055`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`services/github-merge.ts:229`, `routes/github.ts:342`,
-`routes/github.ts:1023`). The configured GitHub create and merge
+followed (`services/github-merge.ts:229`, `routes/github.ts:363`,
+`routes/github.ts:1068`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy
@@ -183,7 +183,7 @@ handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are
 the boundary and in-scope refusals, the refusal of renamed or transferred
-repository writes, the agent-scope admission check that runs first, a transient `503
+repository merges and comments, the agent-scope admission check that runs first, a transient `503
 grounding_verification_unavailable` from the Serializable routing read, and
 the GitHub merge route's `503` retry message. Enabling configuration still
 writes grounding history (webhook deliveries, for example), so it is one-way,

@@ -1948,7 +1948,7 @@ export const openApiSpec = {
       post: {
         tags: ["GitHub"],
         summary: "Create a pull request",
-        description: "Creates a GitHub PR via delegation. Requires agent token with scope: tasks:update. The user who created the token must be a team member with GitHub connected and 'Allow agents to create PRs' enabled. The agent must hold the task's work claim and the task must be in a work state, the rule of POST /api/tasks/{id}/submit-pr; both are answered before GitHub is called. A repeat with the same idempotency key gets the stored 201.",
+        description: "Creates a GitHub PR via delegation. Requires agent token with scope: tasks:update. The user who created the token must be a team member with GitHub connected and 'Allow agents to create PRs' enabled. The agent must hold the task's work claim and the task must be in a work state, the rule of POST /api/tasks/{id}/submit-pr; both are answered before GitHub is called. Nothing is created while a merge holds the task or when GitHub redirects the create (renamed or transferred repository). A repeat with the same idempotency key gets the stored answer: the 201, or the 409 of a created pull request.",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -2012,7 +2012,7 @@ export const openApiSpec = {
             content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
           },
           "409": {
-            description: "The task is not in a work state (before GitHub is called), or the pull request was created but the task does not record it: the message and `pullRequest` name it, and the holder of the work claim records it with submit-pr",
+            description: "Before a pull request exists: the task is not in a work state, a merge holds it, or GitHub redirected the create. After: the pull request was created but this request did not record it; the message and `pullRequest` name it",
             content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
           },
         },

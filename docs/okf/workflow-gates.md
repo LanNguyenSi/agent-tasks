@@ -128,7 +128,7 @@ effect boundary (`grounding-scope.ts:103`): with configuration enabled,
 `performPrMerge` checks the exact repository and PR number right before the
 GitHub merge call (`services/github-merge.ts:164`), and the legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:306`, `routes/github.ts:1000`). The check refuses with
+(`routes/github.ts:320`, `routes/github.ts:1045`). The check refuses with
 `409 grounding_enrollment_required` a repository string that is not exactly
 canonical, an enforced repository, a protected/`EXTERNAL_V1`/bound/held task's
 PR (including such a task whose own repository string is not canonical and
@@ -146,8 +146,8 @@ access outside agent-tasks (tokens, the GitHub UI, other apps) is not governed
 by the check. With configuration enabled a GitHub redirect on any of the
 three legacy writes (a renamed or transferred repository) is answered with
 `409 github_redirect_refused` instead of being followed
-(`services/github-merge.ts:229`, `routes/github.ts:342`,
-`routes/github.ts:1023`). The configured GitHub create and merge routes check
+(`services/github-merge.ts:229`, `routes/github.ts:363`,
+`routes/github.ts:1068`). The configured GitHub create and merge routes check
 the caller's project access with the legacy rule right after the task lookup,
 before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy
@@ -155,7 +155,7 @@ handler's own 403. Outside the enforced scope they read only the task id and a
 well-formed key for the history lookup, then hand the request to the legacy
 handler unmodified; the principal differences from the unconfigured app are
 the boundary and in-scope refusals, the refusal of renamed or transferred
-repository writes, the agent-scope admission check that runs first, a
+repository merges and comments, the agent-scope admission check that runs first, a
 transient `503 grounding_verification_unavailable` from the Serializable
 routing read, and the GitHub merge route's `503` retry message. Enabling
 configuration still writes grounding history (webhook deliveries, for

@@ -100,7 +100,7 @@ before the GitHub merge call (`services/github-merge.ts:164`, shared by the
 GitHub merge route, task merge and the review, self-approve and work
 finishes; the merge reservation of `workflow-gates.md` is taken right after
 that check), and the legacy PR creator and commenter check the repository (and
-PR) they post to (`routes/github.ts:306`, `routes/github.ts:1000`). The check
+PR) they post to (`routes/github.ts:320`, `routes/github.ts:1045`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (`grounding-scope.ts:60`), an
 enforced repository, or a protected/`EXTERNAL_V1`/bound/held task's PR,
@@ -117,12 +117,12 @@ requesting task stores included, since an agent can set a task's PR number and
 repository. Everything is read in one statement
 driven by the enrollment and hold tables (`grounding-scope.ts:71`). With
 configuration enabled the three legacy writes are sent with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:327`,
-`backend/src/routes/github.ts:1010`), and a GitHub redirect (a renamed or transferred
+`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:348`,
+`backend/src/routes/github.ts:1055`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
 followed (`grounding-scope.ts:151`, `services/github-merge.ts:229`,
-`routes/github.ts:342`, `routes/github.ts:1023`); the unconfigured app keeps
-fetch's default redirect handling.
+`routes/github.ts:363`, `routes/github.ts:1068`); the unconfigured app refuses a redirected PR create the same way and keeps
+fetch's default redirect handling for the merge and the comment.
 `createApp` hands the check to every request (`backend/src/app.ts:50`,
 `backend/src/app.ts:62`); the unconfigured app hands none, so its handlers run
 no check, and a completion service without its check refuses startup
@@ -135,7 +135,7 @@ before the task lock (`grounding-attempts.ts:78`,
 `services/grounding-migration.ts:44`), and the creation router before it looks
 at the `creationPolicy` selection (`routes/grounding-creation.ts:37`). The
 principal differences from the unconfigured app are the boundary and in-scope
-refusals, the refusal of renamed or transferred repository writes, the
+refusals, the refusal of renamed or transferred repository merges and comments, the
 agent-scope admission check that runs first, a transient
 `503 grounding_verification_unavailable` from the Serializable routing read,
 and the GitHub merge route's `503` retry message. As defense in depth,

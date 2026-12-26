@@ -594,9 +594,35 @@ it("a replay of a completed grouped create answers although the task moved on", 
   await inWorkState(f.taskId);
   const c = createFixture();
   const first = await c.a.fetch(request(c.body, "/api/github/pull-requests")); expect(first.status).toBe(201);
-  await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, mergeReservedAt: new Date(), mergeReservedByUserId: ids.user } });
   const replay = await c.a.fetch(request(c.body, "/api/github/pull-requests"));
   expect(replay.status).toBe(201); expect(await replay.json()).toEqual(await first.json()); expect(c.create).toHaveBeenCalledOnce();
+});
+it.each([
+  ["live", 0, 409],
+  ["lapsed", 121_000, 201],
+] as const)("a new grouped create on a task with a %s merge reservation", async (_name, age, status) => {
+  await inWorkState(f.taskId);
+  await store.db.task.update({ where: { id: f.taskId }, data: { mergeReservedAt: new Date(Date.now() - age), mergeReservedByUserId: ids.user } });
+  const before = await f.snapshot(); const c = createFixture();
+  const result = await c.a.fetch(request(c.body, "/api/github/pull-requests", "reserved"));
+  expect(result.status).toBe(status);
+  if (status === 201) return;
+  expect(await result.json()).toMatchObject({ error: "merge_in_progress", retryAfterSeconds: expect.any(Number) });
+  expect(c.create).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before);
+  expect(await store.db.groundingGithubCreateOperation.count({ where: { taskId: f.taskId } })).toBe(0);
+  expect(await store.db.groundingGithubFenceIntent.count({ where: { taskId: f.taskId } })).toBe(0);
+});
+it("a grouped create judges a task on its pinned workflow", async () => {
+  const task = await store.db.task.findUniqueOrThrow({ where: { id: f.taskId } });
+  const state = (name: string, terminal = false) => ({ name, label: name, terminal });
+  const workflow = await store.db.workflow.create({ data: { projectId: task.projectId, name: `pinned-${randomUUID()}`, definition: {
+    initialState: "queued", states: [state("queued"), state("building"), state("shipped", true)],
+    transitions: [{ from: "queued", to: "building" }, { from: "building", to: "shipped" }] } } });
+  // "building" is no state of the project default: only the pinned row allows it.
+  await store.db.task.update({ where: { id: f.taskId }, data: { workflowId: workflow.id, status: "building" } });
+  const c = createFixture();
+  expect((await c.a.fetch(request(c.body, "/api/github/pull-requests", "pinned"))).status).toBe(201);
 });
 it("N27 mounted create collides with committed merge reservation before POST", async () => {
   await f.evidence("merge"); f.merge.mockRejectedValueOnce(new Error("pending")); expect((await app().fetch(request(mergeBody()))).status).toBe(202);
