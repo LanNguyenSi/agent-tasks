@@ -795,7 +795,7 @@ function buildServer(token: string): McpServer {
     "pull_requests_create",
     {
       description:
-        "Create a GitHub pull request bound to a task via delegation. The backend dispatches the create call with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to create PRs'; on success the task's branchName, prUrl, and prNumber are patched server-side. Requires token scope tasks:update. base defaults to 'main' — pass the repo's actual default branch (e.g. 'master') explicitly if it differs." + CREATE_KEY_HINT,
+        "Create a GitHub pull request bound to a task via delegation. The backend dispatches the create call with the GitHub connection of the user who created the agent token, who must have enabled 'Allow agents to create PRs'; on success the task's branchName, prUrl, and prNumber are patched server-side. You must hold the task's work claim (403 without it) and the task must be in a work state (409 otherwise), as for task_submit_pr. If the task changes while GitHub creates the pull request, the 409 names it: record it with task_submit_pr. Requires token scope tasks:update. base defaults to 'main' — pass the repo's actual default branch (e.g. 'master') explicitly if it differs." + CREATE_KEY_HINT,
       inputSchema: {
         taskId: uuid(),
         owner: z.string().min(1),

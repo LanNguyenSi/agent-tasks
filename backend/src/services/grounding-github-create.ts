@@ -10,6 +10,8 @@ import { decryptGithubToken } from "./github-token-crypto.js";
 import { NO_EFFECTIVE_REPO_ERROR, noEffectiveRepoMessage, requireEffectiveRepo, type EffectiveRepoRequirementResult } from "./gates/pr-repo-matches-project.js";
 import { logGroundingContextMutation } from "./audit.js";
 import { recordWorkActors } from "./review-gate.js";
+import { GroundingPrLinkRefused, prClaimStateRefusal, prLinkReposWhere } from "./pr-fields.js";
+import { taskStatusCasWhere } from "./task-status-cas.js";
 import { normalizeGithubCreateRequest, githubCreateProof, hasGithubCreateCorrelation, githubGroundingCreateProvider, type GithubCreateRequest, type GithubCreateProof, type GroundingGithubCreateProvider } from "./grounding-github-create-provider.js";
 
 const storedProof = z.object({ repo: z.string(), number: z.number().int().positive().max(2147483647), url: z.string(), title: z.string().max(4096), sourceRepo: z.string(), headRef: z.string(), headSha: z.string().regex(/^[0-9a-f]{40}$/), baseRef: z.string() }).strict();
@@ -146,6 +148,10 @@ export class GroundingGithubCreateService {
       await this.authorize(db, task, actor, request, delegate.id);
       await assertNoGroundingReservation(db, taskId);
       if (await db.groundingOperation.count({ where: { taskId, state: { in: ["RESERVED", "DISPATCHED"] } } })) throw new GroundingDecisionError("grounding_finalization_pending");
+      // The claim and state rule of every write of the PR fields, asked once,
+      // for a new operation: a resume or a replay of this key is not asked.
+      const refused = await prClaimStateRefusal(db, task, actor);
+      if (refused) throw new GroundingPrLinkRefused(refused);
       return db.groundingGithubCreateOperation.create({ data: { id: owner.id, taskId, projectId: task.projectId, key, actorId: actor.tokenId, actorUserId: actor.userId, actorTeamId: actor.teamId,
         fingerprint: fingerprint(request), request: request as Prisma.InputJsonObject, delegateUserId: delegate.id } });
     });
@@ -203,7 +209,13 @@ export class GroundingGithubCreateService {
         const owner = fence(operation, request); const body = success(taskId, request, frozen);
         await withGithubFenceWrites(db, owner, taskId, async tx => {
           await assertNoGroundingReservation(tx, taskId);
-          await tx.task.update({ where: { id: taskId }, data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(task, actor) } });
+          // Only while the row still has what was read before the dispatch. The
+          // repository fence refuses other writes meanwhile; a write that got
+          // past it leaves the operation pending, without a second POST.
+          const read = dispatch.task;
+          const written = await tx.task.updateMany({ where: taskStatusCasWhere(read, { branchName: read.branchName, prUrl: read.prUrl, prNumber: read.prNumber, ...prLinkReposWhere(read) }),
+            data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(task, actor) } });
+          if (written.count !== 1) conflict();
           await invalidateGroundingContext(tx, taskId);
           await logGroundingContextMutation(tx, { projectId: task.projectId, actorType: actor.type, actorId: actor.tokenId, taskIds: [taskId], reason: "github_pr_create_binding" });
           await tx.auditLog.create({ data: { action: "github.pr_created", actorId: operation.delegateUserId, projectId: task.projectId, taskId,

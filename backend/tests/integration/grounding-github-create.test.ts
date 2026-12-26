@@ -478,3 +478,32 @@ it("CREATE-FIX failed late-POST conflict audit cannot become saved success on re
   expect(await f.restart().createOrResume(f.taskId, f.actor, "create", f.request)).toMatchObject({ status: 202, body: { error: "grounding_github_create_conflict" } });
   expect((await f.snapshot()).task).toEqual(before!.task); expect(f.create).toHaveBeenCalledTimes(1);
 });
+
+// The repository fence refuses every other write of the task between the
+// reservation and the binding. With the fence triggers off, the binding write
+// itself still lands only on the rows as read before the dispatch.
+it.each<[string, () => Promise<unknown>]>([
+  ["the work claim", () => f.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: null } })],
+  ["the status", () => f.db.task.update({ where: { id: f.taskId }, data: { status: "review" } })],
+  ["the branch name", () => f.db.task.update({ where: { id: f.taskId }, data: { branchName: "theirs" } })],
+  ["the PR URL", () => f.db.task.update({ where: { id: f.taskId }, data: { prUrl: "https://github.com/x/y/pull/5" } })],
+  ["the PR number", () => f.db.task.update({ where: { id: f.taskId }, data: { prNumber: 5 } })],
+  ["the deliverable repository", () => f.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: `acme/${f.request.repo}` } })],
+  ["the project repository", () => f.db.project.update({ where: { id: f.projectId }, data: { githubRepo: `ACME/${f.request.repo}` } })],
+])("a change of %s past the fence leaves the create pending and the task as it was changed", async (_name, change) => {
+  const triggers = (state: "DISABLE" | "ENABLE") => Promise.all([
+    f.db.$executeRawUnsafe(`ALTER TABLE tasks ${state} TRIGGER grounding_github_task_fence`),
+    f.db.$executeRawUnsafe(`ALTER TABLE projects ${state} TRIGGER grounding_github_project_fence`),
+  ]);
+  let theirs: unknown;
+  f.create.mockImplementationOnce(async (_request, _token, operationId) => {
+    await triggers("DISABLE");
+    try { await change(); } finally { await triggers("ENABLE"); }
+    theirs = (await f.snapshot()).task;
+    return f.tagged(operationId);
+  });
+  expect((await f.call()).status).toBe(202);
+  const after = await f.snapshot();
+  expect(after.task).toEqual(theirs); expect(after.operations[0]?.state).toBe("DISPATCHED");
+  expect(after.audits.filter(a => a.action === "github.pr_created")).toHaveLength(0);
+});

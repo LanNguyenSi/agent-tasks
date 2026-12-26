@@ -347,6 +347,15 @@ input never silently rewrites a merge seed's authoritative binding. Pending
 remote results return 202; retry the original endpoint, actor, key and body.
 PR-create replay additionally requires a fresh read as described below.
 
+A new PR-create operation also follows the rule for writing a task's PR fields,
+the one `task_submit_pr` applies: without the work claim it is refused with
+`403 forbidden`, outside a work state with `409 bad_state`, before any fence,
+operation or POST. A resume or replay of an existing key is not asked again.
+The finishing write records the pull request only while the task still has the
+status, claims and PR fields read before dispatch; if a write got past the
+repository fence, the operation stays pending (`202`) and no second POST is
+sent.
+
 Provisioned requests require an `Idempotency-Key` and a JSON object body. The
 key identifies one logical operation for its actor. The finish body defaults
 `autoMerge` to `false` and `mergeMethod` to `squash`; omitted defaults and

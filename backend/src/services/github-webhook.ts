@@ -37,6 +37,8 @@ import {
 import { taskStatusByWorkflow } from "./workflow-status-filter.js";
 import { clearAllClaims, clearReview } from "./task-claim-fields.js";
 import { isTrustedReviewer, ownRepoHeadBranch } from "./github-webhook-trust.js";
+import { judgePrLink, prLinkReposWhere } from "./pr-fields.js";
+import { samePullRequest } from "./gates/pr-url.js";
 
 export type GitHubWebhookEvent = "push" | "issues" | "pull_request" | "pull_request_review" | "ping";
 
@@ -266,8 +268,8 @@ async function reportUnmatchedMerge(input: {
   });
 }
 
-/** How many times a webhook status write re-reads and re-decides after losing a race. */
-const WEBHOOK_STATUS_WRITE_ATTEMPTS = 3;
+/** How many times a webhook write re-reads and re-decides after losing a race. */
+const WEBHOOK_WRITE_ATTEMPTS = 3;
 
 interface WebhookStatusRow {
   id: string;
@@ -298,7 +300,7 @@ interface WebhookStatusWrite {
  * on GitHub, so a lost write is not answered with an error: the row is read
  * again and the decision is taken again against it (a task another writer
  * already moved to the target simply needs no transition). After
- * `WEBHOOK_STATUS_WRITE_ATTEMPTS` lost races the write is given up with a
+ * `WEBHOOK_WRITE_ATTEMPTS` lost races the write is given up with a
  * warning and `written: false`.
  *
  * A write into a terminal state of `definition` (the task's effective
@@ -314,7 +316,7 @@ async function writeWebhookStatus(
   decide: (status: string) => string | null,
 ): Promise<WebhookStatusWrite> {
   let current: WebhookStatusRow = task;
-  for (let attempt = 0; attempt < WEBHOOK_STATUS_WRITE_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < WEBHOOK_WRITE_ATTEMPTS; attempt++) {
     const target = decide(current.status);
     if (target === null || target === current.status) {
       return { written: false, from: current.status, to: null };
@@ -341,6 +343,90 @@ async function writeWebhookStatus(
     "webhook status write lost its compare-and-swap repeatedly; task left as is",
   );
   return { written: false, from: current.status, to: null };
+}
+
+type MatchedTask = Awaited<ReturnType<typeof findTasksByPr>>[number];
+
+/**
+ * The empty PR fields of `task` that an opened pull request fills. A URL is
+ * filled only when the pair it leaves passes the link rule (`judgePrLink`), so
+ * not next to the stored number of another pull request; a number is filled on
+ * its own only when the stored URL names this pull request.
+ */
+function prBackfill(
+  task: MatchedTask,
+  project: { githubRepo: string | null },
+  pr: { prNumber: number; prUrl: string; headBranch?: string },
+): { prNumber?: number; prUrl?: string; branchName?: string } {
+  const updates: { prNumber?: number; prUrl?: string; branchName?: string } = {};
+  if (!task.prUrl) {
+    const link = judgePrLink(
+      { ...task, project },
+      { prUrl: pr.prUrl, prNumber: task.prNumber || pr.prNumber },
+      { repeated: "derive" },
+    );
+    if (link.ok) Object.assign(updates, link.fields);
+  } else if (!task.prNumber && samePullRequest(task.prUrl, pr.prUrl)) {
+    updates.prNumber = pr.prNumber;
+  }
+  if (!task.branchName && pr.headBranch) updates.branchName = pr.headBranch;
+  return updates;
+}
+
+/**
+ * Backfills the PR fields of one matched task. The write lands only while the
+ * fields and the repositories are still as read; after a lost race the task is
+ * looked up again, with the same match rules, and the fields are decided again,
+ * so the audit row names the values the write really replaced.
+ */
+async function backfillPrFields(
+  project: { id: string; githubRepo: string | null },
+  matched: MatchedTask,
+  pr: { prNumber: number; prUrl: string; headBranch?: string },
+  repoFullName: string,
+): Promise<void> {
+  let task: MatchedTask | undefined = matched;
+  for (let attempt = 0; attempt < WEBHOOK_WRITE_ATTEMPTS && task; attempt++) {
+    const updates = prBackfill(task, project, pr);
+    if (Object.keys(updates).length === 0) return;
+    const written = await prisma.task.updateMany({
+      where: {
+        id: task.id,
+        branchName: task.branchName,
+        prUrl: task.prUrl,
+        prNumber: task.prNumber,
+        ...prLinkReposWhere({ deliverableRepo: task.deliverableRepo, project }),
+      },
+      data: updates,
+    });
+    if (written.count === 1) {
+      // Same field names as the submit-pr route's audit row.
+      const filled = { ...task, ...updates };
+      await logAuditEvent({
+        action: "task.pr_submitted",
+        projectId: project.id,
+        taskId: task.id,
+        payload: {
+          source: "github_webhook",
+          event: "pr_opened",
+          branchName: filled.branchName,
+          prUrl: filled.prUrl,
+          prNumber: filled.prNumber,
+          previousBranchName: task.branchName,
+          previousPrUrl: task.prUrl,
+          previousPrNumber: task.prNumber,
+        },
+      });
+      return;
+    }
+    task = (await findTasksByPr(project.id, pr, repoFullName)).find((found) => found.id === matched.id);
+  }
+  if (task) {
+    logger.warn(
+      { component: "github-webhook", taskId: task.id },
+      "webhook PR field backfill lost its conditional write repeatedly; task left as is",
+    );
+  }
 }
 
 /** Add a webhook timeline comment to a task */
@@ -535,6 +621,7 @@ export async function handlePullRequestEvent(payload: GitHubPullRequestPayload):
     where: { githubRepo: githubRepoFilter(repoFullName) },
     select: {
       id: true,
+      githubRepo: true,
       soloMode: true,
       requireDistinctReviewer: true,
       governanceMode: true,
@@ -580,30 +667,12 @@ export async function handlePullRequestEvent(payload: GitHubPullRequestPayload):
       const existing = await findTasksByPr(project.id, hint, repoFullName);
       if (existing.length > 0) {
         for (const task of existing) {
-          const updates: { prNumber?: number; prUrl?: string; branchName?: string } = {};
-          if (!task.prNumber) updates.prNumber = prNumber;
-          if (!task.prUrl) updates.prUrl = payload.pull_request.html_url;
-          if (!task.branchName && hint.headBranch) updates.branchName = hint.headBranch;
-          if (Object.keys(updates).length > 0) {
-            await prisma.task.update({ where: { id: task.id }, data: updates });
-            // Same field names as the submit-pr route's audit row.
-            const filled = { ...task, ...updates };
-            await logAuditEvent({
-              action: "task.pr_submitted",
-              projectId: project.id,
-              taskId: task.id,
-              payload: {
-                source: "github_webhook",
-                event: "pr_opened",
-                branchName: filled.branchName,
-                prUrl: filled.prUrl,
-                prNumber: filled.prNumber,
-                previousBranchName: task.branchName,
-                previousPrUrl: task.prUrl,
-                previousPrNumber: task.prNumber,
-              },
-            });
-          }
+          await backfillPrFields(
+            project,
+            task,
+            { prNumber, prUrl: payload.pull_request.html_url, headBranch: hint.headBranch },
+            repoFullName,
+          );
           await addTimelineComment(task.id, `PR #${prNumber} opened: ${payload.pull_request.html_url}`);
         }
       } else {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `github pr create`: the help text and the docs say that the task must be claimed and in a work state, because the backend now answers `403` or `409` otherwise. Text only, no behavior change in the CLI.
 - `review approve` and `review request-changes`: the help text and `docs/commands.md` say that an agent token must hold the task's review claim first, because the backend now answers `403` without it. Text only, no behavior change in the CLI.
 - Docs only: `docs/commands.md` and `docs/workflows.md` say whose consent the GitHub delegation commands need: the user who created the agent token, as a team member with GitHub connected.
 - Docs only: `docs/configuration.md` now points to **Team settings → API Tokens** as the place tokens are minted (the API Tokens section lives on the team settings page). Wording only.

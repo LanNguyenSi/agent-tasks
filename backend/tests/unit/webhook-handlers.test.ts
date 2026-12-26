@@ -326,6 +326,9 @@ describe("webhook handlers bind by branch name only for a head in the delivery's
   /** The task lookups answer only the query of one match arm. */
   const taskFoundBy = (arm: "branchName" | "title", task: Record<string, unknown>) =>
     mockTaskFindMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => (where[arm] ? [task] : []));
+  /** The write lands only while the three fields and the repositories are as read. */
+  const stillUnset = (branchName: string | null) =>
+    expect.objectContaining({ id: "task-1", branchName, prUrl: null, prNumber: null });
   const submittedAudits = () => mockLogAuditEvent.mock.calls.filter(([event]) => event.action === "task.pr_submitted");
 
   it.each(HEAD_REPOS)("opened, head is %s: a task with that branch name gets the PR fields", async (_name, repo, own) => {
@@ -333,7 +336,7 @@ describe("webhook handlers bind by branch name only for a head in the delivery's
 
     await handlePullRequestEvent(delivery(repo, "opened"));
 
-    expect(mockTaskUpdate.mock.calls).toEqual(own ? [[{ where: { id: "task-1" }, data: { prNumber: 42, prUrl: url } }]] : []);
+    expect(mockTaskUpdateMany.mock.calls).toEqual(own ? [[{ where: stillUnset("fix/bug"), data: { prNumber: 42, prUrl: url } }]] : []);
     expect(submittedAudits()).toEqual(
       own
         ? [
@@ -364,8 +367,8 @@ describe("webhook handlers bind by branch name only for a head in the delivery's
 
     await handlePullRequestEvent(delivery(repo, "opened"));
 
-    expect(mockTaskUpdate.mock.calls).toEqual([
-      [{ where: { id: "task-1" }, data: { prNumber: 42, prUrl: url, ...(own ? { branchName: "fix/bug" } : {}) } }],
+    expect(mockTaskUpdateMany.mock.calls).toEqual([
+      [{ where: stillUnset(null), data: { prNumber: 42, prUrl: url, ...(own ? { branchName: "fix/bug" } : {}) } }],
     ]);
     expect(submittedAudits()[0]![0].payload).toMatchObject({ branchName: own ? "fix/bug" : null, previousBranchName: null });
   });
@@ -375,7 +378,7 @@ describe("webhook handlers bind by branch name only for a head in the delivery's
 
     await handlePullRequestEvent(delivery({ full_name: "test/repo" }, "opened"));
 
-    expect(mockTaskUpdate).not.toHaveBeenCalled();
+    expect(mockTaskUpdateMany).not.toHaveBeenCalled();
     expect(submittedAudits()).toEqual([]);
   });
 
@@ -610,8 +613,8 @@ describe("handlePullRequestEvent", () => {
     });
 
     expect(mockTaskCreate).not.toHaveBeenCalled();
-    expect(mockTaskUpdate).toHaveBeenCalledWith({
-      where: { id: "task-1" },
+    expect(mockTaskUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "task-1", prUrl: null, prNumber: null }),
       data: expect.objectContaining({ prNumber: 42, prUrl: "https://github.com/test/repo/pull/42" }),
     });
     expect(mockCommentCreate).toHaveBeenCalledWith({

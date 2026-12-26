@@ -27,6 +27,7 @@ import {
   isForeignDeliverable,
 } from "../services/gates/index.js";
 import { recordWorkActors } from "../services/review-gate.js";
+import { judgePrLink, prClaimStateRefusal, prLinkReposWhere } from "../services/pr-fields.js";
 import {
   isKnownState,
   isReviewState,
@@ -36,7 +37,7 @@ import {
 import { performPrMerge, type BeforeGithubMerge } from "../services/github-merge.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
 import { clearAllClaims } from "../services/task-claim-fields.js";
-import { GITHUB_FENCE_CONFLICT_MESSAGE, reserveTaskForMerge } from "../services/task-status-cas.js";
+import { GITHUB_FENCE_CONFLICT_MESSAGE, reserveTaskForMerge, taskStatusCasWhere } from "../services/task-status-cas.js";
 import { releaseMergeReservation, type MergeReservation } from "../services/task-merge-reservation.js";
 import { mergeInProgressBody } from "../middleware/error.js";
 import { logger } from "../lib/logger.js";
@@ -215,7 +216,7 @@ githubRouter.post(
     // 1. Find the task and verify it exists
     const task = await prisma.task.findUnique({
       where: { id: body.taskId },
-      include: { project: { select: { id: true, teamId: true, githubRepo: true } } },
+      include: { workflow: true, project: { select: { id: true, teamId: true, githubRepo: true } } },
     });
 
     if (!task) {
@@ -306,6 +307,12 @@ githubRouter.post(
           const refused = await groundingGuard({ repo: `${body.owner}/${body.repo}`, kind: "create", taskId: task.id });
           if (refused) return { status: refused.status, body: { error: refused.error, message: refused.message } as const };
         }
+        // The claim and state rule of every write of the PR fields, before
+        // GitHub is asked for anything. Inside this block, so a replay of a
+        // stored idempotency key is answered although the task has moved on.
+        const refused = await prClaimStateRefusal(prisma, task, actor);
+        if (refused) return { status: refused.status, body: refused.body };
+
         let ghResponse: Response | undefined;
         let ghBody: unknown;
         let existingPullRequest: ExistingPullRequest | undefined;
@@ -413,16 +420,32 @@ githubRouter.post(
           title: string;
         };
 
-        await prisma.task.update({
-          where: { id: body.taskId },
-          data: {
-            branchName: body.head,
-            prUrl: pr.html_url,
-            prNumber: pr.number,
-            ...recordWorkActors(task, actor),
-          },
-        });
+        // The link rule, against the repository the task delivers into: a
+        // repository renamed on GitHub answers with a link under its new name.
+        const link = judgePrLink(
+          task,
+          { branchName: body.head, prUrl: pr.html_url, prNumber: pr.number },
+          { repeated: "derive" },
+        );
+        // The write lands only while the row still has the status, claims and
+        // field values that were read before GitHub was called.
+        const recorded =
+          link.ok &&
+          (
+            await prisma.task.updateMany({
+              where: taskStatusCasWhere(task, {
+                branchName: task.branchName,
+                prUrl: task.prUrl,
+                prNumber: task.prNumber,
+                ...prLinkReposWhere(task),
+              }),
+              data: { ...link.fields, ...recordWorkActors(task, actor) },
+            })
+          ).count === 1
+            ? link.fields
+            : null;
 
+        // Audited either way: the pull request exists on GitHub.
         await logAuditEvent({
           action: "github.pr_created",
           actorId: delegationUser.userId,
@@ -436,8 +459,27 @@ githubRouter.post(
             repo: body.repo,
             prNumber: pr.number,
             prUrl: pr.html_url,
+            ...(recorded ? {} : { recordedOnTask: false }),
           },
         });
+
+        if (!recorded) {
+          // Not stored under the idempotency key. A repeat runs the claim and
+          // state rule again, and GitHub refuses a second open pull request
+          // for the same head and base. The MCP server keeps 300 characters of
+          // this message, so the link and the way to record it come first.
+          const what = `PR #${pr.number} (${pr.html_url}) was created`;
+          return {
+            status: 409,
+            body: {
+              error: "conflict",
+              message: link.ok
+                ? `${what}, but the task changed and does not record it. The claim holder records it with task_submit_pr; do not create it again.`
+                : `${what} outside the task's repository (renamed?). A project admin updates that, then use task_submit_pr.`,
+              pullRequest: { number: pr.number, url: pr.html_url, title: pr.title },
+            },
+          };
+        }
 
         // Audit a foreign-deliverable PR link — only when the effective
         // repo actually diverges from project.githubRepo (an active override).
@@ -449,7 +491,7 @@ githubRouter.post(
             projectId: task.project.id,
             taskId: task.id,
             payload: {
-              prUrl: pr.html_url,
+              prUrl: recorded.prUrl,
               deliverableRepo: effectiveRepo,
               projectRepo: task.project.githubRepo,
               actorType: "agent",
@@ -469,7 +511,7 @@ githubRouter.post(
             task: {
               id: task.id,
               branchName: body.head,
-              prUrl: pr.html_url,
+              prUrl: recorded.prUrl,
               prNumber: pr.number,
             },
           },

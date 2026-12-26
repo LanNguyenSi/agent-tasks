@@ -773,6 +773,8 @@ describe("a task enrolled in Grounding", () => {
       body: `\n\n${githubCreateCorrelationMarker(operationId)}`, number: 7, html_url: "https://github.com/acme/repo/pull/7", title: "Create PR",
       head: { label: "acme:work/feature", ref: "work/feature", sha: "a".repeat(40), repo }, base: { ref: "main", repo },
     });
+    // Another token of the team takes the work claim over, then creates.
+    await enrolled.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: creator.tokenId } });
     const service = new GroundingGithubCreateService({
       db: enrolled.db,
       provider: {

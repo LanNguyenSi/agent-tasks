@@ -212,7 +212,7 @@ agent-tasks projects effective-gates my-project
 These commands drive the agent-tasks server's GitHub delegation endpoints: the server acts with the GitHub connection of the user who created the agent token, so the agent itself does not need a GitHub token. That user must be a team member with GitHub connected and the matching `allowAgentPr*` consent. The agent token also needs the matching scopes: `github pr create` needs `tasks:update` and `github:pr_create`, `github pr merge` needs `tasks:transition` and `github:pr_merge`, and `github pr comment` needs `tasks:comment` (plus the `allowAgentPrComment` consent). Without them the server answers 403. Existing tokens do not gain the github scopes; mint a new token with them.
 
 ```bash
-# Create a PR linked to a task
+# Create a PR linked to a task (claim the task first: tasks start)
 agent-tasks github pr create \
   --task <task-id> \
   --owner LanNguyenSi --repo agent-tasks \

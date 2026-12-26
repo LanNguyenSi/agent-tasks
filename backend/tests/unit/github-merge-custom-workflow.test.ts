@@ -239,7 +239,7 @@ describe("merge route on a finished task without claims", () => {
 
 describe("a pull request created through the API", () => {
   it("records its creator as someone who worked on the task", async () => {
-    prismaMocks.taskFindUnique.mockResolvedValue(taskIn("build", { prNumber: null }));
+    prismaMocks.taskFindUnique.mockResolvedValue(taskIn("build", { prNumber: null, claimedByAgentId: "agent-merger" }));
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ number: 7, html_url: "https://github.com/acme/thing/pull/7", title: "Add x" }), { status: 201 }),
     );
@@ -253,8 +253,8 @@ describe("a pull request created through the API", () => {
     } finally {
       fetchMock.mockRestore();
     }
-    expect(prismaMocks.taskUpdate).toHaveBeenCalledWith({
-      where: { id: TASK_ID },
+    expect(prismaMocks.taskUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: TASK_ID }),
       data: expect.objectContaining({ prNumber: 7, workActors: { push: ["agent:agent-merger"] } }),
     });
   });

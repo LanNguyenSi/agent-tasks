@@ -1174,7 +1174,7 @@ export function buildTools(
     def({
       name: "pull_requests_create",
       description:
-        "Create a pull request with the GitHub connection of the user who created the agent token. Requires `github:pr_create` scope for agent callers, and that user must have opted in via 'Allow agents to create PRs' in Settings. The task is updated with `branchName`, `prUrl`, `prNumber` on success. The historic alternative — agents running `gh pr create` themselves and passing the URL into `task_finish { prUrl }` — still works and remains a supported fallback for orgs that prefer not to share a GitHub identity with agent-tasks." + CREATE_KEY_HINT,
+        "Create a pull request with the GitHub connection of the user who created the agent token. Requires `github:pr_create` scope for agent callers, and that user must have opted in via 'Allow agents to create PRs' in Settings. The task is updated with `branchName`, `prUrl`, `prNumber` on success, so the rule of `task_submit_pr` applies: an agent must hold the task's work claim (`403` without it) and the task must be in a work state (`409` otherwise), answered before GitHub is called. If the task changes while GitHub creates the pull request, the `409` names it: record it with `task_submit_pr`. The historic alternative — agents running `gh pr create` themselves and passing the URL into `task_finish { prUrl }` — still works and remains a supported fallback for orgs that prefer not to share a GitHub identity with agent-tasks." + CREATE_KEY_HINT,
       inputShape: {
         taskId: uuid(),
         owner: z.string().min(1),

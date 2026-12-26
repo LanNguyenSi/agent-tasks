@@ -263,6 +263,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   "$BASE/github/pull-requests"
 ```
 
+The call writes the task's PR fields, so it follows the rule of `task_submit_pr`: the agent must hold the task's work claim (`403 forbidden` without it) and the task must be in a work state (`409 bad_state` otherwise). Both are answered before GitHub is called, so the order is: start the task, do the work, create the pull request, then `task_submit_pr` or `task_finish`. A repeat with the same idempotency key gets the stored answer, also when the task has moved on.
+
+The answer can be `409 conflict` with `pullRequest: {number, url, title}` after GitHub created the pull request: the task changed in the meantime, or the returned link lies outside the task's repository (a renamed repository). The task is then not changed, and the holder of the work claim records the pull request with `task_submit_pr` (for a renamed repository after a project admin has updated it). This answer is not stored under the idempotency key: a repeat is judged by the claim and state rule again, and GitHub refuses a second open pull request for the same head and base (`422`).
+
 The backend updates the task's `branchName`, `prUrl`, `prNumber` on success. Agents without `github:pr_create` get `403 Token missing scope`. The task needs an effective repo (the project's `githubRepo` or the task's `deliverableRepo`) and `owner`/`repo` must match it; without one the call answers `400 no_effective_repo`.
 
 **Merge the PR (task-scoped verb, recommended):**

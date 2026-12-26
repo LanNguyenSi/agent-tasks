@@ -103,7 +103,18 @@ describe("a GitHub redirect on a legacy write", () => {
     const repo = renamedRepo(); const prNumber = uniquePr();
     const requester = await requesterTask(store.db, site, repo, site === "create" || site === "comment" ? null : prNumber);
     const response = await createApp("").fetch(siteRequest(site, requester.taskId, repo, prNumber, token));
-    expect(response.status).toBe(site === "create" || site === "comment" ? 201 : 200);
+    // The created pull request's link names the repository under its new name,
+    // which is not the task's repository: the create answers 409, names the
+    // pull request and leaves the task without it.
+    expect(response.status).toBe(site === "create" ? 409 : site === "comment" ? 201 : 200);
+    if (site === "create") {
+      expect(await response.json()).toMatchObject({
+        error: "conflict",
+        message: expect.stringContaining("PR #501 (https://github.com/acme/pilot/pull/501) was created outside the task's repository"),
+        pullRequest: { number: 501, url: "https://github.com/acme/pilot/pull/501" },
+      });
+      expect(await store.db.task.findUniqueOrThrow({ where: { id: requester.taskId } })).toMatchObject({ prUrl: null, prNumber: null });
+    }
     expect(writesOf(received)).toEqual([firstWrite(site, repo, prNumber), followedWrite(site, prNumber)]);
     // The request init carries no redirect option at all, so it is the same
     // request the unconfigured application sent before.

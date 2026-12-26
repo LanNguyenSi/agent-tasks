@@ -270,6 +270,21 @@ describe("github-route project-access gate", () => {
 });
 
 describe("pull_requests_create idempotency", () => {
+  // A create needs the work claim of the caller on a task in a work state.
+  beforeEach(() => {
+    prismaMocks.taskFindUnique.mockResolvedValue({
+      id: TASK_ID,
+      projectId: "proj-1",
+      status: "in_progress",
+      statusVersion: 3,
+      claimedByUserId: null,
+      claimedByAgentId: "agent-1",
+      reviewClaimedByUserId: null,
+      reviewClaimedByAgentId: null,
+      project: { id: "proj-1", teamId: "team-1", githubRepo: "acme/thing" },
+    });
+  });
+
   it("retries one transient 502 and stores the successful retry once", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -308,7 +323,7 @@ describe("pull_requests_create idempotency", () => {
     expect(first.status).toBe(201);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(store.rows).toHaveLength(1);
-    expect(prismaMocks.taskUpdate).toHaveBeenCalledOnce();
+    expect(prismaMocks.taskUpdateMany).toHaveBeenCalledOnce();
 
     const replay = await app.request("/pull-requests", {
       method: "POST",
@@ -395,7 +410,7 @@ describe("pull_requests_create idempotency", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(store.rows).toHaveLength(0);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
 
     fetchMock.mockRestore();
   });
@@ -499,7 +514,7 @@ describe("pull_requests_create idempotency", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(store.rows).toHaveLength(0);
-    expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
 
     fetchMock.mockRestore();
   });
@@ -657,7 +672,7 @@ describe("pull_requests_create idempotency", () => {
     expect(second.headers.get("X-Idempotent-Replay")).toBe("true");
 
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(prismaMocks.taskUpdate).toHaveBeenCalledOnce();
+    expect(prismaMocks.taskUpdateMany).toHaveBeenCalledOnce();
 
     fetchMock.mockRestore();
   });

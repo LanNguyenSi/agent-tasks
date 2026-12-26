@@ -185,7 +185,7 @@ transition independently.
 | Rule | Passes when | Fails when | Fix |
 | ---- | ----------- | ---------- | --- |
 | `branchPresent` | `task.branchName` is a non-empty string | branch missing | `PATCH /api/tasks/:id` with `branchName` |
-| `prPresent` | `task.prUrl` **and** `task.prNumber` are set | PR missing, or (on a task with a repository) a link outside github.com, which takes no number: see [Cross-repo hardening](#cross-repo-hardening) | `POST /api/github/pull-requests` (or `PATCH` the fields manually) |
+| `prPresent` | `task.prUrl` **and** `task.prNumber` are set | PR missing, or (on a task with a repository) a link outside github.com, which takes no number: see [Cross-repo hardening](#cross-repo-hardening) | `POST /api/github/pull-requests` (or `PATCH` the fields manually); an agent needs the work claim and a work state for both |
 | `ciGreen` | Every check run on the PR's head commit is `success` / `neutral` / `skipped` | Any check is `failure` / `cancelled` / `timed_out` / `action_required` / `stale` / still running | Wait for CI, re-run a failing job, or admin-force the transition |
 | `prMerged` | The PR is in the closed-merged state (`state=closed` and `merged=true`) | PR is still open, was closed without merging, or GitHub/delegation errors | Merge the PR, or admin-force |
 
