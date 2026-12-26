@@ -143,10 +143,11 @@ export async function groundingRemoteTargetRefusal(db: PrismaClient | Prisma.Tra
 }
 
 /**
- * With Grounding configured, a legacy GitHub write goes out with
- * `redirect: "manual"`, and a redirect answer (GitHub's answer for a renamed
- * or transferred repository) is refused instead of followed: following it
- * would send the write to a repository the effect-boundary check never saw.
+ * A pull request create always, and a legacy merge or comment with Grounding
+ * configured, goes out with `redirect: "manual"`, and a redirect answer
+ * (GitHub's answer for a renamed or transferred repository) is refused instead
+ * of followed: following it would send the write to a repository the checks
+ * never saw.
  */
 export const groundingRedirectRefusal = {
   error: "github_redirect_refused",

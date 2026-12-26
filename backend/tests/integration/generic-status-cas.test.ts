@@ -2192,6 +2192,8 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     ["its actor already recorded", { workActors: "self" }, null, 201, null],
     ["the status moved", {}, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
     ["the claim moved", {}, { claimedByAgentId: null }, 409, "and the task records it, but the task changed meanwhile"],
+    ["the repository moved", {}, { deliverableRepo: "acme/other" }, 409, "and the task records it, but the task changed meanwhile"],
+    ["its actor already recorded and the repository moved", { workActors: "self" }, { deliverableRepo: "acme/other" }, 409, "and the task records it, but the task changed meanwhile"],
     ["another number is stored", {}, { prNumber: 9 }, 409, "but the task changed and does not record it"],
     ["another link is stored", {}, { prUrl: "https://github.com/x/y/pull/1" }, 409, "but the task changed and does not record it"],
     ["another branch is stored", {}, { branchName: "theirs" }, 409, "but the task changed and does not record it"],

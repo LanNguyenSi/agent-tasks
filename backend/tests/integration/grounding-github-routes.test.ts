@@ -608,7 +608,9 @@ it.each([
   const result = await c.a.fetch(request(c.body, "/api/github/pull-requests", "reserved"));
   expect(result.status).toBe(status);
   if (status === 201) return;
-  expect(await result.json()).toMatchObject({ error: "merge_in_progress", retryAfterSeconds: expect.any(Number) });
+  const body = (await result.json()) as { retryAfterSeconds: number };
+  expect(body).toMatchObject({ error: "merge_in_progress", retryAfterSeconds: expect.any(Number) });
+  expect(result.headers.get("Retry-After")).toBe(String(body.retryAfterSeconds));
   expect(c.create).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before);
   expect(await store.db.groundingGithubCreateOperation.count({ where: { taskId: f.taskId } })).toBe(0);
   expect(await store.db.groundingGithubFenceIntent.count({ where: { taskId: f.taskId } })).toBe(0);
@@ -619,9 +621,13 @@ it("a grouped create judges a task on its pinned workflow", async () => {
   const workflow = await store.db.workflow.create({ data: { projectId: task.projectId, name: `pinned-${randomUUID()}`, definition: {
     initialState: "queued", states: [state("queued"), state("building"), state("shipped", true)],
     transitions: [{ from: "queued", to: "building" }, { from: "building", to: "shipped" }] } } });
-  // "building" is no state of the project default: only the pinned row allows it.
-  await store.db.task.update({ where: { id: f.taskId }, data: { workflowId: workflow.id, status: "building" } });
   const c = createFixture();
+  await store.db.task.update({ where: { id: f.taskId }, data: { workflowId: workflow.id, status: "queued" } });
+  const refused = await c.a.fetch(request(c.body, "/api/github/pull-requests", "pinned-initial"));
+  expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, "bad_state"]);
+  expect(c.create).not.toHaveBeenCalled();
+  // "building" is no state of the project default: only the pinned row allows it.
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "building" } });
   expect((await c.a.fetch(request(c.body, "/api/github/pull-requests", "pinned"))).status).toBe(201);
 });
 it("N27 mounted create collides with committed merge reservation before POST", async () => {

@@ -424,7 +424,9 @@ The retry is deliberately limited to `pull_requests_create`; it does not
 change retry or idempotency behavior for `pull_requests_merge`,
 `pull_requests_comment`, or other GitHub verbs. An unsuccessful result is not
 stored by the opt-in `idempotencyKey` cache, while the eventual successful
-retry is stored once and replays normally.
+retry is stored once and replays normally. The one exception is the `409` that
+names a pull request GitHub created but the task does not record: it is stored,
+so a repeat of the key creates nothing.
 
 The stdio MCP wrapper preserves these fields instead of degrading this narrow
 case to a generic teaching error: its error result is
@@ -529,8 +531,8 @@ only where the receiving route enforces operation keys:
 - `pull_requests_create` and `pull_requests_merge`: on every backend. The
   legacy `/api/github/pull-requests*` routes dedupe on the body key: one
   `tool_invocations` row per successful call, pruned by the idempotency TTL
-  sweep; a same-key retry replays the stored 2xx response with
-  `_idempotent_replay: true`; the same key with a different payload returns
+  sweep; a same-key retry replays the stored response (a 2xx, or the `409`
+  that names a created pull request) with `_idempotent_replay: true`; the same key with a different payload returns
   `409` (`backend/src/services/idempotency.ts`). The Grounding GitHub router
   keys its durable operation on the same value.
 - `task_advance`: on every backend. The REST advance route

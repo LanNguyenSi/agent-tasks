@@ -120,7 +120,7 @@ const MAX_GROUNDING_RECEIPT_BYTES = 32_768;
 const GENERATED_KEY_NOTE =
   " When omitted, a fresh key is generated for this single call; a generated key differs on every call, so it does not make a retry idempotent.";
 const PR_RETRY_NOTE =
-  " To retry the same operation safely (for example after a network timeout), generate your own key up front and pass the same value on the retry: the backend replays the stored 2xx response for a repeated key and rejects the same key with a different payload with 409, whether or not Grounding is provisioned.";
+  " To retry the same operation safely (for example after a network timeout), generate your own key up front and pass the same value on the retry: the backend replays the stored 2xx response for a repeated key and rejects the same key with a different payload with 409, whether or not Grounding is provisioned. A 409 that names a pull request this call created is stored and replayed too.";
 
 // task_finish/task_merge/task_abandon: attached to the operationKey field
 // itself via .describe().
