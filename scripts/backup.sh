@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Backup of the production stack (docker-compose.prod.yml): a database dump and
+# an uploads archive, written as a pair. See docs/ops-backups.md.
+#
+# Usage: scripts/backup.sh           write db-YYYY-MM-DD.sql and uploads-YYYY-MM-DD.tgz
+#        scripts/backup.sh --check   verify the newest pair on this host; writes nothing
+#
+# Environment (all optional, empty means unset):
+#   BACKUP_DIR            target directory (default /root/agent-tasks-backups);
+#                         refused when it lies inside the checkout
+#   KEEP_DAYS             a successful run removes pairs older than this many
+#                         days (default 14, at least 1); the newest complete
+#                         pair always stays
+#   BACKUP_MAX_AGE_HOURS  --check only: maximum age of the newest pair (default 26)
+#
+# Exit codes: 0 ok; 1 the backup failed; 2 usage or setup error;
+#             4 (--check only) no complete and recent enough pair.
+set -euo pipefail
+umask 077
+unset CDPATH
+# cron starts with a minimal PATH: add the usual places after what is already there
+PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin"
+export PATH
+
+say() { echo "$(date '+%F %T') backup $*"; }
+fail() { say "FAILED: $*" >&2; exit 1; }
+refuse() { echo "backup: $*" >&2; exit 2; }
+
+# a whole number of at least 1, at most six digits (a leading zero is decimal)
+require_count() {
+  case "$2" in *[!0-9]*) refuse "$1 must be a whole number of at least 1, got '$2'" ;; esac
+  if [ "${#2}" -gt 6 ] || [ "$((10#$2))" -lt 1 ]; then
+    refuse "$1 must be between 1 and 999999, got '$2'"
+  fi
+}
+
+# The two tests of completeness, used before publishing, by --check and by retention.
+# pg_dump 16 can write more lines after its marker, so it need not be the last one.
+dump_complete() { tail -n 10 -- "$1" 2>/dev/null | grep -x -- '-- PostgreSQL database dump complete' >/dev/null; }
+archive_complete() { gzip -t -- "$1" 2>/dev/null; }
+
+# prints why the pair of a date is not usable; silent with status 0 when it is
+pair_problem() {
+  local db="$dir/db-$1.sql" up="$dir/uploads-$1.tgz"
+  [ -f "$db" ] || { echo "$db is missing"; return 1; }
+  [ -f "$up" ] || { echo "$up is missing"; return 1; }
+  dump_complete "$db" || { echo "$db has no completion marker"; return 1; }
+  archive_complete "$up" || { echo "$up fails gzip -t"; return 1; }
+}
+
+# the dates that have a dump or an archive under the names written here, newest first
+pair_dates() {
+  local f name
+  for f in "$dir"/db-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].sql \
+    "$dir"/uploads-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tgz; do
+    [ -f "$f" ] || continue
+    name="${f##*/}"
+    name="${name#*-}"
+    echo "${name%.*}"
+  done | sort -r -u
+}
+
+# day number of a YYYY-MM-DD date: age arithmetic without GNU or BSD `date` options
+day_number() {
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2}))
+  if [ "$m" -le 2 ]; then
+    y=$((y - 1))
+    m=$((m + 12))
+  fi
+  echo $((365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d))
+}
+
+mode=dump
+if [ "$#" -gt 0 ]; then
+  if [ "$#" -ne 1 ] || [ "$1" != --check ]; then
+    refuse "usage: scripts/backup.sh [--check]"
+  fi
+  mode=check
+fi
+
+# the checkout this script belongs to, also when it is started through a symlink
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+repo_root="$(cd -P "$(dirname "$self")/.." && pwd -P)"
+
+# Resolve symlinks and '..' of BACKUP_DIR, then refuse a place inside the checkout
+# (an untracked file there blocks the next deploy). Everything below uses the
+# resolved path.
+dir="${BACKUP_DIR:-/root/agent-tasks-backups}"
+case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+existing="$dir"
+missing=""
+while [ ! -d "$existing" ]; do
+  if [ -e "$existing" ] || [ -L "$existing" ]; then
+    refuse "BACKUP_DIR $dir: $existing is not a directory"
+  fi
+  missing="/${existing##*/}$missing"
+  existing="${existing%/*}"
+  existing="${existing:-/}"
+done
+case "$missing/" in
+  */../*) refuse "BACKUP_DIR $dir has '..' behind a directory that does not exist; give a plain path" ;;
+esac
+existing="$(cd -P -- "$existing" && pwd -P)" || refuse "BACKUP_DIR $dir cannot be entered"
+parent="$existing"
+while :; do
+  # -ef compares the directories themselves, not the spelling of their paths
+  [ ! "$parent" -ef "$repo_root" ] || refuse "BACKUP_DIR $dir is inside the checkout $repo_root"
+  [ "$parent" != / ] || break
+  parent="${parent%/*}"
+  parent="${parent:-/}"
+done
+dir="${existing%/}$missing"
+
+check_backups() {
+  local latest problem now file mtime
+  [ -d "$dir" ] || { echo "backup --check: no backup: $dir does not exist" >&2; return 4; }
+  latest="$(pair_dates)"
+  latest="${latest%%$'\n'*}"
+  [ -n "$latest" ] || { echo "backup --check: no backup pair in $dir" >&2; return 4; }
+  problem="$(pair_problem "$latest")" \
+    || { echo "backup --check: the newest pair is incomplete: $problem" >&2; return 4; }
+  now="$(date +%s)" || return 4
+  for file in "$dir/db-$latest.sql" "$dir/uploads-$latest.tgz"; do
+    # GNU stat, then BSD stat
+    mtime="$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file")" || return 4
+    if [ $((now - mtime)) -gt $((max_age * 3600)) ]; then
+      echo "backup --check: too old: $file is older than $max_age hours" >&2
+      return 4
+    fi
+  done
+  echo "backup --check: the pair of $latest in $dir is complete and at most $max_age hours old"
+}
+
+if [ "$mode" = check ]; then
+  max_age="${BACKUP_MAX_AGE_HOURS:-26}"
+  require_count BACKUP_MAX_AGE_HOURS "$max_age"
+  max_age=$((10#$max_age))
+  status=0
+  check_backups || status=$?
+  exit "$status" # the check never reaches the dump below
+fi
+
+keep_days="${KEEP_DAYS:-14}"
+require_count KEEP_DAYS "$keep_days"
+keep_days=$((10#$keep_days))
+
+[ -d "$dir" ] || mkdir -p -- "$dir" || refuse "cannot create BACKUP_DIR $dir"
+
+# One run at a time. The lock directory also holds the files that are not yet
+# published, so no unfinished file ever has a backup's name.
+lock="$dir/.backup.lock"
+if ! mkdir -- "$lock" 2>/dev/null; then
+  [ -d "$lock" ] || refuse "cannot write to BACKUP_DIR $dir"
+  fail "$lock exists: another backup is running, or a killed run left it. When no backup.sh is running, move any previous-* file in it back to $dir under its name without 'previous-', then remove it: rm -r $lock"
+fi
+
+swapping=0
+cleanup() {
+  if [ "$swapping" = 1 ]; then
+    # undo a half-done publish: drop what this run put in place, restore the previous files
+    [ -e "$lock/db.sql" ] || rm -f -- "$db"
+    [ -e "$lock/uploads.tgz" ] || rm -f -- "$up"
+    [ ! -e "$lock/previous-db-$today.sql" ] || mv -- "$lock/previous-db-$today.sql" "$db" || :
+    [ ! -e "$lock/previous-uploads-$today.tgz" ] || mv -- "$lock/previous-uploads-$today.tgz" "$up" || :
+  fi
+  rm -f -- "$lock/db.sql" "$lock/uploads.tgz"
+  rmdir -- "$lock" || say "previous files are kept in $lock" >&2
+}
+trap cleanup EXIT
+
+today="$(date +%F)" || fail "cannot read the date"
+db="$dir/db-$today.sql"
+up="$dir/uploads-$today.tgz"
+
+compose() { docker compose -f "$repo_root/docker-compose.prod.yml" "$@" </dev/null; }
+
+compose exec -T db pg_dump -U agent_tasks -d agent_tasks >"$lock/db.sql" || fail "pg_dump failed"
+dump_complete "$lock/db.sql" || fail "the dump has no completion marker in its last 10 lines (empty or cut off)"
+
+# the volume and the image are those of the stack's backend container, running or stopped
+backend="$(compose ps -aq backend)" || fail "cannot look up the backend container"
+backend="${backend%%$'\n'*}"
+[ -n "$backend" ] || fail "the stack has no backend container to take the uploads volume from"
+volume="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/uploads"}}{{.Name}}{{end}}{{end}}' "$backend")" \
+  || fail "cannot inspect the backend container"
+[ -n "$volume" ] || fail "the backend container has no volume at /app/uploads"
+image="$(docker inspect --format '{{.Image}}' "$backend")" || fail "cannot inspect the backend container"
+
+# A throwaway container of the backend's own image (on the host already, nothing is
+# pulled) reads the volume read-only and streams the archive to this shell, so the
+# umask above decides the file's mode.
+docker run --rm --pull never --network none --log-driver none --user 0:0 \
+  -v "$volume:/data:ro" --entrypoint tar "$image" czf - -C /data . >"$lock/uploads.tgz" \
+  || fail "tar of the uploads volume failed"
+archive_complete "$lock/uploads.tgz" || fail "the uploads archive fails gzip -t"
+
+# Publish. A previous pair of the same day is set aside first: at no moment does
+# a new dump stand beside an old archive.
+swapping=1
+[ ! -e "$db" ] || mv -- "$db" "$lock/previous-db-$today.sql" || fail "cannot set the previous dump aside"
+[ ! -e "$up" ] || mv -- "$up" "$lock/previous-uploads-$today.tgz" || fail "cannot set the previous archive aside"
+mv -- "$lock/db.sql" "$db" || fail "cannot publish $db"
+mv -- "$lock/uploads.tgz" "$up" || fail "cannot publish $up"
+swapping=0
+rm -f -- "$lock/previous-db-$today.sql" "$lock/previous-uploads-$today.tgz"
+say "wrote $db and $up"
+
+# Retention, only now that this run succeeded. The newest complete pair stays
+# whatever its age (a clock that jumped must not remove the last good backup).
+now_day="$(day_number "$(date +%F)")"
+newest_complete=""
+for day in $(pair_dates); do
+  if [ -z "$newest_complete" ] && pair_problem "$day" >/dev/null; then
+    newest_complete="$day"
+  elif [ $((now_day - $(day_number "$day"))) -gt "$keep_days" ]; then
+    rm -f -- "$dir/db-$day.sql" "$dir/uploads-$day.tgz" \
+      || fail "the backup is written, but the old pair of $day was not removed"
+    say "removed the pair of $day (older than $keep_days days)"
+  fi
+done

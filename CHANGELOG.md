@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **A backup script for the production stack, `scripts/backup.sh`.** It writes a database dump and an uploads archive as a pair (both published only after both succeeded, mode 0600, outside the checkout, old pairs removed after a successful run), and `scripts/backup.sh --check` exits non-zero when the newest pair on the host is missing, incomplete or older than the limit. Nothing schedules it: add the cron lines of `docs/ops-backups.md`. The off-host copy stays a separate step.
+
 ### Security
 
 - **The sign-in route for project-pilot, `POST /api/auth/register-from-project-pilot`, is removed.** It took a GitHub access token from the request body and answered with a session token: any GitHub token of a person, whichever app or tool had obtained it, was enough for a session as that person's account, with `ALLOWED_GITHUB_LOGINS` (empty by default) as the only list of who could. A request to the path is now answered like a request to any unknown path. `ALLOWED_GITHUB_LOGINS` was read only by this route and no longer has any effect; a value left in `.env` does not stop the backend from starting, and you can delete it. Password login and registration, GitHub sign-in, SSO and agent tokens are unchanged. The audit actions `user.login` and `user.registered` were written only by this route; rows written earlier stay in the log. A session token the route handed out stays valid until it expires (seven days at most) or the user logs out, and a GitHub token it stored on a user stays stored until that user's next GitHub sign-in or connect replaces it. Agent tokens created during a session obtained through the route outlive it: neither the end of that session nor a logout ends them, and they stay valid until their own expiry, if they have one, or until they are revoked, so if you suspect misuse, review the team's token list. Other entries under Unreleased that mention the route describe it as it was before this removal.

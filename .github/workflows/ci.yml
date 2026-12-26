@@ -186,3 +186,10 @@ jobs:
       - run: npm run typecheck:test --workspace=@agent-tasks/cli
       - run: npm run test --workspace=@agent-tasks/cli
       - run: npm run build --workspace=@agent-tasks/cli
+
+  backup-script:
+    name: Backup script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5.1.0
+      - run: bash scripts/backup.test.sh

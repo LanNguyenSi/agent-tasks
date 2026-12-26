@@ -17,20 +17,76 @@ A third thing is not production state but a restore on a new host needs it:
 so keep a copy of it off the host as well
 ([step 3 of Backing up](#3-copy-both-off-the-host)).
 
-**This repo ships no backup automation.** There is no backup script and no
-scheduled job in the tree; running the commands below (or wiring them into
-a host cron or systemd timer, or pointing an external VPS snapshot service
-at both volumes) is the operator's responsibility.
+**The repo ships [`scripts/backup.sh`](#the-backup-script)**, which writes
+both as a pair and checks the newest one. It ships no scheduled job and no
+off-host copy: installing the cron job and copying the pairs off the host
+are the operator's responsibility.
 
 All commands below run from the deployment directory on the production
 host, where `docker-compose.prod.yml` and its `.env` live.
 
+## The backup script
+
+`scripts/backup.sh` writes `db-YYYY-MM-DD.sql` (the database dump) and
+`uploads-YYYY-MM-DD.tgz` (the uploads archive) into `BACKUP_DIR`;
+`scripts/backup.sh --check` verifies the newest pair. It finds the compose
+file from its own path, so it can be started from any directory.
+
+- **What it needs**: the `db` service running, and a backend container,
+  running or stopped. The uploads volume is the one that container mounts at
+  `/app/uploads`. It is read by a throwaway container started from the
+  backend container's own image, which is already on the host (`--pull
+  never`, no network, the volume mounted read-only), so a nightly run never
+  depends on pulling an image.
+- **Publishing**: both files get their final names only after both
+  succeeded. The dump needs `pg_dump` to exit 0 and its completion marker as
+  a whole line in the last 10 lines, the archive needs `tar` to exit 0 and
+  `gzip -t` to accept it. A failed run leaves the earlier pairs as they
+  were, a failed second run of the same day included.
+- **Same day**: a successful second run replaces that day's pair. Before
+  taking another dump during an incident, copy the day's earlier pair
+  elsewhere if you may need it.
+- **Modes**: the files are 0600, and `BACKUP_DIR` is 0700 when the script
+  creates it (an existing directory keeps its mode).
+- **One run at a time**: `$BACKUP_DIR/.backup.lock` holds the unfinished
+  files, and a second run refuses. A run killed hard (`kill -9`, power loss)
+  leaves that directory behind, and the message names it. When no
+  `backup.sh` is running, move any `previous-*` file in it back to
+  `$BACKUP_DIR` under its name without `previous-`, then remove the
+  directory.
+- **Retention**: after a successful run, the files of dates more than
+  `KEEP_DAYS` days back are removed (a dump or an archive that is alone for
+  its date too), except the newest complete pair. Files with other names are
+  never touched.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BACKUP_DIR` | `/root/agent-tasks-backups` | target directory; refused inside the checkout, also through a symlink or `..` |
+| `KEEP_DAYS` | `14` | retention in days, at least 1 |
+| `BACKUP_MAX_AGE_HOURS` | `26` | `--check` only: maximum age of the newest pair |
+
+An empty value means the default.
+
+| Exit code | Backup run | `--check` |
+|---|---|---|
+| 0 | the pair is written | the newest pair is complete and recent enough |
+| 1 | the backup failed, another run holds the lock, or an old pair could not be removed | not used |
+| 2 | usage or setup error | usage or setup error |
+| 4 | not used | no pair, or the newest one is incomplete or older than the limit |
+
+`--check` writes nothing and needs no running stack. The newest pair is the
+one with the latest date in its name, so a dump taken alone by
+[step 1](#1-database-dump) counts as an incomplete pair. Its age is the file
+time of the older of its two files (a file time in the future counts as
+recent). It covers **this host only**: a pair that passes has not been
+copied anywhere, and the off-host copy stays a separate step
+([step 3](#3-copy-both-off-the-host)).
+
 ## Schedule
 
-The repo ships no schedule for those commands either; this section is the
-recommendation, not automation. Run [Backing up](#backing-up) once a day,
-taking both artifacts (database dump and uploads archive) as a pair, and
-additionally before every destructive schema change (that procedure, see
+The repo ships no scheduled job; this section is the recommendation. Run
+[the backup script](#the-backup-script) once a day, and additionally before
+every destructive schema change (that procedure, see
 [Applying a destructive schema change](#applying-a-destructive-schema-change),
 already requires a fresh dump as a prerequisite).
 
@@ -39,67 +95,34 @@ site to the last dump, so with a daily schedule **up to 24 hours of data
 can be lost** (everything written since the previous dump). If that is too
 much, schedule the pair more often than daily.
 
-No backup script ships in this repo, so the example below calls a wrapper
-the operator writes themselves (explicitly an example, not a repo file):
-its body is just the commands of the three steps under
-[Backing up](#backing-up), run from the deployment directory, with the
-artifacts named `db-$(date +%F).sql` and `uploads-$(date +%F).tgz`. The
-wrapper must stop on the first failing command (`set -e` at the top, or
-the three steps chained with `&&`), so a failed dump is neither archived
-as a pair with an uploads archive nor copied off the host as if it were
-good. The dump block of step 1 and the archive block of step 2 each exit
-non-zero when their command failed, with a dated message on stderr; the
-cron line below appends stderr to the backup log, so the failure shows up
-there on the day it happens. Host crontab of root on
-the deploy host, daily at 03:15:
+Host crontab of root on the deploy host, with the deployment directory in
+place of `/path/to/agent-tasks`: the backup daily at 03:15, the check a few
+hours later.
 
 ```cron
-15 3 * * * /usr/local/bin/agent-tasks-backup >> /var/log/agent-tasks-backup.log 2>&1
+15 3 * * * /path/to/agent-tasks/scripts/backup.sh >> /var/log/agent-tasks-backup.log 2>&1
+15 9 * * * /path/to/agent-tasks/scripts/backup.sh --check >/dev/null
 ```
 
-A failed dump leaves `db-<date>.sql.partial` behind in `$BACKUP_DIR`. It is
-never a backup: it is not named `db-*.sql`, so the freshness check below,
-the restore commands and the copy in step 3 do not pick it up. After
-reading the log message, delete it by its literal path and rerun the
-backup; a rerun on the same day overwrites it anyway. Do not rename it to
-make a check pass.
+The first line appends the result of every run to the log. The second prints
+nothing when the pair is good and the reason on stderr otherwise, which cron
+mails to root where mail is set up; where it is not, hook the exit code into
+a monitor.
 
-The same holds for the uploads archive: a failed or killed `tar` leaves
-`uploads-<date>.tgz.partial` behind in `$BACKUP_DIR`. It is never a backup:
-it is not named `uploads-*.tgz`, so the copy in step 3 and the restore
-commands do not pick it up, and the retention below only ever deletes it.
-After reading the log message,
-delete it by its literal path and rerun the backup; a rerun on the same day
-overwrites it. Do not rename it by hand, and note that a good archive of the
-same day is replaced only when the rerun's `tar` succeeded.
-
-Retention: keep a rolling window of daily pairs on the host (delete the
-`db-*.sql` and `uploads-*.tgz` files older than that window, for example
-14 days, plus any `db-*.sql.partial` and `uploads-*.tgz.partial` left
-over), and keep the off-host
-copies of step 3 at least as long; the off-host copy is the one that
-survives the loss of the host.
+Keep the off-host copies of step 3 at least as long as the pairs on the
+host; the off-host copy is the one that survives the loss of the host.
 
 Two checks cover two different questions:
 
-- **Freshness** (the `find` below): a verified dump exists from the last
-  day. A dump only gets its `db-<date>.sql` name after `pg_dump` exited 0
-  and the completion marker was found (step 1), so a failed or killed run
-  leaves nothing this `find` matches.
-- **Completeness** (the marker check of step 1, repeated before every
-  restore and in the [restore probe](#periodic-restore-probe)): the dump
-  reached its end. It says nothing about age.
-
-One-line freshness check, from a shell where `BACKUP_DIR` is set; empty
-output means there is no non-empty verified dump from the last day, and an
-error from `find` (for example an unset or wrong `BACKUP_DIR`) means the
-check itself did not run:
-
-```bash
-find "$BACKUP_DIR" -name 'db-*.sql' -size +0 -mtime -1 -print
-```
+- **Freshness and completeness on this host** (`scripts/backup.sh --check`):
+  a complete and recent pair exists.
+- **Restorability** (the [restore probe](#periodic-restore-probe)): the dump
+  loads into a database. `--check` does not answer this.
 
 ## Backing up
+
+[The backup script](#the-backup-script) does steps 0 to 2. They are written
+out below for a run by hand. Step 3 is a separate step in both cases.
 
 ### 0. Choose the backup directory
 
@@ -111,7 +134,7 @@ that runs the commands below (and the restore commands later); the restore
 section reads the artifacts from the same paths:
 
 ```bash
-BACKUP_DIR=/root/agent-tasks-backups   # example: an existing private dir outside the checkout
+BACKUP_DIR=/root/agent-tasks-backups   # the script's default; any private dir outside the checkout
 install -d -m 700 "$BACKUP_DIR"
 ```
 
@@ -130,8 +153,8 @@ passed: `pg_dump` exited 0, and the file ends with its completion marker
 line (`pg_dump` 16 writes a `\unrestrict` line and blank lines after it),
 so the check reads the last 10 lines. The block is a subshell: pasted into
 an interactive shell, a failure ends the block with a non-zero status and
-does not close your shell; inside a wrapper with `set -e` that status
-stops the wrapper:
+does not close your shell; inside a script with `set -e` that status
+stops the script:
 
 ```bash
 (
@@ -146,7 +169,8 @@ stops the wrapper:
 ```
 
 `-T` keeps the output stream clean for the redirect. What to do with the
-`.partial` file after a failure is under [Schedule](#schedule).
+`.partial` file after a failure is under
+[Leftovers of a failed step](#leftovers-of-a-failed-step).
 
 ### 2. Uploads volume
 
@@ -156,8 +180,8 @@ Compose prefixes it with the project name: on the host it is
 that suffix (for example after the project name changed), so take the one
 the backend container actually mounts at `/app/uploads` (`-a` also finds a
 stopped container) and stop if there is none (the bare `exit 1` is meant for
-the wrapper script; when pasting into an interactive shell, leave that line
-out and check that `echo "$UPLOADS_VOL"` printed a name):
+a script; when pasting into an interactive shell, leave that line out and
+check that `echo "$UPLOADS_VOL"` printed a name):
 
 ```bash
 BACKEND=$(docker compose -f docker-compose.prod.yml ps -aq backend)
@@ -174,8 +198,8 @@ archive is written under a name that `uploads-*.tgz` does not match and gets
 its final name only after `tar` exited 0, because a failed or killed `tar`
 leaves a truncated file under whatever name it was given. The block is a
 subshell: pasted into an interactive shell, a failure ends the block with a
-non-zero status and does not close your shell; inside a wrapper with
-`set -e` that status stops the wrapper. A rerun on the same day overwrites
+non-zero status and does not close your shell; inside a script with
+`set -e` that status stops the script. A rerun on the same day overwrites
 the `.partial` file, and the rename replaces an older archive of that day
 only after success:
 
@@ -191,14 +215,28 @@ only after success:
 ```
 
 What to do with the `.partial` file after a failure is under
-[Schedule](#schedule). `tar tzf "$BACKUP_DIR/uploads-$(date +%F).tgz"`
-lists the archive when you want to check it.
+[Leftovers of a failed step](#leftovers-of-a-failed-step).
+`tar tzf "$BACKUP_DIR/uploads-$(date +%F).tgz"` lists the archive when you
+want to check it.
 
 The archive records the numeric owner of every file. The backend container
 runs as the unprivileged `node` user (uid 1000), so a backup taken from an
 install that already runs the non-root images carries uid 1000 owners; a
 volume that was filled by older (root) images, or restored from such a
 backup, carries root owners until it is chowned (step 3 of "Restoring").
+
+### Leftovers of a failed step
+
+A failed dump of step 1 leaves `db-<date>.sql.partial` behind in
+`$BACKUP_DIR`, and a failed or killed `tar` of step 2 leaves
+`uploads-<date>.tgz.partial`. Neither is a backup: they are not named
+`db-*.sql` or `uploads-*.tgz`, so `--check`, the restore commands and the
+copy in step 3 do not pick them up, and the script never touches them. After
+reading the error message, delete the file by its literal path and rerun the
+step; a rerun on the same day overwrites it anyway. Do not rename it to make
+a check pass, and note that a good archive of the same day is replaced only
+when the rerun's `tar` succeeded. (The script itself leaves no `.partial`
+files.)
 
 ### 3. Copy both off the host
 
