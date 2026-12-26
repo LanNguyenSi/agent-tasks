@@ -80,7 +80,7 @@ All state lives in one PostgreSQL database (Prisma schema at `backend/prisma/sch
 dependencies are mounted before the historical task router. Authoritative
 provisioning selects the completion adapter for finish, merge and abandon, the
 direct adapter for transition, advance, review, PATCH, respec and enrolled
-deletion checks, and an optional server-owned creation-policy adapter for selected new
+deletion checks (an agent's work start on transition is handed on to the task router), and an optional server-owned creation-policy adapter for selected new
 tasks/import rows. Absent selection reaches the historical compatibility
 routes. On a configured app the routers make only exact decisions: admission,
 task lookup, the caller's access, durable keyed history, enrollment mode, and

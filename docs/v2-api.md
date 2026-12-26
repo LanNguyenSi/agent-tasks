@@ -80,7 +80,7 @@ POST /api/tasks/:id/respec         # v2: spec update on an unclaimed open or bac
 POST /api/tasks/:id/submit-pr      # v2: record branchName, prUrl, prNumber on a work-claimed task in a work state; 400 pr_number_mismatch when prUrl and prNumber differ, 400 invalid_pr_url when a github.com prUrl is not a pull request URL
 POST /api/tasks/:id/claim          # Deprecated v1; use /start. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/release        # v1; agents use /abandon. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
-POST /api/tasks/:id/transition     # v1; validated against the workflow; an agent gets the refusals of the matching v2 verb and takes the work claim when it leaves the initial state; agents use /start and /finish. 409 claim_write_conflict with Retry-After: 1 on that claim, as on /start
+POST /api/tasks/:id/transition     # v1; validated against the workflow; an agent gets the refusals of the matching v2 verb and takes the work claim when it leaves the initial state, on a Grounding-enrolled task too; agents use /start and /finish. 409 claim_write_conflict with Retry-After: 1 on that claim, as on /start
 GET  /api/tasks/:id/instructions   # Agent context: state, instructions, allowed transitions
 
 # Review (v1; prefer /start and /finish)

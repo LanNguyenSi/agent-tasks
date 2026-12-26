@@ -728,14 +728,8 @@ describe("a task enrolled in Grounding", () => {
     { name: "a human who patches the PR number is not recorded", by: human, method: "PATCH", body: { prNumber: 42 }, task: { prNumber: null }, code: 200, status: "in_progress", workers: [] },
   ];
 
-  it.each(ROWS)("$name", async (row) => {
-    const f = await completionFixture(enrolled, "OFF");
-    await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: row.mode ?? "REQUIRES_DISTINCT_REVIEWER" } });
-    if (row.workflow) {
-      await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: row.workflow as Prisma.InputJsonValue } });
-    }
-    if (row.task) await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
-    const before = await f.task();
+  /** The request on the mounted routers, as `by`; the Grounding routers pass a task without an enrollment through. */
+  async function send(f: Awaited<ReturnType<typeof completionFixture>>, row: { by: Actor; method?: "PATCH"; path?: string; body: Record<string, unknown> }) {
     const app = new Hono<{ Variables: AppVariables }>();
     app.use("*", async (c, next) => {
       c.set("actor", row.by);
@@ -748,12 +742,28 @@ describe("a task enrolled in Grounding", () => {
     app.route("/", createGroundingDirectTaskRouter(deps));
     app.route("/", createGroundingTaskCompletionRouter(deps, false));
     app.route("/", taskRouter);
-
-    const res = await app.request(`/tasks/${f.taskId}${row.path ?? ""}`, {
+    return app.request(`/tasks/${f.taskId}${row.path ?? ""}`, {
       method: row.method ?? "POST",
       headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
       body: JSON.stringify(row.body),
     });
+  }
+
+  // An agent holds one active claim: a row starts without the claims of the rows before it.
+  beforeEach(async () => {
+    await enrolled.db.task.updateMany({ data: { claimedByAgentId: null, claimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedByUserId: null } });
+  });
+
+  it.each(ROWS)("$name", async (row) => {
+    const f = await completionFixture(enrolled, "OFF");
+    await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: row.mode ?? "REQUIRES_DISTINCT_REVIEWER" } });
+    if (row.workflow) {
+      await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: row.workflow as Prisma.InputJsonValue } });
+    }
+    if (row.task) await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
+    const before = await f.task();
+
+    const res = await send(f, row);
 
     const answer = await res.text();
     expect(res.status, answer).toBe(row.code);
@@ -761,6 +771,123 @@ describe("a task enrolled in Grounding", () => {
     const { status, workActors, updatedAt } = await f.task();
     if (row.unwritten) expect(updatedAt).toEqual(before.updatedAt);
     expect({ status, workers: workActors }).toEqual({ status: row.status, workers: row.workers });
+  });
+
+  // The same request on an enrolled task and on a task without an enrollment:
+  // status, error, message and the columns it leaves are the same. The
+  // differences that remain for an enrolled task, none of them in this table:
+  //   - a move of a protected task into a review or terminal state needs a
+  //     receipt and an Idempotency-Key;
+  //   - an agent's move from the initial state straight into a terminal one
+  //     asks for the work claim first;
+  //   - a move along no edge that the claim rules let through answers 409
+  //     bad_state (400 bad_request without an enrollment);
+  //   - a role or workflow gate refusal of a move other than a work start is a
+  //     bare 403 or 409 precondition_failed (422 without an enrollment);
+  //   - the direct routes refuse unknown body fields with 400 (an agent PATCH of
+  //     status included, 403 without an enrollment) and read an Idempotency-Key;
+  //   - a refused approval records no task.review_rejected_self_reviewer.
+  describe("answers as a task without an enrollment does", () => {
+    const PULL = "https://github.com/acme/repo/pull/43";
+    const UNCLAIMED = { claimedByAgentId: null };
+    const OPEN = { status: "open", claimedByAgentId: null };
+    const REVIEW = { status: "review" };
+    const NO_CLAIM = "You do not hold a claim on this task. Call task_start";
+    const NO_WORK_CLAIM = "You do not hold a work claim on this task. Call task_start";
+    const DISTINCT_EXIT = "requires a distinct reviewer. A separate agent or user must claim the review";
+    const SOLO = { governanceMode: "AUTONOMOUS" as const };
+    const without = (scope: string): Actor => ({ ...completionActor, scopes: completionActor.scopes.filter((s) => s !== scope) });
+    const start = { path: "/transition", body: { status: "in_progress" } };
+    const move = (status: string) => ({ path: "/transition", body: { status } });
+    const patch = (body: Record<string, unknown>) => ({ method: "PATCH" as const, body });
+    const submit = { path: "/submit-pr", body: { branchName: "topic", prUrl: PULL, prNumber: 43 } };
+
+    interface SameRow {
+      name: string;
+      by?: Actor;
+      method?: "PATCH";
+      path?: string;
+      body: Record<string, unknown>;
+      task?: Partial<Prisma.TaskUncheckedUpdateInput>;
+      project?: Prisma.ProjectUncheckedUpdateInput;
+      /** The agent holds the work claim of a second task. */
+      otherClaim?: true;
+      /** The task depends on an open one. */
+      blocked?: true;
+      code: number;
+      error?: string;
+      message?: string;
+      /** Columns after the request; a refusal leaves them as seeded. */
+      after?: Record<string, unknown>;
+    }
+    const SAME: SameRow[] = [
+      { name: "a work start takes the claim", ...start, task: OPEN, code: 200, after: { status: "in_progress", claimedByAgentId: ids.agent } },
+      { name: "a work start without tasks:claim", ...start, by: without("tasks:claim"), task: OPEN, code: 403, error: "forbidden", message: "Missing scope: tasks:claim, tasks:transition" },
+      { name: "a work start by an agent that holds another claim", ...start, task: OPEN, otherClaim: true, code: 409, error: "already_claimed", message: "You already hold an active claim" },
+      { name: "a work start of a claimed task", ...start, task: { status: "open", claimedByAgentId: REVIEWER }, code: 409, error: "conflict", message: "Task is already claimed" },
+      { name: "a work start by the holder of the review lock", ...start, task: { ...OPEN, reviewClaimedByAgentId: ids.agent }, code: 409, error: "bad_state", message: "You hold this task's review claim" },
+      { name: "a blocked work start", ...start, task: OPEN, blocked: true, code: 409, error: "blocked" },
+      { name: "a work start below the confidence threshold", ...start, task: OPEN, project: { confidenceThreshold: 100, enforcementMode: "BLOCK" }, code: 422, error: "low_confidence" },
+      { name: "a work start out of backlog", ...start, task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+
+      { name: "a move out of a work state without the claim", ...move("review"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
+      { name: "a return without the claim", ...move("open"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
+      { name: "a move along no edge without the claim", ...move("in_progress"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
+      { name: "a move out of a work state by the holder of the review lock", ...move("open"), task: { claimedByAgentId: null, reviewClaimedByAgentId: ids.agent }, code: 403, error: "forbidden", message: NO_CLAIM },
+      { name: "a return by the claimant releases the claim", ...move("open"), code: 200, after: { status: "open", claimedByAgentId: null, claimedAt: null } },
+      { name: "a return without tasks:claim", ...move("open"), by: without("tasks:claim"), code: 403, error: "forbidden", message: "Missing scope: tasks:claim" },
+      { name: "a forced move", path: "/transition", body: { status: "open", force: true }, code: 403, error: "forbidden", message: "Only team admins and project admins can force a transition" },
+
+      { name: "a move out of review with neither claim", ...move("in_progress"), task: { ...REVIEW, claimedByAgentId: null }, code: 403, error: "forbidden", message: NO_CLAIM },
+      { name: "a claimant that sends its task back under a distinct reviewer", ...move("in_progress"), task: REVIEW, code: 403, error: "forbidden", message: DISTINCT_EXIT },
+      { name: "a claimant that sends its task back past another reviewer", ...move("in_progress"), project: SOLO, task: { ...REVIEW, reviewClaimedByAgentId: REVIEWER }, code: 409, error: "reviewer_conflict" },
+      { name: "a claimant that approves under a distinct reviewer", ...move("done"), task: REVIEW, code: 403, error: "forbidden", message: "This project requires a distinct reviewer" },
+      { name: "a self-reviewing claimant sends its task back", ...move("in_progress"), project: SOLO, task: REVIEW, code: 200, after: { status: "in_progress", claimedByAgentId: ids.agent } },
+      { name: "a claimant that also holds the review lock sends its task back", ...move("in_progress"), project: SOLO, task: { ...REVIEW, reviewClaimedByAgentId: ids.agent }, code: 200,
+        after: { status: "in_progress", claimedByAgentId: ids.agent, reviewClaimedByAgentId: null } },
+      { name: "a reviewer with the lock requests changes", ...move("in_progress"), by: reviewer, task: { ...REVIEW, reviewClaimedByAgentId: REVIEWER }, code: 200,
+        after: { status: "in_progress", claimedByAgentId: ids.agent, reviewClaimedByAgentId: null } },
+
+      { name: "PATCH of the branch without the claim in a work state", ...patch({ branchName: "topic" }), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "PATCH of the branch alone on an unclaimed open task", ...patch({ branchName: "topic" }), task: OPEN, code: 200, after: { branchName: "topic" } },
+      { name: "PATCH of the branch alone on an open task another claims", ...patch({ branchName: "topic" }), task: { status: "open", claimedByAgentId: REVIEWER }, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "PATCH of the branch with a result on an unclaimed open task", ...patch({ branchName: "topic", result: "notes" }), task: OPEN, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "PATCH of the PR url on an unclaimed open task", ...patch({ prUrl: PULL }), task: OPEN, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "PATCH of the PR number without the claim", ...patch({ prNumber: 42 }), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "PATCH of the result without the claim", ...patch({ result: "notes" }), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "PATCH of the result in review", ...patch({ result: "notes" }), task: REVIEW, code: 409, error: "bad_state", message: "A task in review state" },
+      { name: "PATCH of a number that is not the link's", ...patch({ prNumber: 43 }), code: 400, error: "pr_number_mismatch" },
+      { name: "PATCH of a new PR url takes its number", ...patch({ prUrl: PULL }), code: 200, after: { prUrl: PULL, prNumber: 43 } },
+
+      { name: "submit-pr without the claim", ...submit, task: UNCLAIMED, code: 403, error: "forbidden", message: NO_WORK_CLAIM },
+      { name: "submit-pr in the initial state", ...submit, task: { status: "open" }, code: 409, error: "bad_state", message: "A task in initial state" },
+      { name: "submit-pr in review", ...submit, task: REVIEW, code: 409, error: "bad_state", message: "A task in review state" },
+      { name: "submit-pr by the claimant", ...submit, code: 200, after: { prUrl: PULL, prNumber: 43, branchName: "topic" } },
+    ];
+
+    it.each(SAME)("$name", async (row) => {
+      shared.githubToken = null;
+      for (const enrollment of ["enrolled", "none"]) {
+        await enrolled.db.task.updateMany({ data: { claimedByAgentId: null, claimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedByUserId: null } });
+        const f = await completionFixture(enrolled, "OFF");
+        if (enrollment === "none") await enrolled.db.groundingCohort.delete({ where: { taskId: f.taskId } });
+        await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "REQUIRES_DISTINCT_REVIEWER", ...row.project } });
+        if (row.task) await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
+        if (row.otherClaim) await enrolled.db.task.create({ data: { projectId: f.projectId, title: "Other", status: "in_progress", claimedByAgentId: ids.agent } });
+        if (row.blocked) await enrolled.db.task.update({ where: { id: f.taskId }, data: { blockedBy: { create: { projectId: f.projectId, title: "Blocker", status: "open" } } } });
+        const before = await f.task();
+
+        const res = await send(f, { ...row, by: row.by ?? worker });
+
+        const answer = (await res.json()) as { error?: string; message?: string };
+        const where = `${enrollment}: ${JSON.stringify(answer)}`;
+        expect([res.status, answer.error], where).toEqual([row.code, row.error]);
+        if (row.message) expect(answer.message, where).toContain(row.message);
+        const task = await f.task();
+        if (row.after) expect(task, where).toMatchObject(row.after);
+        else expect(task, where).toEqual(before);
+      }
+    });
   });
 
   it("records the creator of a pull request", async () => {

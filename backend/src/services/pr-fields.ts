@@ -60,6 +60,16 @@ export function keepStoredLink<F extends PrFields>(task: { prUrl: string | null 
   return keep ? { ...fields, prUrl: task.prUrl } : fields;
 }
 
+/** Whether the write names the branch and no other PR field: the one the initial state takes (`prClaimStateRefusal`). */
+export function namesOnlyBranch(fields: PrFields): boolean {
+  return (
+    fields.branchName !== undefined &&
+    fields.prUrl === undefined &&
+    fields.prNumber === undefined &&
+    fields.result === undefined
+  );
+}
+
 const unreadableUrl = () => refusal(400, "invalid_pr_url", UNREADABLE_PR_URL_MESSAGE);
 
 /**
@@ -155,7 +165,7 @@ export function prLinkReposWhere(task: { deliverableRepo: string | null; project
 }
 
 /**
- * A `judgePrLink` refusal inside a Grounding transaction. It extends
+ * A refusal of the rules above inside a Grounding transaction. It extends
  * `GroundingAdvanceRefused` because that is the refusal the direct routes
  * answer with its own status and body, so an enrolled task gets the same answer
  * as the REST handlers give.

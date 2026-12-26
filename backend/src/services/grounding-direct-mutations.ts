@@ -1,11 +1,11 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import type { Actor } from "../types/auth.js";
-import { canonicalGroundingJson, GroundingAccessError, groundingAuthority, groundingWorkflow, type GroundingTask } from "./grounding-context.js";
+import { canonicalGroundingJson, GroundingAccessError, groundingAuthority, type GroundingTask } from "./grounding-context.js";
 import { mutateGroundingRouteContext } from "./grounding-route-context.js";
 import { changesDirectContext, directPatchSchema } from "./grounding-direct-input.js";
 import { githubPrUrlInput } from "./gates/pr-url.js";
-import { GroundingPrLinkRefused, judgePrLink } from "./pr-fields.js";
+import { GroundingPrLinkRefused, judgePrLink, namesOnlyBranch, prClaimStateRefusal, type PrFields } from "./pr-fields.js";
 import { groundingRouteTaskInclude } from "./grounding-route-effects.js";
 import { groundingTransaction, lockGroundingTask, assertNoGroundingReservation } from "./grounding-transaction.js";
 import { templateDataSchema, calculateConfidence, resolveEffectiveThreshold, resolveTriggeredRiskModifiers, combineEffectiveThreshold, type TemplateData, type TemplateFields } from "../lib/confidence.js";
@@ -19,18 +19,18 @@ export const directSubmitSchema = z.object({ branchName: z.string().min(1).max(2
 export class GroundingHistoryRetained extends GroundingAccessError {
   constructor() { super("grounding_history_retained", 409); }
 }
-export async function directWriteAccess(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, kind: "patch" | "respec" | "submit-pr") {
+/** `sent`: the body of a PATCH, whose PR fields an agent writes under the rule of every other write of them. */
+export async function directWriteAccess(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, kind: "patch" | "respec" | "submit-pr", sent?: PrFields) {
   if (actor.type === "agent" && !actor.scopes.includes(kind === "submit-pr" ? "tasks:transition" : "tasks:update")) throw new GroundingAccessError("forbidden", 403);
   if (!await groundingAuthority.canWrite(actor, task.projectId, db)) throw new GroundingAccessError("forbidden", 403);
   if (kind === "respec") {
     if (actor.type === "agent" && task.status !== "backlog" && task.createdByAgentId !== actor.tokenId && !task.project.allowNonCreatorRespec) throw new GroundingAccessError("forbidden", 403);
     if (!["open", "backlog"].includes(task.status) || task.claimedByUserId || task.claimedByAgentId || task.reviewClaimedByUserId || task.reviewClaimedByAgentId) throw new GroundingAccessError("bad_state", 409);
   }
-  if (kind === "submit-pr") {
-    const owns = actor.type === "agent" ? task.claimedByAgentId === actor.tokenId : task.claimedByUserId === actor.userId;
-    if (!owns) throw new GroundingAccessError("forbidden", 403);
-    const { def } = await groundingWorkflow(db, task);
-    if (!def.states.some(s => s.name === task.status && !s.terminal)) throw new GroundingAccessError("bad_state", 409);
+  const agentPrPatch = kind === "patch" && actor.type === "agent" && sent !== undefined && Object.values(sent).some(value => value !== undefined);
+  if (kind === "submit-pr" || agentPrPatch) {
+    const refused = await prClaimStateRefusal(db, task, actor, agentPrPatch && namesOnlyBranch(sent));
+    if (refused) throw new GroundingPrLinkRefused(refused);
   }
 }
 export function directConfidence(task: GroundingTask) {
@@ -45,9 +45,13 @@ export async function mutateDirectTask(client: PrismaClient, task: GroundingTask
   const schema = kind === "respec" ? directRespecSchema : kind === "submit-pr" ? directSubmitSchema : actor.type === "agent" ? directAgentPatchSchema : directPatchSchema;
   const body: z.infer<typeof directPatchSchema> = schema.parse(input);
   if ("status" in body && body.status !== undefined && body.status !== task.status) throw new GroundingAccessError("bad_state", 409);
+  const sent = kind === "patch" ? body : undefined;
+  // Claim and state of an agent's PR fields, before the lock and again under it.
+  // submit-pr is asked before the lock by its route.
+  if (kind === "patch" && actor.type === "agent") await directWriteAccess(client, task, actor, kind, sent);
   const result = await mutateGroundingRouteContext(client, {
     taskId: task.id, projectId: task.projectId, actor, reason: `direct_${kind}`,
-    revalidate: (db, fresh) => directWriteAccess(db, fresh, actor, kind),
+    revalidate: (db, fresh) => directWriteAccess(db, fresh, actor, kind, sent),
     mutate: async (db, fresh) => {
       if ("status" in body && body.status !== undefined && body.status !== fresh.status) throw new GroundingAccessError("bad_state", 409);
       if ("deliverableRepo" in body && body.deliverableRepo !== undefined && !await groundingAuthority.hasRole(actor, fresh.projectId, "ADMIN", db)) throw new GroundingAccessError("forbidden", 403);

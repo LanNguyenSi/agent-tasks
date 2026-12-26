@@ -12,7 +12,8 @@ import { directAdvanceTransport, directPatchSchema, directReviewSchema, directTr
 import { directAgentPatchSchema, directRespecSchema, mutateDirectTask, rejectEnrolledDelete } from "../services/grounding-direct-mutations.js";
 import { approveTarget, requestChangesTarget } from "../services/default-workflow.js";
 import type { GroundingDirectDescriptor } from "../services/grounding-direct-context.js";
-import { GroundingDemoteRefused, GroundingReviewLockRequired, resolveDirectGroundingTarget } from "../services/grounding-direct-context.js";
+import { GroundingDemoteRefused, GroundingReviewLockRequired, handOffWorkStart, isWorkStart, resolveDirectGroundingTarget } from "../services/grounding-direct-context.js";
+import { recordWorkStartOperation } from "../services/grounding-completion.js";
 import { demoteSourceStatusMessage } from "../services/task-demote.js";
 import type { GroundingRouteTransport, OperationInput } from "../services/grounding-operations.js";
 import { clearDisposition } from "../services/confidence-telemetry.js";
@@ -134,6 +135,13 @@ export function createGroundingDirectTaskRouter(deps: GroundingTaskCompletionDep
         const { def } = await groundingWorkflow(deps.db, task);
         const to = endpoint === "review" ? ("action" in body && body.action === "approve" ? approveTarget(def, task.status) : requestChangesTarget(def, task.status)) : (body as { status: string }).status;
         if (!to) throw new GroundingAccessError("bad_state", 409);
+        // An agent's work start goes to the task router's start path, which
+        // checks it and takes the claim as for a task without an enrollment. A
+        // stored answer for this key was returned above, ahead of this.
+        if (endpoint === "transition" && actor.type === "agent" && isWorkStart(def, task.status, to)) {
+          handOffWorkStart(c.req.raw, key ? { record: (db, answer) => recordWorkStartOperation(db, { taskId, actor, key, transport, from: task.status, to, answer }) } : {});
+          return next();
+        }
         descriptor = { version: 1, endpoint, target: to };
         const forced = "force" in body && body.force === true;
         const resolved = await resolveDirectGroundingTarget(deps.db, task, actor, descriptor, undefined, forced);

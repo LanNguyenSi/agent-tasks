@@ -555,10 +555,11 @@ it("grounded backlog discard reaches abandoned without touching the disposition"
 // The grounding service has creator_abandon and reopen branches, but no route
 // builds those actions. The direct routes must refuse every other way into or
 // out of abandoned, so no unhooked path exists.
-it.each([["open", "abandoned"], ["in_progress", "abandoned"], ["abandoned", "in_progress"]] as const)("grounded direct transition %s to %s is refused and writes no disposition", async (from, to) => {
+// Out of a work state the claim is asked first: an unclaimed task answers 403 there.
+it.each([["open", "abandoned", 409], ["in_progress", "abandoned", 403], ["abandoned", "in_progress", 409]] as const)("grounded direct transition %s to %s is refused (%i) and writes no disposition", async (from, to, status) => {
   await realDispositionWriters(); await seedTelemetry(from === "abandoned" ? "abandoned" : null);
   await store.db.task.update({ where: { id: f.taskId }, data: { status: from, claimedByAgentId: null } });
-  const response = await app().fetch(request({ status: to }, "transition", "operation")); expect(response.status).toBe(409);
+  const response = await app().fetch(request({ status: to }, "transition", "operation")); expect(response.status).toBe(status);
   expect((await f.task()).status).toBe(from);
   expect(harness.abandonDisposition).not.toHaveBeenCalled(); expect(harness.clearDisposition).not.toHaveBeenCalled(); expect(await disposition()).toBe(from === "abandoned" ? "abandoned" : null);
 });

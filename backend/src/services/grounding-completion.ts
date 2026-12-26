@@ -21,6 +21,7 @@ import { groundingMergeConsent, mergeIdentitySchema, type MergeIdentity } from "
 import { githubPrUrlMatches } from "./grounding-github-fence.js";
 import { logGroundingDecision } from "./audit.js";
 import { checkReviewApprovalGate, checkSelfMergeGate, recordWorkActors, terminalWithoutReviewMessage } from "./review-gate.js";
+import { decideAdvance, GroundingAdvanceRefused } from "./task-advance.js";
 import { buildGroundingRoutePlan, applyGroundingRoutePlan, type GroundingRoutePlan } from "./grounding-route-effects.js";
 import { maybeDeliverSignalWebhooks } from "./signal.js";
 import { logger } from "../lib/logger.js";
@@ -41,6 +42,8 @@ export interface GroundingDecision {
   routePlan?: GroundingRoutePlan;
   action: OperationRequest["action"]; mode: string; protected: boolean; from: string; to: string;
   target: GroundingTarget | null; data: { status: string; result?: string | null; claimedByUserId?: null; claimedByAgentId?: null; claimedAt?: null; reviewClaimedByUserId?: null; reviewClaimedByAgentId?: null; reviewClaimedAt?: null; priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"; dueAt?: string | null; externalRef?: string | null; title?: string; description?: string | null; templateData?: Prisma.JsonValue; branchName?: string | null; prUrl?: string | null; prNumber?: number | null; deliverableRepo?: string | null; labels?: string[] };
+  /** An agent's return of its claimed task to the initial state, which gives up the work claim. */
+  releasesWork?: true;
   /** Actors the status write appends to the task's recorded work actors. */
   workActors?: { push: string[] };
   localDigest: string; contextDigest: string; receiptId: string | null; attemptId: string | null; contextRevision: number | null;
@@ -85,6 +88,11 @@ export class GroundingCompletionService {
   protected async decide(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, request: OperationRequest, remote = request.action === "merge"): Promise<GroundingDecision> {
     const cohort = await requireGroundingCohort(db, task.id, task.projectId);
     const direct = readDirectOperation(request);
+    // A task_advance has its own claim rule (the work claim, worded for advance); it is asked on the locked row first.
+    if (direct?.advance) {
+      const again = decideAdvance((await groundingWorkflow(db, task)).def, task, actor, direct.advance.to ?? undefined);
+      if (!again.ok) throw new GroundingAdvanceRefused(again);
+    }
     const directResolved = direct ? await resolveDirectGroundingTarget(db, task, actor, direct.descriptor, this.authority, direct.force) : null;
     if (directResolved && request.action !== directResolved.action) badState();
     const success = directResolved ? directResolved.success : ["finish", "approve", "merge"].includes(request.action);
@@ -118,6 +126,7 @@ export class GroundingCompletionService {
       target = success ? directResolved.target : null;
       if (!direct.force && !directResolved.special) ({ skippedRules, ciHeadSha } = await completionGates(db, pendingTask, actor, directResolved.target, definition, this.authority, false, head));
       data = { ...(!success && direct.descriptor.endpoint === "patch" ? patched : {}), status: directResolved.target.to,
+        ...(directResolved.releasesWork ? clearWork : {}),
         ...(direct.descriptor.endpoint === "review" ? clearReview : directResolved.terminal ? { ...clearWork, ...clearReview } : isReviewState(def, task.status) && task.status !== directResolved.target.to ? clearReview : {}),
       };
       if (direct.descriptor.endpoint === "patch") {
@@ -184,7 +193,7 @@ export class GroundingCompletionService {
     }
     // A move out of the initial state or a work state is work; a backlog move, a restore, a forced move and a review decision are not.
     const isWorkMove = (success || request.action === "transition") && !isReviewState(def, task.status) && !isTerminalState(def, task.status) && !directResolved?.special && !direct?.force;
-    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(task, actor) : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
+    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(task, actor) : {}), ...(directResolved?.releasesWork ? { releasesWork: true as const } : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
       target, data, localDigest: groundingDecisionDigest(task, cohort, definition, target), contextDigest: groundingDecisionDigest(task, cohort, definition, target),
       receiptId: null, attemptId: null, contextRevision: null, expiresAt: null, overrideReason: request.overrideReason, reason: request.reason, skippedRules, ciHeadSha };
     if (!success || request.overrideReason !== null || !cohort.protected) return decision;
@@ -222,6 +231,8 @@ export class GroundingCompletionService {
 
   protected async record(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, key: string, request: OperationRequest, decision: GroundingDecision, remote?: MergeIdentity, guardOnly = false) {
     const routePlan = guardOnly ? undefined : await buildGroundingRoutePlan(db, task, actor, request, decision, Boolean(remote));
+    // The audit row the task router writes for the same release.
+    if (routePlan && decision.releasesWork) routePlan.audits.push({ action: "task.released", payload: { actorType: actor.type, claimType: "work", via: "task_transition" } });
     if (routePlan) decision = { ...decision, routePlan };
     const operation = await db.groundingOperation.create({ data: { taskId: task.id, key, actorType: actor.type, actorId: groundingActorId(actor), fingerprint: operationFingerprint(request), request: request as Prisma.InputJsonObject,
       decision: decision as unknown as Prisma.InputJsonValue, state: remote ? "RESERVED" : "COMPLETED", ...(remote ? { repo: remote.repo, prNumber: remote.prNumber, headSha: remote.headSha, mergeMethod: remote.method } : {}) } });
@@ -334,6 +345,22 @@ export class GroundingCompletionService {
       return { operationId: operation.id, state: operation.state, result: operation.result };
     });
   }
+}
+
+/**
+ * Stores the answer of a work start the task router served for a direct route
+ * request, so that the same Idempotency-Key is answered from it. Runs in the
+ * transaction of the claim write: the operation exists exactly when the claim
+ * does.
+ */
+export async function recordWorkStartOperation(db: Prisma.TransactionClient, input: {
+  taskId: string; actor: Actor; key: string; transport: GroundingRouteTransport; from: string; to: string; answer: object;
+}) {
+  const { taskId, actor, key, from, to } = input;
+  const request = operationRequest({ action: "transition", route: { kind: "direct", transport: input.transport, direct: { version: 1, endpoint: "transition", target: to } } });
+  if (await findOperation(db, taskId, key, actor, request)) badState();
+  await db.groundingOperation.create({ data: { taskId, key, actorType: actor.type, actorId: groundingActorId(actor), fingerprint: operationFingerprint(request), request: request as Prisma.InputJsonObject,
+    decision: { action: request.action, from, to }, state: "COMPLETED", result: { route: JSON.parse(JSON.stringify(input.answer)) as Prisma.InputJsonObject }, completedAt: new Date() } });
 }
 
 /**
