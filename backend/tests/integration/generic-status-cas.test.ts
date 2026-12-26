@@ -2195,6 +2195,8 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     ["another number is stored", {}, { prNumber: 9 }, 409, "but the task changed and does not record it"],
     ["another link is stored", {}, { prUrl: "https://github.com/x/y/pull/1" }, 409, "but the task changed and does not record it"],
     ["another branch is stored", {}, { branchName: "theirs" }, 409, "but the task changed and does not record it"],
+    ["its actor already recorded and the status moved", { workActors: "self" }, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
+    ["its actor already recorded and another number is stored", { workActors: "self" }, { prNumber: 9 }, 409, "but the task changed and does not record it"],
   ])("answers by the row when the opened delivery wrote first and %s", async (_name, seeded, then, status, message) => {
     const actorEntry = `agent:${agent.tokenId}`;
     const taskId = await claimedTask({ branchName: "feat/x", ...(seeded.workActors ? { workActors: [actorEntry] } : {}) });
