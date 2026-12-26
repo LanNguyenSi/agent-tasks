@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { beforeAll, afterAll, beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import { beforeAll, afterAll, beforeEach, afterEach, describe, it, expect, vi, onTestFinished } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 const harness = vi.hoisted(() => ({ db: null as PrismaClient | null, wrapper: { start: vi.fn(), getLedgerSummary: vi.fn() } }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: new Proxy({}, { get: (_target, property) => { const value = Reflect.get(harness.db!, property); return typeof value === "function" ? value.bind(harness.db) : value; } }) }));
@@ -186,6 +186,19 @@ it("a work start that lost to the same request is answered from its stored answe
   expect(lookup).toHaveBeenCalled();
   expect([response.status, await response.json()]).toEqual([200, await first.json()]);
   expect(await snapshot()).toEqual(before);
+});
+it("a stored answer sent in place of a write conflict carries no Retry-After", async () => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  const first = await app().fetch(request({ status: "in_progress" }));
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  await store.db.$executeRawUnsafe("CREATE FUNCTION undo_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$");
+  onTestFinished(async () => { await store.db.$executeRawUnsafe("DROP FUNCTION undo_task_update() CASCADE"); });
+  await store.db.$executeRawUnsafe(`CREATE TRIGGER undo_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${f.taskId}') EXECUTE FUNCTION undo_task_update()`);
+  const conflict = await app().fetch(request({ status: "in_progress" }, "transition", token, "another"));
+  expect([conflict.status, conflict.headers.get("Retry-After")]).toEqual([409, "1"]);
+  vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
+  const response = await app().fetch(request({ status: "in_progress" }));
+  expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([200, null, await first.json()]);
 });
 it("a work start whose key another request used since its lookup stays refused and claims nothing", async () => {
   // The claimant's return is stored under the key.

@@ -842,6 +842,8 @@ describe("a task enrolled in Grounding", () => {
       { name: "a work start out of backlog", ...start, task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
       { name: "a move from backlog to the initial state", ...move("open"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
       { name: "a move from backlog to a terminal state", ...move("done"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+      { name: "a move from backlog to abandoned", ...move("abandoned"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+      { name: "a move from backlog to an unknown state", ...move("nowhere"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
       { name: "a self-loop on the initial state keeps the claim", ...move("open"), workflow: SELF_LOOP, task: { status: "open" }, code: 200, after: { status: "open", claimedByAgentId: ids.agent } },
 
       // An end straight from the initial state: a task without an enrollment
@@ -856,6 +858,7 @@ describe("a task enrolled in Grounding", () => {
       { name: "an end from the initial state below the confidence threshold", ...end, project: { ...SOLO, confidenceThreshold: 100, enforcementMode: "BLOCK" }, code: 409, error: "conflict", enrolled: ENDED },
 
       { name: "a move out of a work state without the claim", ...move("review"), task: UNCLAIMED, code: 403, error: "forbidden", message: "a human has to move it back to the initial state first." },
+      { name: "a claimant that ends its task without a review under a distinct reviewer", ...move("done"), code: 403, error: "forbidden", message: "so a task ends only through a review" },
       { name: "a return without the claim", ...move("open"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a move along no edge without the claim", ...move("in_progress"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a move out of a work state by the holder of the review lock", ...move("open"), task: { claimedByAgentId: null, reviewClaimedByAgentId: ids.agent }, code: 403, error: "forbidden", message: NO_CLAIM },

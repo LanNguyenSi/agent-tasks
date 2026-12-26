@@ -146,7 +146,11 @@ export function createGroundingDirectTaskRouter(deps: GroundingTaskCompletionDep
           // answer too; a key used for another request leaves the refusal.
           if (key && deps.service && !c.res.ok) {
             const winner = await deps.service.lookupRouteOperation(taskId, actor, key, transport).catch(() => null);
-            if (winner?.state === "COMPLETED") c.res = c.json(z.object({ route: z.record(z.string(), z.unknown()) }).parse(winner.result).route);
+            if (winner?.state === "COMPLETED") {
+              // The refusal's own wait does not go with the stored answer.
+              c.header("Retry-After", undefined);
+              c.res = c.json(z.object({ route: z.record(z.string(), z.unknown()) }).parse(winner.result).route);
+            }
           }
           return;
         }
