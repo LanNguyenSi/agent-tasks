@@ -2244,33 +2244,44 @@ describe("the opened-PR backfill fills empty fields and writes over nothing", ()
   ])("with %s", async (_name, stored, after) => {
     const [prUrl, prNumber] = stored(link());
     const taskId = await matched({ prUrl, prNumber });
+    const warn = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
 
     await handlePullRequestEvent(opened() as never);
 
     const [url, number] = after(link());
     expect(await fields(taskId)).toEqual({ branchName: BRANCH, prUrl: url, prNumber: number });
+    // Nothing to fill is not a lost write.
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   // Another writer commits between the handler's lookup and its write. The
   // stored branch name is empty, so the task is found by its title.
-  it.each<[string, () => Record<string, unknown>, () => Record<string, unknown>]>([
-    ["a branch name", () => ({ branchName: "theirs" }), () => ({ branchName: "theirs", prUrl: link(), prNumber: 1 })],
+  const onTask = (data: () => Record<string, unknown>) => (id: string) => db.task.update({ where: { id }, data: data() });
+
+  it.each<[string, (taskId: string) => Promise<unknown>, () => Record<string, unknown>]>([
+    ["a branch name", onTask(() => ({ branchName: "theirs" })), () => ({ branchName: "theirs", prUrl: link(), prNumber: 1 })],
     [
       "a PR URL",
-      () => ({ prUrl: "https://github.com/x/y/pull/5" }),
+      onTask(() => ({ prUrl: "https://github.com/x/y/pull/5" })),
       () => ({ branchName: BRANCH, prUrl: "https://github.com/x/y/pull/5", prNumber: null }),
     ],
-    ["a PR number", () => ({ prNumber: 9 }), () => ({ branchName: BRANCH, prUrl: null, prNumber: 9 })],
+    ["a PR number", onTask(() => ({ prNumber: 9 })), () => ({ branchName: BRANCH, prUrl: null, prNumber: 9 })],
     [
       "a deliverable repository elsewhere",
-      () => ({ deliverableRepo: "acme/elsewhere" }),
+      onTask(() => ({ deliverableRepo: "acme/elsewhere" })),
+      () => ({ branchName: null, prUrl: null, prNumber: null }),
+    ],
+    [
+      "the project's repository",
+      () => db.project.update({ where: { id: projectId }, data: { githubRepo: repo.toUpperCase() } }),
       () => ({ branchName: null, prUrl: null, prNumber: null }),
     ],
   ])("reads again after losing to a write of %s and names what it replaced", async (_name, theirs, expected) => {
     const taskId = await matched({ branchName: null, title: "[PR #1] work" });
     let read: Awaited<ReturnType<typeof fields>> | undefined;
     shared.beforeTaskWrite = async () => {
-      await db.task.update({ where: { id: taskId }, data: theirs() });
+      await theirs(taskId);
       read = await fields(taskId);
     };
 
@@ -2293,6 +2304,28 @@ describe("the opened-PR backfill fills empty fields and writes over nothing", ()
             },
           ],
     );
+  });
+
+  it("reads the same task again when another of the matched tasks loses its write", async () => {
+    const ids = [
+      await matched({ branchName: null, title: "[PR #1] one" }),
+      await matched({ branchName: null, title: "[PR #1] two" }),
+    ];
+    // The first write lands; the second task's row moves before its write.
+    shared.beforeTaskWrite = async () => {
+      shared.beforeTaskWrite = async () => {
+        const second = await db.task.findFirstOrThrow({ where: { id: { in: ids }, prNumber: null } });
+        await db.task.update({ where: { id: second.id }, data: { branchName: "theirs" } });
+      };
+    };
+
+    await handlePullRequestEvent(opened() as never);
+
+    const rows = await Promise.all(ids.map(fields));
+    expect(rows.sort((a, b) => String(a.branchName).localeCompare(String(b.branchName)))).toEqual([
+      { branchName: BRANCH, prUrl: link(), prNumber: 1 },
+      { branchName: "theirs", prUrl: link(), prNumber: 1 },
+    ]);
   });
 
   it("gives up with a warning after losing three writes in a row", async () => {
