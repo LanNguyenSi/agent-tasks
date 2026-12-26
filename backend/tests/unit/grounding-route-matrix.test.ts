@@ -531,15 +531,23 @@ const REVIEW_CALLS = [
 async function otherReviewer() {
   return (await store.db.agentToken.create({ data: { teamId: ids.team, createdById: ids.user, name: "Other reviewer", tokenHash: randomUUID(), scopes: ["tasks:transition"] } })).id;
 }
-/** An enrolled task in review whose work claimant is the fixture's agent. */
-async function enrolledInReview(mode: typeof MODES[number], lockHolder: string | null) {
+/** An enrolled task whose work claimant is the fixture's agent, in review unless `row` says otherwise. */
+async function enrolledInReview(mode: typeof MODES[number], lockHolder: string | null, row: { status?: string; reviewClaimedByUserId?: string } = {}) {
   await store.db.project.update({ where: { id: f.projectId }, data: { governanceMode: mode } });
-  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByAgentId: lockHolder, reviewClaimedAt: lockHolder ? new Date() : null } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByAgentId: lockHolder, reviewClaimedAt: lockHolder || row.reviewClaimedByUserId ? new Date() : null, ...row } });
 }
+/** The ways an agent can lack the lock; `other` is another agent's token. */
+const WITHOUT_LOCK: Record<string, (other: string) => { lock?: string; row?: { status?: string; reviewClaimedByUserId?: string } }> = {
+  "its own work claim only": () => ({}),
+  "the lock held by another agent": other => ({ lock: other }),
+  "the lock held by the human who created its token": () => ({ row: { reviewClaimedByUserId: ids.user } }),
+  "no lock on a task outside review": () => ({ row: { status: "in_progress" } }),
+};
 
 describe.each(MODES)("an enrolled task under %s", mode => {
-  it.each(REVIEW_CALLS.flatMap(call => (["its own work claim only", "the lock held by another agent"] as const).map(claims => ({ ...call, claims }))))("$call by an agent with $claims: 403 names the next step, nothing written", async ({ path, body, claims }) => {
-    await enrolledInReview(mode, claims === "its own work claim only" ? null : await otherReviewer());
+  it.each(REVIEW_CALLS.flatMap(call => Object.keys(WITHOUT_LOCK).map(claims => ({ ...call, claims }))))("$call by an agent with $claims: 403 names the next step, nothing written", async ({ path, body, claims }) => {
+    const { lock, row } = WITHOUT_LOCK[claims](await otherReviewer());
+    await enrolledInReview(mode, lock ?? null, row);
     const before = await snapshot();
     const response = await app().fetch(request(body, path));
     expect({ status: response.status, body: await response.json() }).toEqual({ status: 403, body: NO_LOCK });

@@ -268,6 +268,7 @@ const LOCK_ROWS: LockRow[] = [
   { name: "an agent with the work claim while a human holds the lock", by: "agent", work: "caller", lock: "human", open: 403, distinct: 403, message: NO_LOCK },
   { name: "an agent with the lock", by: "agent", work: "author", lock: "caller", open: 200, distinct: 200 },
   { name: "an agent with both claims", by: "agent", work: "caller", lock: "caller", open: 200, distinct: 403, message: OWN_TASK },
+  { name: "an agent with no lock on a task outside review", by: "agent", work: "caller", lock: null, status: "in_progress", open: 403, distinct: 403, message: NO_LOCK },
   { name: "an agent with the lock on a task outside review", by: "agent", work: "author", lock: "caller", status: "in_progress", open: 400, distinct: 400, message: "Task must be in review status" },
   { name: "a human with no claim", by: "human", work: "author", lock: null, open: 200, distinct: 403, message: OWN_TASK },
   { name: "a human with the work claim and no lock", by: "human", work: "caller", lock: null, open: 200, distinct: 403, message: OWN_TASK },
