@@ -3776,6 +3776,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["takes a repeated number that is not the stored URL's", { prNumber: 9 }, { prNumber: 9 }, { prNumber: 9 }],
     ["sets the number of a repeated URL", { prNumber: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
     ["takes a repeated URL of another repository", { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7", prNumber: 7 }],
+    ["clears a leftover number when the empty link is sent", { prUrl: null }, { prUrl: null }, { prUrl: null, prNumber: null }],
     ["leaves URL and number alone for a branch", {}, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["records no work actor for a result alone", {}, { result: "done" }, { result: "done" }],
     ...[
@@ -4051,6 +4052,7 @@ describe("PR link: every writer reads it alike", () => {
     ["refuses a github.com link that names no pull request without a repository", { project: UNBOUND }, { prUrl: "https://github.com/acme/thing/issues/8" }, "invalid_pr_url"],
     ["judges a link against the override the same write clears", { deliverableRepo: "other/repo" }, { deliverableRepo: null, prUrl: CROSS }, "cross_repo_pr_rejected"],
     ["takes a link of the repository the same write returns to", { deliverableRepo: "other/repo" }, { deliverableRepo: null, prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8 }],
+    ["takes a changed number next to a repeated link of another repository", { prUrl: CROSS, prNumber: 9 }, { prUrl: CROSS, prNumber: 7 }, { prUrl: CROSS, prNumber: 7 }],
     ["leaves an old pair that does not match", { prNumber: 9 }, { prUrl: URL_7, prNumber: 9 }, {}],
     ["leaves an old pair when the link is sent alone", { prNumber: 9 }, { prUrl: URL_7 }, {}],
     ["leaves an old link of another repository", { prUrl: CROSS }, { prUrl: CROSS }, {}],

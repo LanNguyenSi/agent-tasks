@@ -168,6 +168,12 @@ it.each(PATCH_WRITERS)("enrolled %s keeps working on an old task whose stored li
   expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
   expect(await f.task()).toMatchObject({ prUrl: CROSS_PR, prNumber: writer === "agent patch" ? 43 : 9, ...(writer === "agent patch" ? { result: "notes" } : { title: "Edited" }) });
 });
+it.each(["human patch", "human status patch"] as const)("enrolled %s judges the link against the override the same write leaves", async writer => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: "acme/other" } });
+  const response = await writePr(writer, { deliverableRepo: null, prUrl: `${PULL}/43` });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ deliverableRepo: null, prUrl: `${PULL}/43`, prNumber: 43 });
+});
 // A task without an enrollment, on PostgreSQL: the repository changes while the
 // request asks GitHub about the PR author, after the link was checked.
 it.each(["nothing", "the project repository", "the task override"])("submit-pr writes only while the repositories are unchanged: %s changes", async change => {
