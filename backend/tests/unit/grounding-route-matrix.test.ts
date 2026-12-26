@@ -193,7 +193,8 @@ it("a work start whose key another request used since its lookup stays refused a
   const before = await snapshot();
   vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
   const response = await app().fetch(request({ status: "in_progress" }));
-  expect(response.status).toBe(409);
+  // The start's own refusal, not the lookup's conflict.
+  expect([response.status, await response.json()]).toEqual([409, { error: "conflict", message: "Task state changed before the request completed" }]);
   // The start's gate events are written ahead of the claim write, as on /start; the claim itself is rolled back.
   const after = await snapshot();
   expect([after.task, after.binding, after.operations]).toEqual([before.task, before.binding, before.operations]);
