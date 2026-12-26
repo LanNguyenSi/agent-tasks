@@ -37,7 +37,10 @@ export type PrLinkTask = {
   project: { githubRepo: string | null };
 };
 
-/** Whether the write sends a PR link or number other than the stored one. */
+/**
+ * Whether the write sets a PR link or number other than the stored one. It
+ * compares text: pass the fields `judgePrLink` returned, not the request's.
+ */
 export function changesPrLink(task: { prUrl: string | null; prNumber: number | null }, fields: PrFields): boolean {
   return (
     (fields.prUrl !== undefined && fields.prUrl !== task.prUrl) ||
@@ -47,11 +50,14 @@ export function changesPrLink(task: { prUrl: string | null; prNumber: number | n
 
 /**
  * The fields with a link that reads as the stored one put back to the stored
- * text: the same link in another spelling is a repeat, not a change.
+ * text: the same link in another spelling is a repeat, not a change. A link
+ * stored in a spelling other than the canonical one is not kept, so sending it
+ * again in another spelling rewrites it.
  */
 export function keepStoredLink<F extends PrFields>(task: { prUrl: string | null }, fields: F): F {
   const { prUrl } = fields;
-  return prUrl && task.prUrl && samePullRequest(prUrl, task.prUrl) ? { ...fields, prUrl: task.prUrl } : fields;
+  const keep = prUrl && task.prUrl && canonicalPrUrl(task.prUrl) === task.prUrl && samePullRequest(prUrl, task.prUrl);
+  return keep ? { ...fields, prUrl: task.prUrl } : fields;
 }
 
 const unreadableUrl = () => refusal(400, "invalid_pr_url", UNREADABLE_PR_URL_MESSAGE);
@@ -135,7 +141,7 @@ export function judgePrLink<F extends PrFields>(
   }
 
   const judged = matchPrNumber(task, fields, effectiveDeliverableRepo({ deliverableRepo }, task.project));
-  if (!judged.ok || !judged.fields.prUrl || judged.fields.prUrl === task.prUrl) return judged;
+  if (!judged.ok || !judged.fields.prUrl) return judged;
   return { ok: true, fields: { ...judged.fields, prUrl: canonicalPrUrl(judged.fields.prUrl) } };
 }
 

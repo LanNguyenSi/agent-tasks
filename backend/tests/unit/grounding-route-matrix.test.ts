@@ -184,12 +184,13 @@ it("enrolled submit-pr of another spelling stores a link an attempt can be issue
   expect(await f.task()).toMatchObject({ prUrl, prNumber });
   await evidence("transition");
 });
-it("enrolled submit-pr repeats a link stored in an old spelling and leaves it", async () => {
+it("enrolled submit-pr of a link stored in an old spelling rewrites it, so an attempt can be issued", async () => {
   const { prUrl, prNumber } = await f.task();
   await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: respelled(prUrl!) } });
   const response = await writePr("submit-pr", { prUrl, prNumber });
   expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
-  expect(await f.task()).toMatchObject({ prUrl: respelled(prUrl!), prNumber });
+  expect(await f.task()).toMatchObject({ prUrl, prNumber });
+  await evidence("transition");
 });
 it("enrolled success PATCH takes the stored link in another spelling as unchanged", async () => {
   const { prUrl } = await f.task();

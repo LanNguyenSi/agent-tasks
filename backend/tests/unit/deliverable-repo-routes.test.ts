@@ -602,11 +602,18 @@ describe("Happy path — deliverableRepo override lets a foreign PR reach done/r
     const res = await makeApp(AGENT).request(`/tasks/${TASK_ID}/finish`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prUrl: FOREIGN_PR_URL }),
+      body: JSON.stringify({ prUrl: `${FOREIGN_PR_URL}/files` }),
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { targetStatus: string };
     expect(body.targetStatus).toBe("review");
+    // The audit entry names the link as it was stored.
+    expect(logAuditEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "task.foreign_pr_linked",
+        payload: expect.objectContaining({ prUrl: FOREIGN_PR_URL, via: "task_finish" }),
+      }),
+    );
   });
 
   it("task_submit_pr links a foreign PR on a deliverableRepo-overridden task", async () => {

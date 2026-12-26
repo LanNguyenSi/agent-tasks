@@ -4058,7 +4058,9 @@ describe("PR link: every writer reads it alike", () => {
     // The same pull request in another spelling is a repeat.
     ["keeps the stored text when another spelling of the link is sent", {}, { prUrl: "https://www.github.com/acme/thing/pull/7/files" }, {}],
     ["keeps the stored text when another letter case of the repository is sent", {}, { prUrl: "https://github.com/ACME/thing/pull/7" }, {}],
-    ["keeps an old spelling when the canonical one is sent", { prUrl: "http://github.com/other/repo/pull/7" }, { prUrl: CROSS }, {}],
+    ["rewrites an old spelling when another one is sent", { prUrl: "http://github.com/acme/thing/pull/7" }, { prUrl: `${URL_7}/files` }, { prUrl: URL_7, prNumber: 7 }],
+    ["leaves an old spelling that is sent as stored", { prUrl: "http://github.com/acme/thing/pull/7" }, { prUrl: "http://github.com/acme/thing/pull/7" }, {}],
+    ["judges the link it rewrites", { prUrl: "http://github.com/other/repo/pull/7" }, { prUrl: CROSS }, "cross_repo_pr_rejected"],
     ["takes another letter case on another host as a new link", { prUrl: OTHER_URL }, { prUrl: "https://ci.example.com/Build/1" }, { prUrl: "https://ci.example.com/Build/1", prNumber: null }],
     ["refuses a number on a project the same write binds by override", { project: UNBOUND }, { deliverableRepo: "acme/other", prUrl: OTHER_URL, prNumber: 9 }, "pr_number_mismatch"],
     ["leaves an old pair when the link is sent alone", { prNumber: 9 }, { prUrl: URL_7 }, {}],

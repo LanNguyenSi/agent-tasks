@@ -567,9 +567,10 @@ for a URL that names no pull request).
 
 **The stored spelling.** A new pull request link is stored as
 `https://github.com/{owner}/{repo}/pull/{number}`, the spelling the readers of
-stored links accept. The stored pull request sent in another spelling is a
-repeat: it is not refused and the stored text stays; to rewrite a link stored
-in another spelling, clear it and set it again.
+stored links accept. That pull request sent in another spelling is a repeat: it
+is not refused and the stored text stays. An older link stored in another
+spelling is rewritten when the pull request is sent again in any spelling but
+the stored one.
 
 **The number belongs to the link.** A new pull request URL sets the number it
 names, a `prNumber` has to be that number (`400 pr_number_mismatch`), and
