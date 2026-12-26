@@ -3,7 +3,7 @@ type: overview
 title: "agent-tasks system architecture"
 description: "Four independently-deployable components around one PostgreSQL store, with a stdio MCP surface as the agent entry point."
 tags: [architecture, backend, frontend, mcp, monorepo]
-timestamp: 2026-12-26T07:31:13Z
+timestamp: 2026-12-26T12:57:46Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -87,16 +87,16 @@ task lookup, the caller's access, durable keyed history, enrollment mode, and
 whether the task's own project is in the configured `creationPolicy` scope. A
 fresh remote merge (task merge, GitHub merge, finish with `autoMerge`) on an
 unenrolled task in that scope returns `409 grounding_enrollment_required`
-(`grounding-task-completion.ts:114`, `routes/grounding-github.ts:142`);
+(`grounding-task-completion.ts:118`, `routes/grounding-github.ts:142`);
 outside it the untouched request reaches the historical handler, with or
-without an operation key (`grounding-task-completion.ts:118`,
+without an operation key (`grounding-task-completion.ts:122`,
 `routes/grounding-github.ts:141`), and an unprovisioned task's PR create
 outside the scope reaches the legacy creator even with a key
 (`routes/grounding-github.ts:95`), which reads it from the `Idempotency-Key`
 header or the body `idempotencyKey`. The historical handlers are unchanged
 except for a target check at their effect boundary: with configuration
 enabled, `performPrMerge` checks the exact repository and PR number right
-before the GitHub merge call (`services/github-merge.ts:157`, shared by the
+before the GitHub merge call (`services/github-merge.ts:164`, shared by the
 GitHub merge route, task merge and the review, self-approve and work
 finishes; the merge reservation of `workflow-gates.md` is taken right after
 that check), and the legacy PR creator and commenter check the repository (and
@@ -117,16 +117,16 @@ requesting task stores included, since an agent can set a task's PR number and
 repository. Everything is read in one statement
 driven by the enrollment and hold tables (`grounding-scope.ts:71`). With
 configuration enabled the three legacy writes are sent with
-`redirect: "manual"` (`backend/src/services/github-merge.ts:176`, `backend/src/routes/github.ts:320`,
+`redirect: "manual"` (`backend/src/services/github-merge.ts:196`, `backend/src/routes/github.ts:320`,
 `backend/src/routes/github.ts:968`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
-followed (`grounding-scope.ts:151`, `services/github-merge.ts:209`,
+followed (`grounding-scope.ts:151`, `services/github-merge.ts:229`,
 `routes/github.ts:335`, `routes/github.ts:981`); the unconfigured app keeps
 fetch's default redirect handling.
 `createApp` hands the check to every request (`backend/src/app.ts:50`,
 `backend/src/app.ts:62`); the unconfigured app hands none, so its handlers run
 no check, and a completion service without its check refuses startup
-(`grounding-task-completion.ts:41`). Every Grounding router checks the
+(`grounding-task-completion.ts:42`). Every Grounding router checks the
 caller's access before any Grounding read or lock: the GitHub create and merge
 routes with the legacy rule (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:130`), so a caller without access gets the legacy

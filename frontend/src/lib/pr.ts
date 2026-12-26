@@ -4,14 +4,20 @@
 // canonical URL instead so a human never has to type it.
 
 /**
- * Extract the pull-request number from a GitHub PR URL, or null when the
- * URL does not contain a `/pull/<n>` segment. Slightly stricter than the
- * backend's task_finish parser (`/\/pull\/(\d+)/`): the number must end the
- * segment, so hand-typed near-misses like `/pull/123abc` are rejected
- * instead of silently truncated.
+ * Extract the pull-request number from a github.com pull-request URL, or null
+ * for any other text. It reads the link as the backend does: the URL parser
+ * names the host, and the path is /{owner}/{repo}/pull/{n}. A link on another
+ * host names no number here, so the form sends none with it.
  */
 export function parsePrNumberFromUrl(url: string): number | null {
-  const match = url.match(/\/pull\/(\d+)(?:$|[/?#])/);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!/^(www\.)?github\.com\.?$/.test(parsed.hostname)) return null;
+  const match = parsed.pathname.match(/^\/[^/%]+\/[^/%]+\/pull\/(\d+)(?:\/|$)/);
   if (!match) return null;
   const n = Number.parseInt(match[1], 10);
   return Number.isSafeInteger(n) && n > 0 ? n : null;

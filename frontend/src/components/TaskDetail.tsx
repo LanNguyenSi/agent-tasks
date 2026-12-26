@@ -525,10 +525,12 @@ function TaskDetailBody({
     try {
       const branchName = editBranchName.trim() || null;
       const prUrl = editPrUrl.trim() || null;
-      // prNumber follows prUrl: derive it when the URL changed, clear it when
-      // the URL was cleared, and leave it untouched when the URL is unchanged
-      // (an agent may have set a number the URL alone does not encode).
+      // prNumber follows prUrl: derive it from a changed github.com link and
+      // clear it when the URL was cleared. Otherwise leave it out: an unchanged
+      // URL keeps the stored number (an agent may have set one the URL alone
+      // does not encode), and for a link on another host the backend decides.
       const prUrlChanged = prUrl !== (task.prUrl ?? null);
+      const prNumber = prUrl ? parsePrNumberFromUrl(prUrl) : null;
       // dueAt follows the date field the same way: absent when the day is the
       // one the stored instant shows, null when cleared, local midnight of the
       // new day otherwise.
@@ -540,9 +542,7 @@ function TaskDetailBody({
         ...(dueAtChanged ? { dueAt: toIsoDateOrNull(editDueAt) } : {}),
         branchName,
         prUrl,
-        ...(prUrlChanged
-          ? { prNumber: prUrl ? parsePrNumberFromUrl(prUrl) : null }
-          : {}),
+        ...(prUrlChanged && (prNumber !== null || prUrl === null) ? { prNumber } : {}),
         templateData: editedTemplateData,
       });
       onUpdate(updated);

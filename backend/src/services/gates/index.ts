@@ -59,6 +59,7 @@ export {
 } from "./pr-repo-matches-project.js";
 export type {
   EffectiveRepoRequirementResult,
+  PrLinkCheckResult,
   PrRepoMatchesProjectResult,
   PrRepoMatchesProjectTask,
 } from "./pr-repo-matches-project.js";

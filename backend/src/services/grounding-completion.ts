@@ -1,4 +1,4 @@
-import { checkPrRepoMatchesProject } from "./gates/pr-repo-matches-project.js";
+import { GroundingPrLinkRefused, judgePrLink, keepStoredLink } from "./pr-fields.js";
 import { clearWork, clearReview } from "./task-claim-fields.js";
 import { readDirectDescriptor, requireDirectActor, resolveDirectGroundingTarget } from "./grounding-direct-context.js";
 import { changesDirectContext, readDirectOperation } from "./grounding-direct-input.js";
@@ -104,13 +104,20 @@ export class GroundingCompletionService {
     if (direct && directResolved) {
       if (remote) badState();
       if (direct.descriptor.endpoint === "patch" && "deliverableRepo" in direct.body && direct.body.deliverableRepo !== undefined && !await this.authority.hasRole(actor, task.projectId, "ADMIN", db)) forbidden();
-      if (success && changesDirectContext(task, direct.body)) mismatch();
-      const pendingTask = direct.descriptor.endpoint === "patch" ? { ...task, ...direct.body } as GroundingTask : task;
-      if ("prUrl" in direct.body && direct.body.prUrl && !checkPrRepoMatchesProject(direct.body.prUrl, pendingTask, task.project).ok) forbidden();
+      if (success && changesDirectContext(task, keepStoredLink(task, direct.body as Record<string, unknown>))) mismatch();
+      let pendingTask = direct.descriptor.endpoint === "patch" ? { ...task, ...direct.body } as GroundingTask : task;
+      // The link and number rule of the REST PATCH; `patched` carries the number it sets.
+      let patched: object = direct.body;
+      if (direct.descriptor.endpoint === "patch") {
+        const link = judgePrLink(task, direct.body as Parameters<typeof judgePrLink>[1], { repeated: "leave", deliverableRepo: pendingTask.deliverableRepo });
+        if (!link.ok) throw new GroundingPrLinkRefused(link);
+        patched = link.fields;
+        pendingTask = { ...pendingTask, ...patched } as GroundingTask;
+      }
       if (direct.descriptor.endpoint === "review" && (direct.body as { action: string }).action !== (success ? "approve" : "request_changes")) badState();
       target = success ? directResolved.target : null;
       if (!direct.force && !directResolved.special) ({ skippedRules, ciHeadSha } = await completionGates(db, pendingTask, actor, directResolved.target, definition, this.authority, false, head));
-      data = { ...(!success && direct.descriptor.endpoint === "patch" ? direct.body : {}), status: directResolved.target.to,
+      data = { ...(!success && direct.descriptor.endpoint === "patch" ? patched : {}), status: directResolved.target.to,
         ...(direct.descriptor.endpoint === "review" ? clearReview : directResolved.terminal ? { ...clearWork, ...clearReview } : isReviewState(def, task.status) && task.status !== directResolved.target.to ? clearReview : {}),
       };
       if (direct.descriptor.endpoint === "patch") {

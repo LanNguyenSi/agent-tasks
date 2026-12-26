@@ -695,15 +695,16 @@ it("a github merge for a task whose project repository is a percent-encoded alia
   await store.db.task.update({ where: { id: u.taskId }, data: { status: "done", prNumber: 42, prUrl: null } });
   await expectEnrollmentRequired(await app(f.service, undefined, emptyScope).fetch(request({ taskId: u.taskId, owner: "decoy", repo: "decoy" }, "/api/github/pull-requests/42/merge", null)));
 });
-it("a task merge whose project repository is not canonical is refused at the effect boundary; a foreign finish PR URL gets the legacy cross-repo refusal", async () => {
+it("a task merge whose project repository is not canonical is refused at the effect boundary; a percent-encoded finish PR URL gets the legacy refusal", async () => {
   const u = await unscopedTask();
   await store.db.project.update({ where: { id: u.projectId }, data: { governanceMode: "AUTONOMOUS" } });
   const a = app(f.service, undefined, emptyScope);
-  // The legacy work finish rejects a PR URL outside the task's repository
-  // before it merges anything, exactly as the unconfigured application does.
+  // The legacy work finish rejects a PR URL it cannot read (a percent-encoded
+  // repository) before it merges anything, exactly as the unconfigured
+  // application does.
   const finish = await sameAsUnconfigured(target => target.fetch(request({ autoMerge: true, prUrl: `https://github.com/acme/${percentAlias(repo)}/pull/9` }, `/api/tasks/${u.taskId}/finish`, null)));
   expect(finish.configured).toEqual(finish.unconfigured);
-  expect(finish.configured).toMatchObject({ status: 400, body: { error: "cross_repo_pr_rejected" } });
+  expect(finish.configured).toMatchObject({ status: 400, body: { error: "invalid_pr_url" } });
   expect(finish.configuredCalls).toEqual([]);
   await store.db.task.update({ where: { id: u.taskId }, data: { status: "done" } });
   await store.db.project.update({ where: { id: u.projectId }, data: { githubRepo: `acme/${repo}/.` } });

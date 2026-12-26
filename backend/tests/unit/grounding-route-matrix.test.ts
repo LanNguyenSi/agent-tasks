@@ -127,6 +127,127 @@ it("N-12 combined specification and success PATCH cannot consume the prior recei
   await evidence("patch"); const before = await snapshot();
   expect((await app().fetch(request({ status: "review", description: "Changed" }, "patch", human))).status).toBe(409); expect(await snapshot()).toEqual(before);
 });
+// The direct writes of an enrolled task read a PR link as the REST writes do.
+const PULL = "https://github.com/acme/repo/pull";
+const CROSS_PR = "https://github.com/other/repo/pull/43";
+const PR_WRITERS = ["agent patch", "human patch", "human status patch", "submit-pr"] as const;
+type PrWriter = typeof PR_WRITERS[number];
+const PATCH_WRITERS = PR_WRITERS.filter(writer => writer !== "submit-pr");
+async function writePr(writer: PrWriter, body: Record<string, unknown>) {
+  if (writer === "submit-pr") return app().fetch(request({ branchName: "branch", ...body }, "submit-pr", token, null));
+  if (writer === "agent patch") return app().fetch(request(body, "patch", token, null));
+  return app().fetch(request(writer === "human status patch" ? { status: "open", ...body } : body, "patch", human));
+}
+/** `stored`: the pair the write leaves; a string is the refusal. */
+const PR_CASES: Array<[string, readonly PrWriter[], Record<string, unknown>, { prUrl: string; prNumber: number | null } | string]> = [
+  ["another repository on the www host", PR_WRITERS, { prUrl: "https://www.github.com/other/repo/pull/43", prNumber: 43 }, "cross_repo_pr_rejected"],
+  ["a github.com link that names no pull request", PR_WRITERS, { prUrl: "https://github.com/acme/repo/issues/43", prNumber: 43 }, "invalid_pr_url"],
+  ["a number that is not the link's", PR_WRITERS, { prUrl: `${PULL}/43`, prNumber: 44 }, "pr_number_mismatch"],
+  ["a sub page of the pull request", PR_WRITERS, { prUrl: `${PULL}/43/files`, prNumber: 43 }, { prUrl: `${PULL}/43`, prNumber: 43 }],
+  ["a new link sent alone", PATCH_WRITERS, { prUrl: `${PULL}/43` }, { prUrl: `${PULL}/43`, prNumber: 43 }],
+  ["a new link on another host sent alone", PATCH_WRITERS, { prUrl: "https://ci.example.com/build/1" }, { prUrl: "https://ci.example.com/build/1", prNumber: null }],
+  ["a number next to a link on another host", PATCH_WRITERS, { prUrl: "https://ci.example.com/build/1", prNumber: 43 }, "pr_number_mismatch"],
+];
+it.each(PR_CASES.flatMap(([name, prWriters, body, expected]) => prWriters.map(writer => ({ name, writer, body, expected }))))("enrolled $writer: $name", async ({ writer, body, expected }) => {
+  const before = await f.task();
+  const response = await writePr(writer, body);
+  const answer = await response.json() as { error?: string; message?: string };
+  const { prUrl, prNumber } = await f.task();
+  if (typeof expected === "string") {
+    expect([response.status, answer.error], JSON.stringify(answer)).toEqual([400, expected]);
+    expect(answer.message).toBeTruthy();
+    expect({ prUrl, prNumber }).toEqual({ prUrl: before.prUrl, prNumber: before.prNumber });
+  } else {
+    expect(response.status, JSON.stringify(answer)).toBe(200);
+    expect({ prUrl, prNumber }).toEqual(expected);
+  }
+});
+it.each(PATCH_WRITERS)("enrolled %s keeps working on an old task whose stored link is of another repository", async writer => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: CROSS_PR, prNumber: writer === "agent patch" ? 43 : 9 } });
+  const response = await writePr(writer, { prUrl: CROSS_PR, ...(writer === "agent patch" ? { result: "notes" } : { title: "Edited" }) });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prUrl: CROSS_PR, prNumber: writer === "agent patch" ? 43 : 9, ...(writer === "agent patch" ? { result: "notes" } : { title: "Edited" }) });
+});
+it.each(["human patch", "human status patch"] as const)("enrolled %s judges the link against the override the same write leaves", async writer => {
+  await store.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: "acme/other" } });
+  const response = await writePr(writer, { deliverableRepo: null, prUrl: `${PULL}/43` });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ deliverableRepo: null, prUrl: `${PULL}/43`, prNumber: 43 });
+});
+// A repeat in another spelling is no change, and a new link is stored as the Grounding readers accept it.
+const respelled = (url: string) => `${url.replace("https://github.com", "http://www.github.com")}/files`;
+it("enrolled submit-pr of another spelling stores a link an attempt can be issued for", async () => {
+  const { prUrl, prNumber } = await f.task();
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: null, prNumber: null } });
+  const response = await writePr("submit-pr", { prUrl: respelled(prUrl!), prNumber });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prUrl, prNumber });
+  await evidence("transition");
+});
+it("enrolled submit-pr of a link stored in an old spelling rewrites it, so an attempt can be issued", async () => {
+  const { prUrl, prNumber } = await f.task();
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: respelled(prUrl!) } });
+  const response = await writePr("submit-pr", { prUrl, prNumber });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prUrl, prNumber });
+  await evidence("transition");
+});
+it("enrolled success PATCH takes the stored link in another spelling as unchanged", async () => {
+  const { prUrl } = await f.task();
+  await evidence("patch");
+  const response = await app().fetch(request({ status: "review", prUrl: respelled(prUrl!) }, "patch", human));
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "review", prUrl });
+});
+it("enrolled agent PATCH that only fills in the number of a repeated link invalidates the attempt", async () => {
+  const { prUrl, prNumber } = await f.task();
+  await evidence("transition");
+  await store.db.task.update({ where: { id: f.taskId }, data: { prNumber: null } });
+  const before = await snapshot();
+  const response = await writePr("agent patch", { prUrl });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ prNumber });
+  expect((await snapshot()).binding!.contextRevision).toBe(before.binding!.contextRevision + 1);
+});
+it("enrolled human status PATCH meets a prPresent edge with the number of the link it sets", async () => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Gated return", isDefault: true, definition: {
+    initialState: "open", states: ["open", "in_progress", "review", "done"].map(name => ({ name, label: name, terminal: name === "done" })),
+    transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "open", requires: ["prPresent"] }, { from: "in_progress", to: "review" }, { from: "review", to: "done" }],
+  } } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: null, prNumber: null } });
+  const response = await writePr("human status patch", { prUrl: `${PULL}/43` });
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "open", prUrl: `${PULL}/43`, prNumber: 43 });
+});
+it.each<[string, (url: string) => string, number]>([
+  ["the bound link in another spelling", respelled, 200],
+  ["another pull request", () => `${PULL}/999`, 409],
+  ["a link that names no pull request", () => "https://github.com/acme/repo/issues/42", 400],
+])("enrolled work finish with %s", async (_name, send, status) => {
+  const { prUrl } = await f.task();
+  const a = app();
+  const issued = await a.fetch(request({ intent: "finish" }, "grounding-attempts", token, null));
+  const challenge = await issued.json() as GroundingChallenge;
+  await a.fetch(request({ session, receipt: f.issuer.receipt(challenge) }, `grounding-attempts/${challenge.attemptId}/receipt`, token, null));
+  const response = await a.fetch(request({ prUrl: send(prUrl!) }, "finish"));
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(status);
+  expect(await f.task()).toMatchObject({ prUrl });
+});
+// A task without an enrollment, on PostgreSQL: the repository changes while the
+// request asks GitHub about the PR author, after the link was checked.
+it.each(["nothing", "the project repository", "the task override"])("submit-pr writes only while the repositories are unchanged: %s changes", async change => {
+  const { id } = await store.db.task.create({ data: { projectId: f.projectId, title: "Unenrolled", status: "in_progress", claimedByAgentId: ids.agent } });
+  const github = vi.fn(async () => {
+    if (change === "the project repository") await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: "acme/moved" } });
+    if (change === "the task override") await store.db.task.update({ where: { id }, data: { deliverableRepo: "acme/moved" } });
+    return new Response(JSON.stringify({ user: { login: "completion" } }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", github);
+  const response = await app().fetch(new Request(`http://localhost/api/tasks/${id}/submit-pr`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ branchName: "branch", prUrl: `${PULL}/43`, prNumber: 43 }) }));
+  expect(github).toHaveBeenCalledTimes(1);
+  expect(response.status, JSON.stringify(await response.clone().json())).toBe(change === "nothing" ? 200 : 409);
+  expect((await store.db.task.findUniqueOrThrow({ where: { id } })).prUrl).toBe(change === "nothing" ? `${PULL}/43` : null);
+});
 const writers = ["title", "description", "templateData", "branchName", "prUrl", "prNumber", "deliverableRepo", "labels", "agent-patch", "respec", "submit-pr"] as const;
 async function write(writer: typeof writers[number]) {
   // A new deliverableRepo is stored only when the admin's GitHub token reads it.
@@ -137,6 +258,8 @@ async function write(writer: typeof writers[number]) {
 it.each(writers)("N-06 %s mutation after upload atomically invalidates", async writer => {
   await evidence("transition");
   if (writer === "respec") await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
+  // A number on its own has to be the one of the stored link.
+  if (writer === "prNumber") await store.db.task.update({ where: { id: f.taskId }, data: { prUrl: "https://github.com/acme/repo/pull/43" } });
   const before = await snapshot(); const response = await write(writer); expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
   const after = await snapshot(); expect(after.binding!.activeAttemptId).toBeNull(); expect(after.binding!.contextRevision).toBe(before.binding!.contextRevision + 1); expect(after.attempts[0].state).toBe("SUPERSEDED");
   expect(await store.db.auditLog.count({ where: { projectId: f.projectId, action: "project.grounding.context_mutated" } })).toBe(1);
@@ -450,7 +573,8 @@ it("force replay checks current admin rights", async () => {
 });
 it("nonpositive PATCH cannot link a foreign PR alongside a status disposition", async () => {
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "backlog", claimedByAgentId: null } }); const before = await snapshot();
-  expect((await app().fetch(request({ status: "abandoned", prUrl: "https://github.com/foreign/repo/pull/2" }, "patch", human, null))).status).toBe(403); expect(await snapshot()).toEqual(before);
+  const response = await app().fetch(request({ status: "abandoned", prUrl: "https://github.com/foreign/repo/pull/2" }, "patch", human, null));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([400, "cross_repo_pr_rejected"]); expect(await snapshot()).toEqual(before);
 });
 
 // Observe a real PostgreSQL parent-lock wait inside the intended transaction,

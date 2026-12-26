@@ -22,6 +22,7 @@ const ACTOR: Actor = { type: "agent", tokenId: "agent-1", teamId: "team-1", user
 const TASK: MergeTask = {
   id: "task-1",
   prNumber: 42,
+  prUrl: null,
   deliverableRepo: null,
   project: { id: "proj-1", teamId: "team-1", githubRepo: "acme/thing" },
 };
