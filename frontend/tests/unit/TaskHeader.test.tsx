@@ -87,6 +87,7 @@ function renderHeader(
       user={me}
       variant="modal"
       isEditing={false}
+      canWrite
       advanceBusy={advanceBusy}
       onStartEditing={vi.fn()}
       onAdvance={onAdvance}
@@ -444,6 +445,7 @@ describe("TaskHeader breadcrumb board links", () => {
         projectName="Backend"
         backHref={overrides.backHref}
         isEditing={false}
+        canWrite
         advanceBusy={false}
         onStartEditing={vi.fn()}
         onAdvance={vi.fn()}

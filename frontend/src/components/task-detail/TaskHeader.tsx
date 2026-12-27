@@ -70,15 +70,17 @@ interface TaskHeaderProps {
    * when absent that crumb is not rendered. Page context only. */
   backHref?: string | null;
   isEditing: boolean;
+  /** True for a human with project write access. Without it the header shows
+   * only the status chip: every action here calls a write route. */
+  canWrite: boolean;
   advanceBusy: boolean;
   onStartEditing: () => void;
   onAdvance: (action: AdvanceAction) => void;
   /** Opens the delete task confirm dialog */
   onDeleteRequest: () => void;
   /** Promotes a backlog task (PATCH status "open"). Only rendered/called
-   * when task.status === "backlog"; visible unconditionally like Edit and
-   * Delete above — the server enforces the write-tier gate, the UI doesn't
-   * pre-check it. */
+   * when task.status === "backlog" and, like Edit and Delete, only with
+   * write access; the server enforces the same gate. */
   onPromote: () => void;
   /** Opens the discard confirm dialog for a backlog task (PATCH status
    * "abandoned" on confirm, see TaskDetail's onDiscardRequest handler). */
@@ -120,6 +122,7 @@ export default function TaskHeader({
   projectId,
   backHref,
   isEditing,
+  canWrite,
   advanceBusy,
   onStartEditing,
   onAdvance,
@@ -218,7 +221,7 @@ export default function TaskHeader({
     hint: string | undefined;
   }
   const transitions: TransitionDef[] = [];
-  if (!isEditing) {
+  if (!isEditing && canWrite) {
     if (
       task.status === "open" &&
       !task.claimedByUserId &&
@@ -324,7 +327,7 @@ export default function TaskHeader({
         {/* Backlog Promote/Discard: same slot as the gated transition
             buttons above, since a backlog task has no workflow transitions
             of its own. */}
-        {!isEditing && task.status === "backlog" && (
+        {!isEditing && canWrite && task.status === "backlog" && (
           <>
             <button
               type="button"
@@ -349,7 +352,7 @@ export default function TaskHeader({
 
         {/* Open task: move it back out of the claimable pool. Disabled with a
             visible reason while anyone holds a work or review claim. */}
-        {!isEditing && task.status === "open" && (
+        {!isEditing && canWrite && task.status === "open" && (
           <>
             <button
               type="button"
@@ -366,7 +369,7 @@ export default function TaskHeader({
         )}
 
         {/* Review state: scroll affordance (view mode only) */}
-        {!isEditing && task.status === "review" && (
+        {!isEditing && canWrite && task.status === "review" && (
           <button
             type="button"
             className="td-btn-transition"
@@ -378,7 +381,7 @@ export default function TaskHeader({
         )}
 
         {/* Right-aligned: Edit + overflow menu (view mode) */}
-        {!isEditing && (
+        {!isEditing && canWrite && (
           <div className="td-head-right">
             <button
               type="button"

@@ -97,6 +97,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
   it("does not render the button when aiHelpersEnabled is false/omitted", () => {
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -113,6 +114,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
   it("does not render the button when aiHelpersEnabled is true but taskId is omitted", () => {
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         description="Old description"
         aiHelpersEnabled
@@ -130,6 +132,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
     });
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -145,6 +148,23 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
     expect(await screen.findByRole("dialog", { name: "Suggested rewrite" })).toBeInTheDocument();
   });
 
+  it("offers no Apply once write access is gone, also for a suggestion already open", async () => {
+    apiMocks.suggestTaskRewrite.mockResolvedValue({ suggestion: "New.", changedSignals: [] });
+    const props = {
+      confidence: makeConfidence(),
+      taskId: "task-1",
+      aiHelpersEnabled: true,
+      onUpdate: vi.fn(),
+      onError: vi.fn(),
+    };
+    const { rerender } = render(<ImprovementPanel {...props} canWrite />);
+    await userEvent.click(screen.getByRole("button", { name: "Suggest improvement" }));
+    expect(await screen.findByRole("button", { name: "Apply" })).toBeInTheDocument();
+
+    rerender(<ImprovementPanel {...props} canWrite={false} />);
+    expect(screen.queryByRole("button", { name: "Apply" })).not.toBeInTheDocument();
+  });
+
   it("shows the before/after diff and the changed-signal codes in the modal", async () => {
     apiMocks.suggestTaskRewrite.mockResolvedValue({
       suggestion: "New description with acceptance criteria.",
@@ -152,6 +172,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
     });
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -180,6 +201,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
 
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -207,6 +229,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
     });
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -228,6 +251,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
     apiMocks.suggestTaskRewrite.mockRejectedValue(new Error("Project has not enabled AI helpers"));
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -250,6 +274,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
     apiMocks.suggestTaskRewrite.mockRejectedValueOnce(new Error("Project has not enabled AI helpers"));
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"
@@ -285,6 +310,7 @@ describe("ImprovementPanel — Suggest improvement (M4 LLM rewrite)", () => {
 
     render(
       <ImprovementPanel
+        canWrite
         confidence={makeConfidence()}
         taskId="task-1"
         description="Old description"

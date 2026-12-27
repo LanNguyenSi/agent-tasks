@@ -14,6 +14,9 @@ interface CommentListProps {
    * dialog, 2 on the task page). Passed straight to <Markdown> so headings an
    * author wrote in a comment rank below that section title. */
   sectionLevel: number;
+  /** True for a human with project write access; without it no comment has a
+   * delete control, also not an own one. */
+  canWrite: boolean;
   /** Called when the user confirms a delete for the given comment. */
   onConfirmDelete: (commentId: string) => void;
 }
@@ -22,6 +25,7 @@ export default function CommentList({
   comments,
   user,
   sectionLevel,
+  canWrite,
   onConfirmDelete,
 }: CommentListProps) {
   if (comments.length === 0) return null;
@@ -73,7 +77,7 @@ export default function CommentList({
               >
                 {formatRelativeTime(comment.createdAt)}
               </span>
-              {isOwn && (
+              {isOwn && canWrite && (
                 <span className="td-comment-actions">
                   <InlineConfirmDelete
                     onConfirm={() => onConfirmDelete(comment.id)}

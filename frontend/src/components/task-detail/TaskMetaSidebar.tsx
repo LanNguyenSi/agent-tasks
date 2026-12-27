@@ -33,6 +33,10 @@ interface TaskMetaSidebarProps {
   confidenceTier?: ConfidenceTier;
   onRelease: () => void;
   claimBusy: boolean;
+  /** True for a human with project write access. Without it no control for
+   * another actor's claim renders; releasing an own claim needs no write
+   * access and stays. Defaults to false. */
+  canWrite?: boolean;
   /** True for a human who is a team ADMIN or a per-project PROJECT_ADMIN.
    * Gates the admin claim-release controls below (see TaskHeader's
    * isProjectAdmin doc for the same derivation). */
@@ -121,6 +125,7 @@ export default function TaskMetaSidebar({
   confidenceTier,
   onRelease,
   claimBusy,
+  canWrite = false,
   isProjectAdmin,
   onAdminRelease,
   adminReleaseBusy,
@@ -247,7 +252,7 @@ export default function TaskMetaSidebar({
                     above only ever covers the current human's own claim).
                     Shown DISABLED with a reason to non-admins rather than
                     hidden, so the boundary is visible, not a dead end. */}
-                {!isOwnTask && (
+                {!isOwnTask && canWrite && (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -294,19 +299,21 @@ export default function TaskMetaSidebar({
                 <span>{getReviewerLabel(task)}</span>
                 {/* Disabled-with-reason for non-admins, mirroring the work
                     claim + status-override controls (never hidden). */}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setAdminReleaseConfirm("review")}
-                  disabled={!isProjectAdmin || adminReleaseBusy}
-                  title={
-                    isProjectAdmin
-                      ? "Release this review claim as a project admin"
-                      : "Only project admins can release another actor's claim"
-                  }
-                >
-                  Release
-                </Button>
+                {canWrite && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setAdminReleaseConfirm("review")}
+                    disabled={!isProjectAdmin || adminReleaseBusy}
+                    title={
+                      isProjectAdmin
+                        ? "Release this review claim as a project admin"
+                        : "Only project admins can release another actor's claim"
+                    }
+                  >
+                    Release
+                  </Button>
+                )}
                 {canReassign && (
                   <ClaimReassignPicker
                     taskId={task.id}

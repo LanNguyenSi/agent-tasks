@@ -21,6 +21,7 @@ A person joins a team only by consent: a team Admin's "add member" creates an in
 | Sync GitHub project (create and update) | yes | yes | yes | no |
 | Sync one project (`POST /api/projects/:id/sync`; needs project write access, so a `PROJECT_VIEWER` is refused) | yes | yes | yes | no |
 | Delete a task attachment (`DELETE /api/tasks/:id/attachments/:attachmentId`; needs project write access, so a `PROJECT_VIEWER` is refused also for their own upload) | yes# | yes# | yes | no |
+| Ask for a rewrite suggestion (`POST /api/tasks/:id/suggest-rewrite`; needs project write access, so a `PROJECT_VIEWER` is refused; a project without AI helpers answers 404 first) | yes | yes | yes | yes* |
 | Remove stale projects during a sync (the prune of `POST /api/teams/:id/sync`) | no | no | yes | no |
 | Create task | yes | yes | yes | yes* |
 | Claim task | yes | yes | yes | yes* |

@@ -165,7 +165,7 @@ describe("the other views that show a date (west of UTC)", () => {
       createdByUser: { id: "u-1", login: "lan", name: "Lan", avatarUrl: null },
     } as unknown as TaskArtifactMeta;
     render(
-      <TaskArtifactsSection taskId="t-1" initial={[artifact]} user={null} onError={() => {}} />,
+      <TaskArtifactsSection taskId="t-1" initial={[artifact]} user={null} canWrite onError={() => {}} />,
     );
     await userEvent.click(screen.getByRole("button", { name: /Artifacts/ }));
     expect(await screen.findByText(/October 25, 2026 at 12:00\sAM/)).toBeInTheDocument();

@@ -82,6 +82,7 @@ const baseProps = {
   templateFields: null,
   confidenceThreshold: 60,
   enforcementMode: null,
+  isProjectWrite: true,
   onUpdate: () => {},
   onDelete: () => {},
   onClose: () => {},

@@ -91,6 +91,7 @@ function props(over: Record<string, unknown> = {}) {
     templateFields: null,
     confidenceThreshold: 60,
     enforcementMode: null,
+    isProjectWrite: true,
     isProjectAdmin: false,
     onUpdate: vi.fn(),
     onDelete: vi.fn(),

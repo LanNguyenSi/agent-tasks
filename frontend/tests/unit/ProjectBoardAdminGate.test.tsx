@@ -116,7 +116,7 @@ const CASES: Array<[string, string, boolean | undefined, boolean, boolean]> = [
 
 describe("board task modal admin gate: canAdmin wins, accessRole is the fallback", () => {
   for (const [label, role, canAdmin, admin, write] of CASES) {
-    it(`${label}: ${admin ? "Change status offered" : "Change status disabled"}, ${write ? "upload offered" : "no upload"}`, async () => {
+    it(`${label}: ${admin ? "Change status offered" : write ? "Change status disabled" : "no overflow menu"}, ${write ? "upload offered" : "no upload"}`, async () => {
       vi.mocked(getProject).mockResolvedValue(project(role, canAdmin));
       render(
         <ToastProvider>
@@ -132,6 +132,12 @@ describe("board task modal admin gate: canAdmin wins, accessRole is the fallback
       const upload = screen.queryByRole("button", { name: "Upload an attachment" });
       if (write) expect(upload).toBeInTheDocument();
       else expect(upload).not.toBeInTheDocument();
+      // Without write access the header has no overflow menu at all.
+      if (!write) {
+        expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+        expect(getEffectiveWorkflow).not.toHaveBeenCalled();
+        return;
+      }
       await userEvent.click(await screen.findByRole("button", { name: "More actions" }));
 
       if (admin) {

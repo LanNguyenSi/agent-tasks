@@ -68,6 +68,7 @@ function renderSidebar(
       confidenceScore={null}
       onRelease={vi.fn()}
       claimBusy={false}
+      canWrite
       isProjectAdmin={overrides.isProjectAdmin ?? false}
       onAdminRelease={onAdminRelease}
       adminReleaseBusy={overrides.adminReleaseBusy ?? false}
@@ -326,6 +327,7 @@ describe("TaskMetaSidebar confidence tier", () => {
         confidenceTier={tier}
         onRelease={vi.fn()}
         claimBusy={false}
+        canWrite
         isProjectAdmin={false}
         onAdminRelease={vi.fn().mockResolvedValue(true)}
         adminReleaseBusy={false}

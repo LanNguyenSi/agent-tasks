@@ -102,6 +102,10 @@ export interface ImprovementPanelProps {
    *  button. False/omitted hides the button entirely (the endpoint itself
    *  also 404s in that case; this just avoids showing a dead control). */
   aiHelpersEnabled?: boolean;
+  /** True for a human with project write access. The suggestion is a paid
+   *  model call the endpoint refuses without it, and applying one is a task
+   *  edit, so neither control renders otherwise. */
+  canWrite?: boolean;
   /** Called with the updated task after a suggestion is applied via the
    *  existing PATCH /tasks/:id route -- same callback TaskDetail already
    *  passes to its other mutating actions. Optional for the same reason as
@@ -115,6 +119,7 @@ export default function ImprovementPanel({
   taskId = "",
   description = null,
   aiHelpersEnabled = false,
+  canWrite = false,
   onUpdate = () => {},
   onError = () => {},
 }: ImprovementPanelProps) {
@@ -221,7 +226,7 @@ export default function ImprovementPanel({
               (an empty path segment). aiHelpersEnabled alone was not a
               sufficient guard for callers that render this panel before a
               task id is known. */}
-          {aiHelpersEnabled && taskId && (
+          {canWrite && aiHelpersEnabled && taskId && (
             <div className="ip-section ip-rewrite-row">
               <Button
                 type="button"
@@ -293,7 +298,7 @@ export default function ImprovementPanel({
         </div>
       )}
 
-      {suggestion && (
+      {canWrite && suggestion && (
         <Modal
           open
           onClose={() => setSuggestion(null)}
