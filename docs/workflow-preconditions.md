@@ -146,6 +146,18 @@ answer `409 bad_state`, write nothing and take no claim. The way out is an
 explicit transition (`POST /api/tasks/:id/transition`) with its own rules. On a
 task enrolled in Grounding a human makes that transition.
 
+A work start keeps an agent to one active claim. `task_start`, an agent's work start on
+`/transition` and the deprecated `POST /api/tasks/:id/claim` answer `409
+already_claimed`, naming the held claim in `activeClaim`, while the agent has an
+active work or review claim on another task; humans are exempt. The rule is
+asked again inside the transaction that writes the work claim, so of two work
+starts of one agent sent at the same moment, for any two tasks, at most one
+takes a claim. The other answers `409 already_claimed`, or `409
+claim_write_conflict` when the database kept refusing its transaction before the
+rule could be asked; it wrote nothing, and a repeat answers `already_claimed`.
+On a small, fresh installation agents that start at the same moment can get the
+retryable `409 claim_write_conflict`.
+
 The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish
 edge, and `task_advance` (`POST /api/tasks/:id/advance`) on the forward edge

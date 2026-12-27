@@ -1769,7 +1769,7 @@ export const openApiSpec = {
       post: {
         tags: ["Tasks"],
         summary: "Claim task",
-        description: "Agent tokens require scope: tasks:claim. Claimed task is moved to in_progress. Two gates can return 422: (1) confidence — task description incomplete for agent claiming (use ?force=true to bypass); (2) workflow preconditions — branchPresent/prPresent/ciGreen/prMerged rules on the open→in_progress transition of the project's workflow (no force bypass here; use /tasks/:id/start with force=true + forceReason when a bypass is required).",
+        description: "Agent tokens require scope: tasks:claim. Claimed task is moved to in_progress. An agent holds at most one active claim: while it holds one on another task the call answers 409 already_claimed with the same body as /tasks/:id/start (humans are exempt). Two gates can return 422: (1) confidence — task description incomplete for agent claiming (use ?force=true to bypass); (2) workflow preconditions — branchPresent/prPresent/ciGreen/prMerged rules on the open→in_progress transition of the project's workflow (no force bypass here; use /tasks/:id/start with force=true + forceReason when a bypass is required).",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1815,7 +1815,7 @@ export const openApiSpec = {
             },
           },
           "409": {
-            description: "Task already claimed; (merge_in_progress) a pull request merge holds the task; (bad_state) the task is in backlog or not in the workflow's initial state, or the caller holds the review claim in a project that requires a distinct reviewer",
+            description: "Task already claimed; (already_claimed) the calling agent holds an active claim on another task, named in activeClaim; (claim_write_conflict) competing writers won, nothing was written, repeat the call; (merge_in_progress) a pull request merge holds the task; (bad_state) the task is in backlog or not in the workflow's initial state, or the caller holds the review claim in a project that requires a distinct reviewer",
             content: {
               "application/json": {
                 schema: { oneOf: [{ $ref: "#/components/schemas/ErrorResponse" }, { $ref: "#/components/schemas/MergeInProgressResponse" }] },
