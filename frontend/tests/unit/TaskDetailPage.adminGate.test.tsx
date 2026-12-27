@@ -5,6 +5,9 @@
  * GET /projects/:id wins when the server sent a boolean (a team member with a
  * PROJECT_ADMIN grant reports `accessRole: HUMAN_MEMBER`); `accessRole` decides
  * only when `canAdmin` is absent (older backend).
+ *
+ * The write gate (`isProjectWrite`) follows `accessRole`: every role but
+ * PROJECT_VIEWER writes.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
@@ -32,8 +35,11 @@ vi.mock("../../src/lib/api", async () => {
 });
 
 vi.mock("../../src/components/TaskDetail", () => ({
-  default: (props: { isProjectAdmin?: boolean }) => (
-    <div className="td-page">admin:{String(props.isProjectAdmin)}</div>
+  default: (props: { isProjectAdmin?: boolean; isProjectWrite?: boolean }) => (
+    <div className="td-page">
+      <span>admin:{String(props.isProjectAdmin)}</span>
+      <span>write:{String(props.isProjectWrite)}</span>
+    </div>
   ),
 }));
 
@@ -73,21 +79,24 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-const CASES: Array<[string, string, boolean | undefined, boolean]> = [
-  ["canAdmin true, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", true, true],
-  ["canAdmin true, accessRole ADMIN", "ADMIN", true, true],
-  ["canAdmin false, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", false, false],
-  ["canAdmin false, accessRole ADMIN (canAdmin wins)", "ADMIN", false, false],
-  ["canAdmin absent, accessRole ADMIN (fallback)", "ADMIN", undefined, true],
-  ["canAdmin absent, accessRole HUMAN_MEMBER (fallback)", "HUMAN_MEMBER", undefined, false],
+const CASES: Array<[string, string, boolean | undefined, boolean, boolean]> = [
+  ["canAdmin true, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", true, true, true],
+  ["canAdmin true, accessRole ADMIN", "ADMIN", true, true, true],
+  ["canAdmin false, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", false, false, true],
+  ["canAdmin false, accessRole ADMIN (canAdmin wins)", "ADMIN", false, false, true],
+  ["canAdmin absent, accessRole ADMIN (fallback)", "ADMIN", undefined, true, true],
+  ["canAdmin absent, accessRole HUMAN_MEMBER (fallback)", "HUMAN_MEMBER", undefined, false, true],
+  ["canAdmin false, accessRole PROJECT_VIEWER", "PROJECT_VIEWER", false, false, false],
+  ["canAdmin false, accessRole PROJECT_CONTRIBUTOR", "PROJECT_CONTRIBUTOR", false, false, true],
 ];
 
 describe("/tasks/[id] admin gate", () => {
-  for (const [label, role, canAdmin, admin] of CASES) {
-    it(`${label}: ${admin ? "admin controls on" : "admin controls off"}`, async () => {
+  for (const [label, role, canAdmin, admin, write] of CASES) {
+    it(`${label}: ${admin ? "admin controls on" : "admin controls off"}, ${write ? "write on" : "write off"}`, async () => {
       vi.mocked(getProject).mockResolvedValue(project(role, canAdmin));
       render(<TaskDetailPage />);
       await screen.findByText(`admin:${admin}`);
+      expect(screen.getByText(`write:${write}`)).toBeInTheDocument();
       // The workflow edges are fetched for admins only.
       if (admin) {
         await waitFor(() => expect(getEffectiveWorkflow).toHaveBeenCalledWith("proj-1"));

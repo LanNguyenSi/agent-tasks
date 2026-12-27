@@ -105,6 +105,12 @@ describe("TaskAttachmentsSection rendering", () => {
     expect(screen.queryByRole("button", { name: "Delete notes.txt" })).not.toBeInTheDocument();
   });
 
+  it("offers a writer the upload button and the file input on a task without attachments", async () => {
+    const { container } = await renderExpanded({ initial: [] });
+    expect(screen.getByRole("button", { name: "Upload an attachment" })).toBeInTheDocument();
+    expect(container.querySelector('input[type="file"]')).not.toBeNull();
+  });
+
   it("shows Delete for all when canManageAll is true", async () => {
     await renderExpanded({ canManageAll: true });
     expect(screen.getByRole("button", { name: "Delete notes.txt" })).toBeInTheDocument();

@@ -68,6 +68,12 @@ describe("requireProjectWrite", () => {
     },
   );
 
+  it("admits a team member who also holds a PROJECT_VIEWER share (the team role wins)", async () => {
+    getUserRoleInTeamMock.mockResolvedValue("HUMAN_MEMBER");
+    getUserRoleInProjectMock.mockResolvedValue("PROJECT_VIEWER");
+    expect(await requireProjectWrite(human, "proj-1")).toBe(true);
+  });
+
   it("admits an agent in the owning team (scope-gated elsewhere)", async () => {
     // hasProjectAccess short-circuits true for an agent whose token team
     // owns the project, so requireProjectWrite admits it.

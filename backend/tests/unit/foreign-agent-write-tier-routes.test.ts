@@ -264,6 +264,12 @@ const SIGNED_IN_STRANGERS = [
   { route: attachmentDelete, message: NO_ACCESS },
 ];
 
+/** An agent token is refused on both user-only routes, whatever its creator's project role. */
+const AGENT_REFUSALS = [
+  { route: projectSync, message: "Agents cannot trigger project sync" },
+  { route: attachmentDelete, message: "Agents cannot delete attachments" },
+];
+
 /** Routes that check the write tier again on the locked row before they write. */
 const LOCKED_WRITES: Route[] = [
   byName("creator-abandon"),
@@ -415,12 +421,13 @@ describe.each(MOUNTS)("$mount", ({ asApp }) => {
     expect(db.writes).toEqual([]);
   });
 
-  it("an agent token is refused on project sync before any role is read", async () => {
+  it.each(AGENT_REFUSALS)("an agent token is refused on $route.name before any role is read", async ({ route, message }) => {
     db.projectRole = "PROJECT_ADMIN";
-    const res = await call(SAME_TEAM, projectSync, asApp);
+    const res = await call(SAME_TEAM, route, asApp);
     expect(res.status).toBe(403);
-    expect(JSON.parse(res.text)).toMatchObject({ message: "Agents cannot trigger project sync" });
+    expect(JSON.parse(res.text)).toMatchObject({ message });
     expect(db.writes).toEqual([]);
+    expect(unlinkMock).not.toHaveBeenCalled();
   });
 
   it.each(HAND_BACK_ROUTES)("foreign-team token, creator PROJECT_VIEWER: $name, enrolled $enrolled, answers $status", async (route) => {
