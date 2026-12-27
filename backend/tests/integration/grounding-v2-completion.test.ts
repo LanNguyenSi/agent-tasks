@@ -205,6 +205,18 @@ it.each([
   expect(await f.task()).toMatchObject(pin);
 });
 
+it.each([
+  { write: "abandon by a human lock holder", endpoint: "abandon", body: {}, holder: ids.user, lock: null, pin: UNPINNED },
+  { write: "forced review-to-review move", endpoint: "transition", body: { status: "review", force: true, forceReason: "keep the review" }, holder: ids.user, lock: ids.user, pin: PIN },
+])("grounded $write and the record of the reviewed head", async ({ endpoint, body, holder, lock, pin }) => {
+  const definition = defaultWorkflowDefinition(); definition.transitions.push({ from: "review", to: "review" });
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Review self-loop", isDefault: true, definition: definition as object } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByUserId: holder, ...PIN } });
+  const session = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
+  const response = await app().fetch(request(body, endpoint, "operation", session)); expect(response.status).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "review", reviewClaimedByUserId: lock, ...pin });
+});
+
 it("a grounded reopening of a finished task ends the record of the reviewed head", async () => {
   await store.db.workflow.create({ data: { projectId: f.projectId, name: "Reopenable", isDefault: true, definition: REOPENABLE } });
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, ...PIN } });

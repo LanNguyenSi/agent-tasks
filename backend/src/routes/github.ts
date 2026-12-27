@@ -663,8 +663,8 @@ githubRouter.post(
     // transition handler — instead of being duplicated here where the
     // actor is always an agent and can never satisfy `isProjectAdmin`.
     // Without a held review lock that move is the approval that records the
-    // pull request head, read with the admin's own GitHub connection and merge
-    // consent; without them the merge is refused (`reviewed_head_unknown`).
+    // pull request head, read with the admin's own GitHub connection; without
+    // one the merge is refused (`reviewed_head_unknown`).
     const definition = await resolveEffectiveDefinition(task, prisma);
     const statusGate = checkTaskStatusForMerge(task, definition);
     if (!statusGate.ok) {
