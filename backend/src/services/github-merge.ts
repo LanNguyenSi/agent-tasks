@@ -30,6 +30,11 @@
  * task's PR number has to be the reviewed one, and the reviewed head goes to
  * GitHub as `sha`. GitHub then compares it with the head at the moment of the
  * merge; a second read here would leave a window between the read and the merge.
+ *
+ * GitHub compares `sha` only while the pull request is open. For a merged one
+ * it answers like the first call, with 200 and the merge commit, whatever `sha`
+ * says, so a repeated merge is a success and the binding to the reviewed head
+ * holds for the open pull request.
  */
 import { findDelegationUser } from "./github-delegation.js";
 import { logAuditEvent } from "./audit.js";
@@ -50,6 +55,10 @@ export interface MergeTask extends Partial<ReviewPin> {
   /** The link the merge relies on: the one the request names, else the stored one. */
   prUrl: string | null;
   deliverableRepo?: string | null;
+  /** The task is in a terminal state of its workflow. */
+  finished?: boolean;
+  /** The merge commit a merge through agent-tasks recorded on the task. */
+  autoMergeSha?: string | null;
   project: {
     id: string;
     teamId: string;
@@ -58,7 +67,8 @@ export interface MergeTask extends Partial<ReviewPin> {
 }
 
 export type MergeResult =
-  | { ok: true; sha: string | null; alreadyMerged: boolean }
+  /** `alreadyMerged` is false here: GitHub answers a repeat like the first merge. */
+  | { ok: true; sha: string; alreadyMerged: false }
   | (ReviewPinRefusal & { retryAfterSeconds?: undefined; outcomeUnknown?: undefined })
   | {
       ok: false;
@@ -249,28 +259,6 @@ export async function performPrMerge(
     const ghError = (await ghResponse.json().catch(() => ({ message: "Unknown GitHub error" }))) as {
       message?: string;
     };
-
-    // 405 "already been merged" is idempotent success.
-    if (ghResponse.status === 405 && ghError.message?.includes("already been merged")) {
-      void logAuditEvent({
-        action: "github.pr_merged",
-        actorId: delegationUser.userId,
-        projectId: task.project.id,
-        taskId: task.id,
-        payload: {
-          agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
-          delegatedUserId: delegationUser.userId,
-          delegatedUserLogin: delegationUser.login,
-          owner,
-          repo,
-          prNumber,
-          mergeMethod,
-          sha: null,
-          alreadyMerged: true,
-        },
-      });
-      return { ok: true, sha: null, alreadyMerged: true };
-    }
 
     // Genuine failure.
     void logAuditEvent({

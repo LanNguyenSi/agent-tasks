@@ -1454,14 +1454,19 @@ describe("DELETE /tasks/:id while a merge holds the task", () => {
 // ---------------------------------------------------------------------------
 // A merge is bound to the pull request and head the review was for. Here the
 // REAL `performPrMerge` runs against a small GitHub: it reports the head of a
-// pull request and, as GitHub documents for the merge call, answers 409 when
-// the `sha` it is sent is not that head.
+// pull request and answers the merge call as GitHub does. While the pull
+// request is open, a `sha` that is not its head is a 409. Once it is merged,
+// every merge call answers 200 with `merged: true` and the merge commit, also
+// with another or no `sha` (measured against the REST API).
 // ---------------------------------------------------------------------------
 
 describe("a merge is bound to the reviewed pull request and its head", () => {
   const HEAD = "a".repeat(40);
   const PUSHED = "b".repeat(40);
   const PIN_CLEARED = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null };
+  const MERGE_COMMIT = "f".repeat(40);
+  /** The body of a 200, the same for the call that merges and for a repeat. */
+  const MERGED_ANSWER = { sha: MERGE_COMMIT, merged: true, message: "Pull Request successfully merged" };
   /** The heads GitHub reports, by PR number. */
   let heads: Record<number, string>;
   let merged: Set<number>;
@@ -1476,6 +1481,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   let mergeAnswer: { status: number; message: string } | null;
   /** Runs once while GitHub answers the next head read. */
   let duringHeadRead: (() => Promise<unknown>) | null;
+  /** Runs once while GitHub answers the next call that merges or repeats a merge. */
+  let duringMerge: (() => Promise<unknown>) | null;
   let agent: Actor;
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -1493,6 +1500,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     reads = 0;
     readAs = [];
     duringHeadRead = null;
+    duringMerge = null;
     mergeAnswer = null;
     connected = new Set([authorId, reviewerId, reviewer2Id, adminId]);
     for (const userId of connected) await setOwnConnection(userId, true);
@@ -1527,10 +1535,12 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       const { sha } = JSON.parse(String(init?.body)) as { sha?: string };
       puts.push({ prNumber, ...(sha ? { sha } : {}) });
       if (mergeAnswer) return json(mergeAnswer.status, { message: mergeAnswer.message });
-      if (merged.has(prNumber)) return json(405, { message: "Pull Request has already been merged" });
-      if (sha && sha !== heads[prNumber]) return json(409, { message: "Head branch was modified. Review and try the merge again." });
+      if (!merged.has(prNumber) && sha && sha !== heads[prNumber]) return json(409, { message: "Head branch was modified. Review and try the merge again." });
       merged.add(prNumber);
-      return json(200, { sha: "f".repeat(40), message: "merged", merged: true });
+      const run = duringMerge;
+      duringMerge = null;
+      if (run) await run();
+      return json(200, MERGED_ANSWER);
     });
   });
   afterEach(() => {
@@ -1761,10 +1771,11 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
         return removeReviewerFromProject();
       },
     },
-    { end: "/transition reopening the finished task", run: async (id: string) => { await finishReopenable(id); return post(admin, `/tasks/${id}/transition`, { status: "open" }); } },
-    { end: "PATCH reopening the finished task", run: async (id: string) => { await finishReopenable(id); return send(admin, "PATCH", `/tasks/${id}`, { status: "open" }); } },
+    { end: "/transition reopening the finished task", reopens: true, run: async (id: string) => { await finishReopenable(id); return post(admin, `/tasks/${id}/transition`, { status: "open" }); } },
+    { end: "PATCH reopening the finished task", reopens: true, run: async (id: string) => { await finishReopenable(id); return send(admin, "PATCH", `/tasks/${id}`, { status: "open" }); } },
     {
       end: "PATCH restoring an abandoned task",
+      reopens: true,
       run: async (id: string) => {
         await db.task.update({ where: { id }, data: { ...unlocked, status: "abandoned", claimedByUserId: null, claimedAt: null } });
         return send(admin, "PATCH", `/tasks/${id}`, { status: "open" });
@@ -1772,15 +1783,17 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     },
     {
       end: "/release of a work claim left on a finished task",
+      reopens: true,
       run: async (id: string) => {
         await db.task.update({ where: { id }, data: { ...unlocked, status: "done" } });
         return post(author, `/tasks/${id}/release`);
       },
     },
-  ])("a review that ends by $end leaves no pin", async ({ run }) => {
-    const id = await seedReviewTask({ reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date() });
+  ])("a review that ends by $end leaves no pin, and only a reopening drops the recorded merge", async ({ run, reopens }) => {
+    const id = await seedReviewTask({ reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date(), autoMergeSha: MERGE_COMMIT });
     expect((await run(id)).status).toBe(200);
     expect(await pinOf(id)).toEqual(PIN_CLEARED);
+    expect((await rowOf(id)).autoMergeSha).toBe(reopens ? null : MERGE_COMMIT);
   });
 
   it("a /transition from a review state to itself keeps the lock and its pin", async () => {
@@ -1961,7 +1974,43 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect(await rowOf(id)).toMatchObject({ status: "in_progress", ...PIN_CLEARED });
   });
 
-  it("a finished merge repeats as already merged, and is refused once the task names another pull request", async () => {
+  const RECORDS = [
+    { record: "a reviewed head", pin: { reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date(0) }, sent: { prNumber: 1, sha: HEAD } },
+    { record: "a record without a head", pin: { reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: new Date(0) }, sent: { prNumber: 1 } },
+    { record: "no record", pin: PIN_CLEARED, sent: { prNumber: 1 } },
+  ];
+  it.each(MERGE_ROUTES.flatMap((route) => RECORDS.map((record) => ({ ...route, ...record }))))(
+    "a repeat on a finished task with $record succeeds and keeps its terminal state and merge commit: $route",
+    async ({ merge, pin, sent }) => {
+      // The second terminal state of its workflow, and a head that moved since.
+      const id = await seedWithoutReviewState({ status: "archived", claimedByUserId: null, claimedAt: null, autoMergeSha: MERGE_COMMIT, ...pin });
+      merged.add(1);
+      heads[1] = PUSHED;
+
+      const res = await merge(id, 1);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ merged: true, sha: MERGE_COMMIT });
+      expect(puts).toEqual([sent]);
+      expect(await rowOf(id)).toMatchObject({ status: "archived", autoMergeSha: MERGE_COMMIT, ...NO_RESERVATION });
+    },
+  );
+
+  const STILL_UNKNOWN = [
+    { task: "a task in review with a recorded merge", row: { autoMergeSha: MERGE_COMMIT } },
+    { task: "a finished task without a recorded merge", row: { status: "done", ...unlocked, claimedByUserId: null, claimedAt: null, workActors: ["user:someone-else"] } },
+  ];
+  it.each(MERGE_ROUTES.flatMap((route) => STILL_UNKNOWN.map((task) => ({ ...route, ...task }))))(
+    "an unknown reviewed head still refuses $task: $route",
+    async ({ merge, row }) => {
+      const id = await seedReviewTask({ reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: new Date(0), ...row });
+      const res = await merge(id, 1);
+      expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_head_unknown"]);
+      expect(puts).toEqual([]);
+    },
+  );
+
+  it("a finished merge repeats as a success, and is refused once the task names another pull request", async () => {
     const { id } = await LOCKS[1]!.take();
     expect((await post(agent, `/tasks/${id}/merge`)).status).toBe(200);
     for (const { merge } of MERGE_ROUTES) expect((await merge(id, 1)).status).toBe(200);
@@ -2007,14 +2056,40 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   it.each([
     ...ONE_STEP.map((row) => ({ ...row, earlier: {}, sent: [{ prNumber: 1 }] })),
     { ...ONE_STEP[1]!, form: "work finish that records an earlier autoMerge", earlier: { autoMergeSha: "cafebabe" }, sent: [] },
-  ])("/finish with autoMerge ($form) stores no pin when the head cannot be read after the merge, and the merge can be repeated", async ({ seed, body, earlier, sent }) => {
+  ])("/finish with autoMerge ($form) keeps the pull request number when the head cannot be read after the merge", async ({ seed, body, earlier, sent }) => {
     const id = await seed({ reviewedPrNumber: 2, reviewedHeadSha: PUSHED, reviewPinnedAt: new Date(0), ...earlier });
     delete heads[1];
     merged = new Set(sent.length ? [] : [1]);
     expect((await post(author, `/tasks/${id}/finish`, body)).status).toBe(200);
     expect(puts).toEqual(sent);
-    expect(await rowOf(id)).toMatchObject({ status: "done", ...PIN_CLEARED });
+    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
+    merged.add(1);
     for (const { merge } of MERGE_ROUTES) expect((await merge(id, 1)).status).toBe(200);
+    expect(await rowOf(id)).toMatchObject({ status: "done", autoMergeSha: MERGE_COMMIT });
+    await setPr(id, 2);
+    puts = [];
+    for (const { merge } of MERGE_ROUTES) {
+      const res = await merge(id, 2);
+      expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_pr_changed"]);
+    }
+    expect(puts).toEqual([]);
+  });
+
+  it.each([
+    ...MERGE_ROUTES.map(({ route, merge }) => ({ call: route, seed: async () => (await LOCKS[1]!.take()).id, run: (id: string) => merge(id, 1) })),
+    ...ONE_STEP.map(({ form, seed, body }) => ({ call: `/finish with autoMerge (${form})`, seed: () => seed({}), run: (id: string) => post(author, `/tasks/${id}/finish`, body) })),
+  ])("a merge whose task write was lost is recorded by its repeat: $call", async ({ seed, run }) => {
+    const id = await seed();
+    // Another writer moves the row on while GitHub merges.
+    duringMerge = () => db.task.update({ where: { id }, data: { statusVersion: { increment: 1 } } });
+    const lost = await run(id);
+    expect([lost.status, await errorOf(lost)]).toEqual([409, "merged_but_status_changed"]);
+    expect((await rowOf(id)).autoMergeSha).toBeNull();
+
+    const repeat = await run(id);
+
+    expect(repeat.status).toBe(200);
+    expect(await rowOf(id)).toMatchObject({ status: "done", autoMergeSha: MERGE_COMMIT, ...NO_RESERVATION });
   });
 });
 

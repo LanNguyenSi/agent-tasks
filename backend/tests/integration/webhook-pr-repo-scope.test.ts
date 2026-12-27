@@ -228,11 +228,11 @@ describe("a merged delivery moves only the task bound to the PR in its own repo"
 
   it("a merge that takes an abandoned task back into review ends the record of its reviewed head", async () => {
     await db.project.update({ where: { id: projectId }, data: { governanceMode: null, soloMode: false } });
-    const id = await task({ status: "abandoned", ...PIN });
+    const id = await task({ status: "abandoned", autoMergeSha: "cafebabe", ...PIN });
 
     await handlePullRequestEvent(mergedDelivery(repoA));
 
-    expect(await rowOf(id)).toMatchObject({ status: "review", reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null });
+    expect(await rowOf(id)).toMatchObject({ status: "review", autoMergeSha: null, reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null });
   });
 
   it("a delivery whose only same-number task lives in another repo is unmatched", async () => {

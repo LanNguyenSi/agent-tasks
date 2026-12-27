@@ -4532,14 +4532,14 @@ describe("task_finish autoMerge", () => {
     expect(body.error).toBe("github_error");
   });
 
-  // Test 7: Mode A already-merged (405) → success
-  it("succeeds when performPrMerge returns alreadyMerged", async () => {
+  // Test 7: Mode A on a pull request merged before (GitHub answers like a first merge)
+  it("succeeds when the pull request was merged before", async () => {
     const soloTask = {
       ...inProgressTask,
       project: { ...baseTask.project, soloMode: true },
     };
     prismaMocks.taskFindUnique.mockResolvedValue(soloTask);
-    performPrMergeMock.mockResolvedValue({ ok: true, sha: null, alreadyMerged: true });
+    performPrMergeMock.mockResolvedValue({ ok: true, sha: "merged-before-sha", alreadyMerged: false });
     const res = await app.request(`/tasks/${soloTask.id}/finish`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4745,7 +4745,7 @@ describe("task_finish autoMerge", () => {
     // The recovery path calls evaluateTransitionRules(["prMerged"], ...).
     // findDelegationUser returns null (default mock) → no token → prMerged
     // returns false → falls through to normal merge path.
-    performPrMergeMock.mockResolvedValue({ ok: true, sha: null, alreadyMerged: true });
+    performPrMergeMock.mockResolvedValue({ ok: true, sha: "mid-flight-sha", alreadyMerged: false });
 
     const res = await app.request(`/tasks/${midFlightTask.id}/finish`, {
       method: "POST",

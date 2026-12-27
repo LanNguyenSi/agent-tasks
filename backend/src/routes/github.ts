@@ -32,6 +32,7 @@ import {
   isKnownState,
   isReviewState,
   resolveEffectiveDefinition,
+  isTerminalState,
   terminalStates,
 } from "../services/default-workflow.js";
 import { performPrMerge, type BeforeGithubMerge } from "../services/github-merge.js";
@@ -821,8 +822,9 @@ githubRouter.post(
           // Shared merge helper — derives owner/repo from
           // task.project.githubRepo (cross-repo hardening, ADR-0010 §5b).
           // Body-supplied owner/repo fields are intentionally ignored.
+          const finished = isTerminalState(definition, task.status);
           const mergeResult = await performPrMerge(
-            task,
+            { ...task, finished },
             body.merge_method,
             actor,
             groundingRemoteGuardFor(c),
@@ -852,10 +854,10 @@ githubRouter.post(
           // merge: the system's own PR-merge webhook having moved the task to
           // `done` first completes this write, any other change answers the
           // merged-but-changed 409 and writes nothing.
-          // The merge drives the task to the terminal state of its own
-          // workflow; the gate above admitted only review-like or terminal
-          // states, so the definition has one.
-          const mergedStatus = terminalStates(definition)[0] ?? task.status;
+          // The merge drives the task to the first terminal state of its own
+          // workflow; a finished task keeps the one it is in. The gate above
+          // admitted only review-like or terminal states, so there is one.
+          const mergedStatus = finished ? task.status : (terminalStates(definition)[0] ?? task.status);
           const written = await writeStatusAfterMerge(
             prisma,
             actor,
@@ -884,9 +886,7 @@ githubRouter.post(
             body: {
               merged: true,
               sha: mergeResult.sha,
-              message: mergeResult.alreadyMerged
-                ? "Already merged"
-                : "Pull request successfully merged",
+              message: "Pull request successfully merged",
               task: {
                 id: task.id,
                 status: mergedStatus,

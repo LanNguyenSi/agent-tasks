@@ -249,11 +249,13 @@ export class GroundingCompletionService {
     const { templateData, ...taskData } = decision.data;
     // The record of the reviewed head ends here, not in the decision's data: a
     // review that ends without an approval, and a finished task that is
-    // reopened. An approval and every other move into a terminal state keep it.
+    // reopened, which also drops the recorded merge. An approval and every
+    // other move into a terminal state keep it.
     const { def } = await groundingWorkflow(db, task);
     const releasesLock = taskData.reviewClaimedByUserId === null && (task.reviewClaimedByUserId !== null || task.reviewClaimedByAgentId !== null);
     const leavesReview = isReviewState(def, decision.from) && decision.to !== decision.from;
-    const pin = !isTerminalState(def, decision.to) && (releasesLock || leavesReview) ? clearReviewPin : clearPinOnReopen(def, decision.from, decision.to);
+    const endsUnapproved = !isTerminalState(def, decision.to) && (releasesLock || leavesReview);
+    const pin = { ...(endsUnapproved ? clearReviewPin : {}), ...clearPinOnReopen(def, decision.from, decision.to) };
     const changed = await db.task.updateMany({ where: withNoLiveMergeReservation({ id: task.id, status: decision.from, claimedByUserId: task.claimedByUserId, claimedByAgentId: task.claimedByAgentId, reviewClaimedByUserId: task.reviewClaimedByUserId, reviewClaimedByAgentId: task.reviewClaimedByAgentId }), data: { ...taskData, ...pin, ...STATUS_VERSION_BUMP, ...(decision.workActors ? { workActors: decision.workActors } : {}), ...(templateData !== undefined ? { templateData: templateData === null ? Prisma.JsonNull : templateData } : {}), ...(mergeCommitSha ? { autoMergeSha: mergeCommitSha } : {}) } });
     if (changed.count !== 1) {
       // A legacy merge path holding a merge reservation on the task refuses the

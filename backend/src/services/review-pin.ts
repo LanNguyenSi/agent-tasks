@@ -9,12 +9,12 @@
  *
  * `reviewPinnedAt` tells the cases apart that the two other columns cannot:
  *
- *   - null: nothing was recorded (a lock taken before the columns existed, a
- *     merge without a preceding review, or an approval that merged in the same
- *     request and could not read the head afterwards); the merge is not bound.
+ *   - null: nothing was recorded (a lock taken before the columns existed, or a
+ *     merge without a preceding review); the merge is not bound.
  *   - set, no number: the task had no pull request when it was reviewed.
  *   - set, a number and no head: the head could not be read. Taking the lock
- *     does not fail for that; the merge does.
+ *     does not fail for that; the merge does, except the repeat of a merge a
+ *     finished task has on record.
  *
  * A signed-in human reads the head with their own GitHub connection. An agent
  * token reads it with its creator's connection and merge consent.
@@ -22,7 +22,7 @@
  * The pin outlives the approval, because the merge often comes after it, so it
  * is not part of `clearAllClaims`. A review that ends without an approval
  * clears it (`clearReviewPin`), and so does the reopening of a finished task
- * (`clearPinOnReopen`).
+ * (`clearPinOnReopen`), which also drops the recorded merge (`autoMergeSha`).
  */
 import type { Actor } from "../types/auth.js";
 import { isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
@@ -39,14 +39,17 @@ export interface ReviewPin {
 /** Written together with a review claim that ends without an approval. */
 export const clearReviewPin = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null } as const;
 
+/** Written when a finished task is reopened: it has no reviewed head and no recorded merge any more. */
+export const clearOnReopen = { ...clearReviewPin, autoMergeSha: null } as const;
+
 /**
  * Written together with a status change: a task that is finished (in a terminal
- * state of its workflow, or abandoned) and is reopened has no reviewed head any
- * more. Every other change writes nothing here.
+ * state of its workflow, or abandoned) and is reopened gets `clearOnReopen`.
+ * Every other change writes nothing here.
  */
 export function clearPinOnReopen(definition: WorkflowDefinitionShape, from: string, to: string) {
   const finished = (status: string) => status === "abandoned" || isTerminalState(definition, status);
-  return finished(from) && !finished(to) ? clearReviewPin : {};
+  return finished(from) && !finished(to) ? clearOnReopen : {};
 }
 
 export interface PinnableTask {
@@ -98,17 +101,6 @@ export async function readApprovalPin(
   return readReviewPin(task, actor);
 }
 
-/**
- * The pin of an approval whose pull request is merged already, by the same
- * request or by the one it completes. A head that cannot be read any more is
- * recorded as nothing: the merge is done, and a pin without a head would only
- * refuse its repeat.
- */
-export async function readMergedPin(...args: Parameters<typeof readApprovalPin>): Promise<ReviewPin | null> {
-  const pin = await readApprovalPin(...args);
-  return pin?.reviewedHeadSha === null ? clearReviewPin : pin;
-}
-
 export interface ReviewPinRefusal {
   ok: false;
   error: "reviewed_pr_changed" | "reviewed_head_unknown" | "reviewed_head_changed";
@@ -133,9 +125,16 @@ export function checkReviewedPr(task: { prNumber: number | null } & Partial<Revi
   };
 }
 
-/** Refuses when the reviewed head was not recorded, so it cannot be sent with the merge. */
-export function checkReviewedHeadKnown(task: Partial<ReviewPin>): ReviewPinRefusal | null {
+/**
+ * Refuses when the reviewed head was not recorded, so it cannot be sent with the
+ * merge. A finished task with a recorded merge passes: its pull request is
+ * merged, and GitHub answers the repeated call with the merge commit.
+ */
+export function checkReviewedHeadKnown(
+  task: Partial<ReviewPin> & { finished?: boolean; autoMergeSha?: string | null },
+): ReviewPinRefusal | null {
   if (!task.reviewPinnedAt || task.reviewedPrNumber == null || task.reviewedHeadSha) return null;
+  if (task.finished && task.autoMergeSha) return null;
   return {
     ok: false,
     error: "reviewed_head_unknown",

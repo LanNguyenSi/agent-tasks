@@ -219,9 +219,9 @@ it.each([
 
 it("a grounded reopening of a finished task ends the record of the reviewed head", async () => {
   await store.db.workflow.create({ data: { projectId: f.projectId, name: "Reopenable", isDefault: true, definition: REOPENABLE } });
-  await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, ...PIN } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, autoMergeSha: "cafebabe", ...PIN } });
   const response = await app().fetch(request({ status: "open" }, "transition")); expect(response.status).toBe(200);
-  expect(await f.task()).toMatchObject({ status: "open", ...UNPINNED });
+  expect(await f.task()).toMatchObject({ status: "open", autoMergeSha: null, ...UNPINNED });
 });
 
 it("N-16 pending remote reservation blocks dispositions and competing completion without effects", async () => {

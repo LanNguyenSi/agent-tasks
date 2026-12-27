@@ -344,3 +344,12 @@ The operator decided on 2026-10-05 to keep the behaviour described in the "Appro
 - **So in the webhook-first case the merging request's signal is the only `task_approved`.** Suppressing it would drop the only signal, which is why the retry does not try to.
 - **Every writer that emits `task_approved` acknowledges first.** `acknowledgeSignalsForTask` (`backend/src/services/signal.ts:200`) is an `updateMany` that sets `acknowledgedAt` on every still-unacknowledged signal of the task. It runs before the emit in three places: `/finish` review approval (ack :2984, emit :3035), `/finish` self-approve (ack :3259, emit :3320) and `/review` approve (ack :7500, emit :7523). A racing approval's `task_approved` that is already stored when the merging request acknowledges is acknowledged by that call, so most duplicates never stay in the pending queue.
 - **The residual.** The three emits are fire-and-forget (`void emitTaskApprovedSignal(...)`). An approval signal that is stored after the merging request's acknowledgement stays pending next to the merging request's own signal, and the recipient sees two. The `task.merge_webhook_first` audit event marks the case. The cost is one extra notification in a rare race; a writer marker would need a schema change to remove it.
+
+## Note (2026-12-27): GitHub does not answer 405 for a merged pull request
+
+Sections 4 and 8 and test case 7 assume that a second merge call gets a 405 "already been merged". Measured against the REST API, a merged pull request answers `PUT /repos/:owner/:repo/pulls/:n/merge` with 200, `merged: true` and its merge commit, also with another or no `sha`; a 409 for a wrong `sha` comes only while it is open. The text above is left as it was decided; the code differs from it in these points:
+
+- `performPrMerge` has no 405 branch. A successful result always carries the merge commit, and a repeat is indistinguishable from the first merge.
+- Test case 7 is covered by the ordinary success path.
+- The binding of a merge to the reviewed head holds while the pull request is open.
+- Reopening a finished or abandoned task clears `autoMergeSha` together with the review record, so the short-circuits of section 8 do not act on a merge from before the reopening.
