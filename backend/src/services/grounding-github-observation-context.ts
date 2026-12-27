@@ -23,7 +23,7 @@ export async function applyGithubObservedContext(tx: Prisma.TransactionClient, c
   for (const change of actual) await assertNoGroundingReservation(tx, change.task.id);
   for (const { task, patch, terminalStatus, endsReview } of actual) {
     if (Object.keys(patch).length) {
-      const updated = await tx.task.updateMany({ where: { id: task.id, status: task.status, prNumber: task.prNumber, prUrl: task.prUrl, branchName: task.branchName }, data: { ...patch, ...(patch.status !== undefined ? STATUS_VERSION_BUMP : {}), ...(patch.status !== undefined && terminalStatus ? clearAllClaims : {}), ...(patch.status !== undefined && endsReview ? { ...clearReview, ...clearReviewPin } : {}) } });
+      const updated = await tx.task.updateMany({ where: { id: task.id, status: task.status, prNumber: task.prNumber, prUrl: task.prUrl, branchName: task.branchName }, data: { ...patch, ...(patch.status !== undefined ? STATUS_VERSION_BUMP : {}), ...(patch.status !== undefined && terminalStatus ? clearAllClaims : {}), ...(patch.status !== undefined && endsReview ? { ...clearReview, ...clearReviewPin } : {}), ...(patch.status !== undefined && task.status === "abandoned" && !terminalStatus ? clearReviewPin : {}) } });
       if (updated.count !== 1) mismatch();
     }
     await invalidateGroundingContext(tx, task.id);
