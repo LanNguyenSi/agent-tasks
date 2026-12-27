@@ -1,3 +1,5 @@
+- 2026-12-27T08:20:05Z, re-verified after the backup script checks free space Re-stamped: deploy.md.
+
 - 2026-12-27T08:18:35Z, re-verified after the single-claim rule covers /claim and simultaneous starts Re-stamped: architecture.md, auth.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
 
 - 2026-12-27T06:42:51Z, after the change to the edge a work start takes; claims re-verified against it Re-stamped: backend.md, claim-model.md, cli.md, confidence-scorer.md, deploy.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.

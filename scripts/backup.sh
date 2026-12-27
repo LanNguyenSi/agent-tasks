@@ -11,6 +11,11 @@
 #   KEEP_DAYS             a successful run removes pairs older than this many
 #                         days (default 14, at least 1); the newest complete
 #                         pair always stays
+#   BACKUP_MIN_FREE_MB    a dump starts only when the file system of BACKUP_DIR
+#                         has at least this many MB available (default 1024,
+#                         at least 0): needed space is the larger of this
+#                         floor and twice the newest complete pair; 0 turns
+#                         the floor off, not the check against that pair
 #   BACKUP_MAX_AGE_HOURS  --check only: maximum age of the newest pair (default 26)
 #
 # Exit codes: 0 ok; 1 the backup failed; 2 usage or setup error;
@@ -31,6 +36,15 @@ require_count() {
   case "$2" in *[!0-9]*) refuse "$1 must be a whole number of at least 1, got '$2'" ;; esac
   if [ "${#2}" -gt 6 ] || [ "$((10#$2))" -lt 1 ]; then
     refuse "$1 must be between 1 and 999999, got '$2'"
+  fi
+}
+
+# a whole number of at least 0, at most six digits (the floor of the free
+# space check, where 0 turns the floor off)
+require_floor() {
+  case "$2" in *[!0-9]*) refuse "$1 must be a whole number of at least 0, got '$2'" ;; esac
+  if [ "${#2}" -gt 6 ]; then
+    refuse "$1 must be between 0 and 999999, got '$2'"
   fi
 }
 
@@ -68,6 +82,46 @@ day_number() {
     m=$((m + 12))
   fi
   echo $((365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d))
+}
+
+# size of a file in KiB, rounded up: the unit `df -Pk` counts in
+kb_size() {
+  local bytes
+  bytes="$(wc -c <"$1")" || return 1
+  echo $(( (bytes + 1023) / 1024 ))
+}
+
+# A dump must never fill the file system that holds BACKUP_DIR, so it starts
+# only when that file system has at least the needed space: the larger of the
+# BACKUP_MIN_FREE_MB floor and twice the newest complete pair. `df -Pk` gives
+# the available KiB for the resolved directory; -P keeps one line per file
+# system, so the Available column is the fourth word whatever the device name.
+check_free_space() {
+  local day pair_kb newest="" needed avail_kb
+  pair_kb=0
+  for day in $(pair_dates); do
+    if pair_problem "$day" >/dev/null; then
+      newest="$day"
+      pair_kb=$(( $(kb_size "$dir/db-$day.sql") + $(kb_size "$dir/uploads-$day.tgz") ))
+      break
+    fi
+  done
+  needed=$((2 * pair_kb))
+  if [ "$min_free_kb" -gt "$needed" ]; then
+    needed="$min_free_kb"
+  fi
+  # -P gives one line per file system, but the device or share name and the mount
+  # point can hold spaces, so the columns are not counted from the left. The
+  # available size (KiB) is the field before the Capacity column: the first field
+  # of the form <digits>% with three plain numbers (total, used, available) before it.
+  avail_kb="$(df -Pk "$dir" | awk '{ for (i = 5; i <= NF; i++) if ($i ~ /^[0-9]+%$/ && $(i - 3) $(i - 2) $(i - 1) ~ /^[0-9]+$/) { print $(i - 1); exit } }')" \
+    || fail "cannot read the free space of $dir: df failed"
+  case "$avail_kb" in
+    '' | *[!0-9]*) fail "cannot read the free space of $dir: df did not report an available size for it" ;;
+  esac
+  if [ "$avail_kb" -lt "$needed" ]; then
+    fail "not enough free space in $dir: $needed KB needed (BACKUP_MIN_FREE_MB is $min_free MB, twice the newest complete pair${newest:+ of $newest} is $((2 * pair_kb)) KB), $avail_kb KB available; a failed run removes no old pair, free space yourself and run it again"
+  fi
 }
 
 mode=dump
@@ -165,6 +219,9 @@ fi
 
 keep_days="${KEEP_DAYS:-14}"
 require_count KEEP_DAYS "$keep_days"
+min_free="${BACKUP_MIN_FREE_MB:-1024}"
+require_floor BACKUP_MIN_FREE_MB "$min_free"
+min_free_kb=$((10#$min_free * 1024))
 
 [ -d "$dir" ] || mkdir -p -- "$dir" || refuse "cannot create BACKUP_DIR $dir"
 
@@ -193,6 +250,8 @@ trap cleanup EXIT
 today="$(date +%F)" || fail "cannot read the date"
 db="$dir/db-$today.sql"
 up="$dir/uploads-$today.tgz"
+
+check_free_space # before anything is written or read from the stack
 
 compose() { docker compose -f "$repo_root/docker-compose.prod.yml" "$@" </dev/null; }
 

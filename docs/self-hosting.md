@@ -326,7 +326,14 @@ with the deployment directory in place of `/path/to/agent-tasks`:
 ```
 
 Exit codes: `0` success, `1` the backup failed, `2` usage or setup error,
-`4` (`--check` only) no complete and recent enough pair. The check covers
+`4` (`--check` only) no complete and recent enough pair. Before a dump the
+script also checks the file system of `BACKUP_DIR`: it refuses (exit `1`)
+when less is available than the larger of `BACKUP_MIN_FREE_MB` (default
+1024 MB) and twice the newest complete pair, and a failed run removes no
+old pair, so when that happens free space on that file system first (see
+`docs/ops-backups.md`, "Disk hygiene") and run it again; when only the
+newest complete pair is left and twice it no longer fits, the "Free space"
+bullet of that document says what else helps. The check covers
 this host only: copying the pairs off the host, together with the `.env`,
 stays a separate step. Details, settings and restore:
 [docs/ops-backups.md](ops-backups.md#the-backup-script).
