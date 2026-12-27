@@ -349,10 +349,10 @@ it("HOOK an unpromoted backlog task is never moved by a webhook event", async ()
   expect(await reload(draft.id)).toEqual(before);
 });
 
-it("HOOK a merge that takes an abandoned task back into review ends the record of its reviewed head", async () => {
+it.each([["merged", "review", UNPINNED], ["issue_closed", "done", PIN]] as const)("HOOK %s on an abandoned task moves it to %s; only a reopening ends the record of the reviewed head", async (kind, status, record) => {
   const legacy = await store.db.task.update({ where: { id: (await unprovisioned("abandoned")).id }, data: PIN });
-  expect((await request()).status).toBe(200);
-  expect(await reload(legacy.id)).toMatchObject({ status: "review", ...UNPINNED });
+  expect((await request(payload(kind))).status).toBe(200);
+  expect(await reload(legacy.id)).toMatchObject({ status, ...record });
 });
 
 it("HOOK changes requested moves a review task along the workflow's request-changes edge, not to a literal in_progress", async () => {
