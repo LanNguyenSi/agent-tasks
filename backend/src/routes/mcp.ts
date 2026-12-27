@@ -528,7 +528,7 @@ function buildServer(token: string): McpServer {
     "tasks_claim",
     {
       description:
-        "Claim a task as the authenticated actor. Fails if the task is already claimed, blocked, or not in a claimable state.",
+        "Claim a task as the authenticated actor. Fails if the task is already claimed, blocked, or not in a claimable state, and with already_claimed if an agent holds an active claim on another task.",
       inputSchema: { taskId: uuid() },
     },
     async ({ taskId }) => {

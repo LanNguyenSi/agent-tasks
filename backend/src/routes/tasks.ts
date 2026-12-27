@@ -2370,10 +2370,45 @@ taskRouter.post("/tasks/pickup", async (c) => {
 //
 //   - work start: `refuseAgentStart`, `decideWorkStart` and the claim write
 //     `claimAndStart`, called by /start and, for agents, /transition. The
-//     deprecated /claim calls `decideWorkStart` and keeps its own claim write;
-//     it does not apply the single-active-claim limit.
+//     deprecated /claim calls `refuseAgentStart` and `decideWorkStart` and
+//     keeps its own claim write.
+//   - an agent's single active claim: asked by `refuseAgentStart` ahead of
+//     every other decision, and again by `activeClaimElsewhere` inside the
+//     serializable transaction of both claim writes, which decides.
 //   - finish: `finishClaimRefusal`, `reviewExitRefusal` and
 //     `groundingFinishRefusal`, called by /finish and, for agents, /transition.
+
+/**
+ * The claim an agent already holds on another task than `taskId`, or null.
+ * Humans are exempt: they may manage several tasks through the web UI. A claim
+ * write asks this inside its own serializable transaction: of two such writes
+ * of one agent that overlap, the database lets only one commit, and the retry
+ * of the other reads the committed claim.
+ */
+async function activeClaimElsewhere(db: Parameters<typeof findActiveAgentClaim>[0], actor: Actor, taskId: string) {
+  if (actor.type !== "agent") return null;
+  const existing = await findActiveAgentClaim(db, actor.tokenId, { excludeTaskId: taskId });
+  return existing && { existing, agentId: actor.tokenId };
+}
+
+/** An agent's active claim on a task other than the one it asks for. */
+type ClaimElsewhere = NonNullable<Awaited<ReturnType<typeof activeClaimElsewhere>>>;
+
+/** What a work-claim write did: the rows it claimed, or the claim that refused it. */
+type WorkClaimWrite = { count: number; claimed: ClaimElsewhere | null };
+
+function alreadyClaimedResponse(c: Context, { existing, agentId }: ClaimElsewhere): Response {
+  const role = existing.reviewClaimedByAgentId === agentId ? "reviewer" : "author";
+  return c.json(
+    {
+      error: "already_claimed",
+      message:
+        "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
+      activeClaim: { taskId: existing.id, title: existing.title, role },
+    },
+    409,
+  );
+}
 
 /**
  * The two refusals an agent gets before the task's workflow is looked at. An
@@ -2383,19 +2418,8 @@ taskRouter.post("/tasks/pickup", async (c) => {
  */
 async function refuseAgentStart(c: Context, task: { id: string; status: string }, actor: Actor): Promise<Response | null> {
   if (actor.type !== "agent") return null;
-  const existing = await findActiveAgentClaim(prisma, actor.tokenId, { excludeTaskId: task.id });
-  if (existing) {
-    const role = existing.reviewClaimedByAgentId === actor.tokenId ? "reviewer" : "author";
-    return c.json(
-      {
-        error: "already_claimed",
-        message:
-          "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
-        activeClaim: { taskId: existing.id, title: existing.title, role },
-      },
-      409,
-    );
-  }
+  const claimed = await activeClaimElsewhere(prisma, actor, task.id);
+  if (claimed) return alreadyClaimedResponse(c, claimed);
   if (task.status === "backlog") {
     return c.json(
       {
@@ -2603,7 +2627,9 @@ async function claimAndStart(
       if (reviewHolderBlockedFromWorkClaim(lockedTask, actor, lockedTask.project))
         throw new GroundingAccessError("bad_state", 409);
     },
-    mutate: async (db, lockedTask) => {
+    mutate: async (db, lockedTask): Promise<{ value: WorkClaimWrite; changed: boolean }> => {
+      const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
+      if (claimed) return { value: { count: 0, claimed }, changed: false };
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
         data: {
@@ -2616,9 +2642,12 @@ async function claimAndStart(
         },
       });
       if (value.count === 1) await record?.(db);
-      return { value, changed: value.count === 1 };
+      return { value: { count: value.count, claimed: null }, changed: value.count === 1 };
     },
   });
+  if (claimMutation.value.claimed) {
+    return { ok: false as const, response: alreadyClaimedResponse(c, claimMutation.value.claimed) };
+  }
   if (claimMutation.value.count === 0) {
     return { ok: false as const, response: await conflictOrMergeInProgress(c, task.id, CLAIM_LOST_CONFLICT_MESSAGE) };
   }
@@ -7508,28 +7537,20 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
     return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
+  // Single active claim and backlog routing of an agent, as on /start and in
+  // the same place: ahead of every decision about this task.
+  const agentRefusal = await refuseAgentStart(c, task, actor);
+  if (agentRefusal) return agentRefusal;
+
   // Already claimed
   if (task.claimedByUserId || task.claimedByAgentId) {
     return conflict(c, "Task is already claimed");
   }
 
-  // v1 backlog routing: this legacy alias only checked claimedBy*, so a
-  // backlog task (unclaimed by definition) was directly claimable here even
-  // though task_start already blocks agents on the same status. Mirrors the
-  // task_start guard (line ~1914 above) with the same code and message
-  // style for an agent caller. A human hitting the same status falls
-  // through to the generic bad_state 409 used elsewhere in this file — v1
-  // has no implicit promote-via-claim for either caller type.
+  // A backlog task is unclaimed by definition, so it takes its own refusal.
+  // An agent has been answered above; a human gets the generic bad_state 409
+  // used elsewhere in this file: there is no implicit promote-via-claim.
   if (task.status === "backlog") {
-    if (actor.type === "agent") {
-      return c.json(
-        {
-          error: "backlog_not_promoted",
-          message: "This task is in backlog status and awaits operator promotion before an agent can start it.",
-        },
-        403,
-      );
-    }
     return c.json(
       {
         error: "bad_state",
@@ -7590,15 +7611,18 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
       // Identity rule, repeated for a review claim that landed since the read.
       if (reviewHolderBlockedFromWorkClaim(lockedTask, actor, lockedTask.project)) throw new GroundingAccessError("bad_state", 409);
     },
-    mutate: async (db, lockedTask) => {
+    mutate: async (db, lockedTask): Promise<{ value: WorkClaimWrite; changed: boolean }> => {
+      const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
+      if (claimed) return { value: { count: 0, claimed }, changed: false };
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
         data: { claimedByUserId: actor.type === "human" ? actor.userId : null, claimedByAgentId: actor.type === "agent" ? actor.tokenId : null, claimedAt: new Date(), status: decision.target, ...STATUS_VERSION_BUMP, ...recordWorkActors(lockedTask, actor) },
       });
-      return { value, changed: value.count === 1 };
+      return { value: { count: value.count, claimed: null }, changed: value.count === 1 };
     },
   });
   const claimResult = claimMutation.value;
+  if (claimResult.claimed) return alreadyClaimedResponse(c, claimResult.claimed);
   if (claimResult.count === 0) {
     return conflictOrMergeInProgress(c, task.id, CLAIM_LOST_CONFLICT_MESSAGE);
   }

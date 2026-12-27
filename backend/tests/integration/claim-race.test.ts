@@ -34,6 +34,7 @@ import type { AgentActor } from "../../src/types/auth.js";
 
 const prismaMocks = vi.hoisted(() => ({
   taskFindUnique: vi.fn(),
+  taskFindFirst: vi.fn(),
   taskFindMany: vi.fn(),
   taskUpdateMany: vi.fn(),
   workflowFindFirst: vi.fn(),
@@ -46,11 +47,13 @@ vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
     task: {
       findUnique: prismaMocks.taskFindUnique,
+      findFirst: prismaMocks.taskFindFirst,
       findMany: prismaMocks.taskFindMany,
       updateMany: prismaMocks.taskUpdateMany,
     },
     workflow: {
       findFirst: prismaMocks.workflowFindFirst,
+      findMany: async () => [],
     },
   },
 }));
@@ -107,11 +110,11 @@ vi.mock("../../src/services/grounding-client.js", () => ({
 // must never fall back to an incomplete Prisma mock.
 vi.mock("../../src/services/grounding-route-context.js", () => ({
   mutateGroundingRouteContext: async (_client: unknown, input: {
-    mutate: (db: { task: { updateMany: typeof prismaMocks.taskUpdateMany } }, task: never) => Promise<{ value: unknown; changed: boolean }>;
+    mutate: (db: object, task: never) => Promise<{ value: unknown; changed: boolean }>;
   }) => {
     if (groundingRouteContextMock.error) throw groundingRouteContextMock.error;
     const task = await prismaMocks.taskFindUnique.mock.results.map(result => result.value).reverse().find(Boolean) as never;
-    return input.mutate({ task: { updateMany: prismaMocks.taskUpdateMany } }, task);
+    return input.mutate({ task: { updateMany: prismaMocks.taskUpdateMany, findFirst: prismaMocks.taskFindFirst }, workflow: { findMany: async () => [] } }, task);
   },
   presentGroundingRouteContext: async (_client: unknown, input: { present: (task: never, context: { mode: "UNPROVISIONED" }) => Promise<unknown> }) => ({
     task: {} as never,
