@@ -16,13 +16,18 @@
  *   - set, a number and no head: the head could not be read. Taking the lock
  *     does not fail for that; the merge does.
  *
+ * A signed-in human reads the head with their own GitHub connection. An agent
+ * token reads it with its creator's connection and merge consent.
+ *
  * The pin outlives the approval, because the merge often comes after it, so it
- * is not part of `clearAllClaims`. Only a review that ends without an approval
- * clears it (`clearReviewPin`).
+ * is not part of `clearAllClaims`. A review that ends without an approval
+ * clears it (`clearReviewPin`), and so does the reopening of a finished task
+ * (`clearPinOnReopen`).
  */
 import type { Actor } from "../types/auth.js";
+import { isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
 import { isForeignDeliverable } from "./gates/pr-repo-matches-project.js";
-import { fetchTaskMergeHead } from "./grounding-context.js";
+import { fetchOwnTaskHead, fetchTaskMergeHead } from "./grounding-context.js";
 import { parseOwnerRepo } from "./transition-rules.js";
 
 export interface ReviewPin {
@@ -34,6 +39,16 @@ export interface ReviewPin {
 /** Written together with a review claim that ends without an approval. */
 export const clearReviewPin = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null } as const;
 
+/**
+ * Written together with a status change: a task that is finished (in a terminal
+ * state of its workflow, or abandoned) and is reopened has no reviewed head any
+ * more. Every other change writes nothing here.
+ */
+export function clearPinOnReopen(definition: WorkflowDefinitionShape, from: string, to: string) {
+  const finished = (status: string) => status === "abandoned" || isTerminalState(definition, status);
+  return finished(from) && !finished(to) ? clearReviewPin : {};
+}
+
 export interface PinnableTask {
   prNumber: number | null;
   deliverableRepo?: string | null;
@@ -41,8 +56,9 @@ export interface PinnableTask {
 }
 
 /**
- * Reads the head of the task's pull request with the acting user's own merge
- * consent and returns the pin to store. Never throws: a head that cannot be
+ * Reads the head of the task's pull request with the acting user's own GitHub
+ * connection (an agent token needs its creator's merge consent too) and returns
+ * the pin to store. Never throws: a head that cannot be
  * read is stored as missing. Call it before the transaction that writes the
  * pin, and make that write conditional on `prNumber` still being the one read
  * here.
@@ -61,12 +77,11 @@ async function readHead(task: PinnableTask, actor: Actor): Promise<string | null
   if (task.prNumber == null || isForeignDeliverable(task, task.project)) return null;
   const parsed = parseOwnerRepo(task.project.githubRepo);
   if (!parsed) return null;
-  return fetchTaskMergeHead({
-    actor,
-    teamId: task.project.teamId,
-    repo: `${parsed.owner}/${parsed.repo}`,
-    prNumber: task.prNumber,
-  }).catch(() => null);
+  // The merge consent says what agent tokens may do with a connection, so a
+  // signed-in human does not need it to have their own review recorded.
+  const pull = { teamId: task.project.teamId, repo: `${parsed.owner}/${parsed.repo}`, prNumber: task.prNumber };
+  const read = actor.type === "human" ? fetchOwnTaskHead({ ...pull, actor }) : fetchTaskMergeHead({ ...pull, actor });
+  return read.catch(() => null);
 }
 
 /**
@@ -124,7 +139,7 @@ export function checkReviewedHeadKnown(task: Partial<ReviewPin>): ReviewPinRefus
   return {
     ok: false,
     error: "reviewed_head_unknown",
-    message: `The head commit of pull request #${task.reviewedPrNumber} could not be read from GitHub for this review, so the merge cannot be bound to it. Nothing was merged. Reading it takes a GitHub connection with 'Allow agents to merge PRs' enabled for the user who takes the review lock or approves (for an agent token, the user who created it) and the current name of the project's repository. ${WAY_OUT}`,
+    message: `The head commit of pull request #${task.reviewedPrNumber} could not be read from GitHub for this review, so the merge cannot be bound to it. Nothing was merged. Reading it takes the current name of the project's repository and a GitHub connection: a signed-in human who takes the review lock or approves connects their own GitHub account; for an agent token, the user who created it has a connected GitHub account and 'Allow agents to merge PRs' enabled. ${WAY_OUT}`,
     status: 409,
   };
 }

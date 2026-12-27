@@ -657,10 +657,14 @@ describe("DELETE /teams/:id/members/:userId", () => {
     const colleaguesToken = await tokenOf(colleague, teamId);
     const now = new Date();
     const work = await taskIn(p1.id, { status: "in_progress", claimedByUserId: leaver.id, claimedAt: now });
-    const review = await taskIn(p2.id, { status: "review", reviewClaimedByUserId: leaver.id, reviewClaimedAt: now });
-    const finished = await taskIn(p2.id, { status: "done", claimedByUserId: leaver.id, claimedAt: now });
-    const byToken = await taskIn(p2.id, { status: "in_progress", claimedByAgentId: mine.id, claimedAt: now, reviewClaimedByAgentId: colleaguesToken.id, reviewClaimedAt: now });
-    const tokenReview = await taskIn(p1.id, { status: "review", claimedByAgentId: colleaguesToken.id, reviewClaimedByAgentId: mine.id, reviewClaimedAt: now, claimedAt: now });
+    // The record of a reviewed head, which ends with its review claim.
+    const pin = { reviewedPrNumber: 1, reviewedHeadSha: "a".repeat(40), reviewPinnedAt: now };
+    const review = await taskIn(p2.id, { status: "review", reviewClaimedByUserId: leaver.id, reviewClaimedAt: now, ...pin });
+    const finished = await taskIn(p2.id, { status: "done", claimedByUserId: leaver.id, claimedAt: now, ...pin });
+    const byToken = await taskIn(p2.id, { status: "in_progress", claimedByAgentId: mine.id, claimedAt: now, reviewClaimedByAgentId: colleaguesToken.id, reviewClaimedAt: now, ...pin });
+    const tokenReview = await taskIn(p1.id, { status: "review", claimedByAgentId: colleaguesToken.id, reviewClaimedByAgentId: mine.id, reviewClaimedAt: now, claimedAt: now, ...pin });
+    // A token the person made for the other team, which reaches this team only through the person.
+    const foreignReview = await taskIn(p1.id, { status: "review", reviewClaimedByAgentId: mineElsewhere.id, reviewClaimedAt: now, ...pin });
     const colleaguesTask = await taskIn(p1.id, { status: "in_progress", claimedByAgentId: colleaguesToken.id, claimedAt: now });
     // A review claim of the token on a task that is not in review is not a live claim.
     const staleReview = await taskIn(p1.id, { status: "in_progress", reviewClaimedByAgentId: mine.id, reviewClaimedAt: now });
@@ -681,9 +685,16 @@ describe("DELETE /teams/:id/members/:userId", () => {
       projectMembershipsRemoved: 1,
       claimsReleased: 2,
       agentTokensRevoked: 2,
-      agentClaimsReleased: 3,
+      agentClaimsReleased: 4,
       claimsPending: [],
     });
+    const unpinned = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null };
+    for (const released of [review, tokenReview, foreignReview]) {
+      expect(await db.task.findUniqueOrThrow({ where: { id: released.id } })).toMatchObject(unpinned);
+    }
+    for (const kept of [finished, byToken]) {
+      expect(await db.task.findUniqueOrThrow({ where: { id: kept.id } })).toMatchObject(pin);
+    }
     // The membership and what hung on it.
     expect(await db.teamMember.count({ where: { teamId, userId: leaver.id } })).toBe(0);
     expect(await db.projectMember.count({ where: { projectId: p1.id, userId: leaver.id } })).toBe(0);
@@ -730,7 +741,7 @@ describe("DELETE /teams/:id/members/:userId", () => {
       claimsReleased: 2,
       agentTokensRevoked: 2,
       agentTokenIds: [mine.id, expiring.id].sort(),
-      agentClaimsReleased: 3,
+      agentClaimsReleased: 4,
       claimsPending: 0,
       projectLinksEnded: 0,
       signalsRemoved: 0,

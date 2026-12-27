@@ -290,8 +290,10 @@ async function customWorkflow(transitions: Edge[] = CUSTOM_EDGES) {
 }
 async function bothClaims(status: string) {
   const task = await unprovisioned(status);
-  return store.db.task.update({ where: { id: task.id }, data: { claimedAt: new Date(), reviewClaimedByUserId: ids.user, reviewClaimedAt: new Date() } });
+  return store.db.task.update({ where: { id: task.id }, data: { claimedAt: new Date(), reviewClaimedByUserId: ids.user, reviewClaimedAt: new Date(), ...PIN } });
 }
+const PIN = { reviewedPrNumber: 42, reviewedHeadSha: "a".repeat(40), reviewPinnedAt: new Date(0) };
+const UNPINNED = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null };
 const NO_CLAIMS = { claimedByUserId: null, claimedByAgentId: null, claimedAt: null, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null };
 const reload = (id: string) => store.db.task.findUniqueOrThrow({ where: { id } });
 
@@ -300,7 +302,8 @@ it.each(["merged", "issue_closed"] as const)("HOOK a terminal write clears the w
   const legacy = await bothClaims("review");
   expect(legacy.claimedByAgentId).toBe(ids.agent); expect(legacy.reviewClaimedByUserId).toBe(ids.user);
   expect((await request(payload(kind))).status).toBe(200);
-  expect(await reload(legacy.id)).toMatchObject({ status: "done", ...NO_CLAIMS });
+  // The claims end with the task; the record of the reviewed head stays for the merge.
+  expect(await reload(legacy.id)).toMatchObject({ status: "done", ...NO_CLAIMS, ...PIN });
 });
 
 it.each(["merged", "issue_closed"] as const)("HOOK a terminal write derives the terminal state and clears both claims for a custom workflow (%s)", async kind => {
@@ -351,7 +354,7 @@ it("HOOK changes requested moves a review task along the workflow's request-chan
   const legacy = await bothClaims("checking");
   expect((await request(payload("changes_requested"))).status).toBe(200);
   // The write ends the review, not the task: the review claim goes, the work claim stays.
-  expect(await reload(legacy.id)).toMatchObject({ status: "working", claimedByAgentId: ids.agent, claimedAt: legacy.claimedAt, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null });
+  expect(await reload(legacy.id)).toMatchObject({ status: "working", claimedByAgentId: ids.agent, claimedAt: legacy.claimedAt, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null, ...UNPINNED });
 });
 
 it("HOOK changes requested on a built-in review task still returns it to in_progress", async () => {

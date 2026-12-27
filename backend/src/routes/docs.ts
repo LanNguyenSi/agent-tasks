@@ -567,8 +567,8 @@ export const openApiSpec = {
           branchName: { type: "string", nullable: true, example: "fix/issue-42" },
           prUrl: { type: "string", format: "uri", nullable: true, example: "https://github.com/owner/repo/pull/123" },
           prNumber: { type: "integer", nullable: true, example: 123 },
-          reviewedPrNumber: { type: "integer", nullable: true, example: 123, description: "Pull request number recorded when the review lock was taken or the task was approved without one; null when the task had none or nothing is recorded." },
-          reviewedHeadSha: { type: "string", nullable: true, description: "Head commit of that pull request, the only one a merge accepts; null when it could not be read or nothing is recorded." },
+          reviewedPrNumber: { type: "integer", nullable: true, example: 123, description: "Pull request number recorded when the review lock was taken or the task was approved without one; null when the task had none or nothing is recorded. The record ends with a review that ends without an approval and when a finished task is reopened." },
+          reviewedHeadSha: { type: "string", nullable: true, description: "Head commit of that pull request, the only one a merge accepts. A signed-in human reads it with their own GitHub connection; an agent token needs its creator's connection with 'Allow agents to merge PRs'. null when it could not be read or nothing is recorded." },
           reviewPinnedAt: { type: "string", format: "date-time", nullable: true, description: "When the two values above were recorded; null when nothing is recorded." },
           templateData: {
             nullable: true,

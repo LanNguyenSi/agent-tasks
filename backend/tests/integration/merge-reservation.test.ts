@@ -1468,6 +1468,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   /** The merge calls GitHub received. */
   let puts: Array<{ prNumber: number; sha?: string }>;
   let reads: number;
+  /** The `Authorization` header of each head read, in order. */
+  let readAs: string[];
   /** Users with a GitHub connection and merge consent. */
   let connected: Set<string>;
   /** What GitHub answers a merge call with instead of merging. */
@@ -1477,15 +1479,23 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   let agent: Actor;
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+  /** The user's own stored GitHub connection, as sign-in with GitHub writes it, or none. */
+  const setOwnConnection = (userId: string, has: boolean) =>
+    db.user.update({
+      where: { id: userId },
+      data: has ? { githubAccessToken: `own-${userId}`, githubConnectedAt: new Date() } : { githubAccessToken: null, githubConnectedAt: null },
+    });
 
   beforeEach(async () => {
     heads = { 1: HEAD, 2: HEAD };
     merged = new Set();
     puts = [];
     reads = 0;
+    readAs = [];
     duringHeadRead = null;
     mergeAnswer = null;
     connected = new Set([authorId, reviewerId, reviewer2Id, adminId]);
+    for (const userId of connected) await setOwnConnection(userId, true);
     // Its creator is the reviewer, so it acts with the reviewer's connection.
     agent = await seedAgent(MERGE_SCOPES);
     vi.mocked(findDelegationUser).mockImplementation(async (_teamId, _permission, options) =>
@@ -1501,6 +1511,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       const prNumber = Number(match[1]);
       if (!match[2]) {
         reads += 1;
+        readAs.push(new Headers(init?.headers).get("authorization") ?? "");
         const run = duringHeadRead;
         duringHeadRead = null;
         if (run) await run();
@@ -1710,6 +1721,20 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
   });
 
+  /** A finished task in a workflow that can reopen it. */
+  async function finishReopenable(taskId: string) {
+    const states = [{ name: "open", label: "Open", terminal: false }, { name: "done", label: "Done", terminal: true }];
+    const workflow = await db.workflow.create({
+      data: { projectId, name: "Reopenable", definition: { initialState: "open", states, transitions: [{ from: "open", to: "done" }, { from: "done", to: "open" }] } },
+    });
+    await db.task.update({ where: { id: taskId }, data: { ...unlocked, status: "done", workflowId: workflow.id, claimedByUserId: null, claimedAt: null } });
+  }
+  /** The reviewer's access to the project ends with their grant. */
+  async function removeReviewerFromProject() {
+    await db.projectMember.create({ data: { projectId, userId: reviewerId, role: "PROJECT_CONTRIBUTOR", invitedById: adminId } });
+    return makeApp(admin, projectInviteAdminRouter).request(`/projects/${projectId}/members/${reviewerId}`, { method: "DELETE" });
+  }
+
   it.each([
     { end: "/review/release", run: (id: string) => post(reviewer, `/tasks/${id}/review/release`) },
     { end: "/abandon", run: (id: string) => post(reviewer, `/tasks/${id}/abandon`) },
@@ -1726,10 +1751,54 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
         return post(author, `/tasks/${id}/finish`, { outcome: "request_changes" });
       },
     },
+    { end: "removing the reviewer from the project", run: () => removeReviewerFromProject() },
+    {
+      end: "removing the creator of the reviewing token of another team from the project",
+      run: async (id: string) => {
+        const other = await db.team.create({ data: { id: randomUUID(), name: "Other", slug: randomUUID() } });
+        const token = await db.agentToken.create({ data: { teamId: other.id, createdById: reviewerId, name: "foreign", tokenHash: randomUUID(), scopes: [] } });
+        await db.task.update({ where: { id }, data: { reviewClaimedByUserId: null, reviewClaimedByAgentId: token.id } });
+        return removeReviewerFromProject();
+      },
+    },
+    { end: "/transition reopening the finished task", run: async (id: string) => { await finishReopenable(id); return post(admin, `/tasks/${id}/transition`, { status: "open" }); } },
+    { end: "PATCH reopening the finished task", run: async (id: string) => { await finishReopenable(id); return send(admin, "PATCH", `/tasks/${id}`, { status: "open" }); } },
+    {
+      end: "PATCH restoring an abandoned task",
+      run: async (id: string) => {
+        await db.task.update({ where: { id }, data: { ...unlocked, status: "abandoned", claimedByUserId: null, claimedAt: null } });
+        return send(admin, "PATCH", `/tasks/${id}`, { status: "open" });
+      },
+    },
+    {
+      end: "/release of a work claim left on a finished task",
+      run: async (id: string) => {
+        await db.task.update({ where: { id }, data: { ...unlocked, status: "done" } });
+        return post(author, `/tasks/${id}/release`);
+      },
+    },
   ])("a review that ends by $end leaves no pin", async ({ run }) => {
     const id = await seedReviewTask({ reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date() });
     expect((await run(id)).status).toBe(200);
     expect(await pinOf(id)).toEqual(PIN_CLEARED);
+  });
+
+  it("a /transition from a review state to itself keeps the lock and its pin", async () => {
+    const states = ["open", "in_progress", "review", "done"];
+    const workflow = await db.workflow.create({
+      data: {
+        projectId,
+        name: "Review self-loop",
+        definition: {
+          initialState: "open",
+          states: states.map((name) => ({ name, label: name, terminal: name === "done" })),
+          transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "review" }, { from: "review", to: "review" }, { from: "review", to: "done" }],
+        },
+      },
+    });
+    const id = await seedReviewTask({ workflowId: workflow.id, reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date(0) });
+    expect((await post(reviewer, `/tasks/${id}/transition`, { status: "review" })).status).toBe(200);
+    expect(await rowOf(id)).toMatchObject({ status: "review", reviewClaimedByUserId: reviewerId, reviewedHeadSha: HEAD });
   });
 
   it("after a moved head the reviewer releases the lock, takes it again, and the merge goes through", async () => {
@@ -1743,10 +1812,10 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   });
 
   it.each([
-    { why: "the lock taker has no GitHub connection", arrange: () => { connected.delete(reviewerId); }, restore: () => { connected.add(reviewerId); } },
-    { why: "GitHub does not report the pull request", arrange: () => { delete heads[1]; }, restore: () => { heads[1] = HEAD; } },
+    { why: "the lock taker has no GitHub connection", arrange: async () => { connected.delete(reviewerId); await setOwnConnection(reviewerId, false); }, restore: () => { connected.add(reviewerId); } },
+    { why: "GitHub does not report the pull request", arrange: async () => { delete heads[1]; }, restore: () => { heads[1] = HEAD; } },
   ])("the lock is taken although $why, and the merge refuses the unknown head", async ({ arrange, restore }) => {
-    arrange();
+    await arrange();
     const { id, res: locked } = await LOCKS[1]!.take();
     expect(locked.status).toBe(200);
     expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
@@ -1754,8 +1823,86 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     for (const { merge } of MERGE_ROUTES) {
       const res = await merge(id, 1);
       expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_head_unknown"]);
+      // The refusal names what a human and what an agent token each need.
+      const { message } = (await res.json()) as { message: string };
+      expect(message).toContain("a signed-in human who takes the review lock or approves connects their own GitHub account");
+      expect(message).toContain("for an agent token, the user who created it has a connected GitHub account and 'Allow agents to merge PRs' enabled");
     }
     expect(puts).toEqual([]);
+  });
+
+  describe("whose GitHub connection reads the head", () => {
+    beforeEach(async () => {
+      // The real delegation rule: a team row, a connection and the consent asked for.
+      const real = await vi.importActual<typeof import("../../src/services/github-delegation.js")>("../../src/services/github-delegation.js");
+      vi.mocked(findDelegationUser).mockImplementation(real.findDelegationUser);
+      // Everyone may let agents open PRs; only the second reviewer, who merges, lets them merge.
+      await db.user.updateMany({ data: { allowAgentPrCreate: true, allowAgentPrMerge: false } });
+      await db.user.update({ where: { id: reviewer2Id }, data: { allowAgentPrMerge: true } });
+    });
+
+    const claim = (actor: () => Actor) => async () => {
+      const id = await seedUnlocked();
+      return { id, res: await post(actor(), `/tasks/${id}/review/claim`) };
+    };
+    const HUMANS = [
+      { human: "a team member takes the lock", userId: () => reviewerId, run: claim(() => reviewer) },
+      {
+        human: "a person with a project role and no team row takes the lock",
+        userId: () => reviewerId,
+        run: async () => {
+          await db.teamMember.deleteMany({ where: { teamId, userId: reviewerId } });
+          return claim(() => reviewer)();
+        },
+      },
+      {
+        human: "a person approves without a lock",
+        userId: () => authorId,
+        run: async () => {
+          await noLockProject();
+          const id = await seedUnlocked();
+          return { id, res: await post(author, `/tasks/${id}/review`, { action: "approve" }) };
+        },
+      },
+      {
+        human: "an admin reassigns the lock",
+        userId: () => adminId,
+        run: async () => {
+          const id = await seedReviewTask();
+          return { id, res: await post(admin, `/tasks/${id}/admin-reassign`, { claim: "review", target: { type: "human", id: reviewer2Id } }) };
+        },
+      },
+    ];
+    it.each(HUMANS)("$human without the merge consent: the head is read with their own connection and the merge goes through", async ({ run, userId }) => {
+      const { id, res } = await run();
+      expect(res.status).toBe(200);
+      expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: expect.any(Date) });
+      expect(readAs).toEqual([`Bearer own-${userId()}`]);
+
+      const merge = await post(reviewer2, `/tasks/${id}/merge`);
+
+      expect(merge.status).toBe(200);
+      expect(puts).toEqual([{ prNumber: 1, sha: HEAD }]);
+    });
+
+    it.each([
+      { creator: "lacks the merge consent", consent: false, head: null },
+      { creator: "has the merge consent", consent: true, head: HEAD },
+    ])("an agent token whose creator $creator reads the head as before: $head", async ({ consent, head }) => {
+      await db.user.update({ where: { id: reviewerId }, data: { allowAgentPrMerge: consent } });
+      const { id, res } = await claim(() => agent)();
+      expect(res.status).toBe(200);
+      expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: head, reviewPinnedAt: expect.any(Date) });
+      expect(readAs).toEqual(head ? [`Bearer own-${reviewerId}`] : []);
+    });
+
+    it("a human without a GitHub connection gets a record without a head, and no other connection is used", async () => {
+      await setOwnConnection(reviewerId, false);
+      const { id, res } = await claim(() => reviewer)();
+      expect(res.status).toBe(200);
+      expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
+      expect(readAs).toEqual([]);
+    });
   });
 
   it.each(MERGE_ROUTES)("a lock taken without a pull request does not cover one added later: $route", async ({ merge }) => {

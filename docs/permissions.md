@@ -87,3 +87,5 @@ The list served by `GET /api/agent-tokens/scopes` is authoritative.
 ## GitHub delegation consent
 
 A user's delegation consent (`allowAgentPrCreate`, `allowAgentPrMerge`, `allowAgentPrComment`) covers that user's own actions and the agent tokens they created, in every team they belong to and every repository their GitHub account can reach. It is not limited to one team or repository. No other user's action uses it, and a teammate's consent does not stand in for a missing own one. A delegation takes team membership: a project-only member (a share role without team membership) gets none, also with own consent.
+
+One read is no delegation. When a signed-in human takes or reassigns a review lock, or approves a task, agent-tasks reads the head commit of the task's pull request with that person's own GitHub connection, so it needs neither a delegation consent nor team membership; a project-only member with a connected GitHub account is covered. An agent token's read of that head stays a delegation: it takes its creator's connection, team membership and `allowAgentPrMerge`. See [governance.md](governance.md#what-an-approval-covers).

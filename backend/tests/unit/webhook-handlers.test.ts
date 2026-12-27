@@ -63,19 +63,26 @@ import { handlePullRequestReviewEvent, handlePullRequestEvent, handleIssuesEvent
 import { logger } from "../../src/lib/logger.js";
 import { CUSTOM_VOCABULARY_DEFINITION, OPEN_TO_REVIEW_DEFINITION, TWO_REVIEW_DEFINITION } from "../helpers/custom-vocabulary-workflow.js";
 
-/** A webhook write out of a review-like state clears the review claim. */
-const CLEARED_REVIEW = {
+const CLEARED_REVIEW_CLAIM = {
   reviewClaimedByUserId: null,
   reviewClaimedByAgentId: null,
   reviewClaimedAt: null,
 };
 
-/** A webhook write into a terminal state also clears the work claim and the review claim. */
+/** A webhook write out of a review-like state clears the review claim and the record of the reviewed head. */
+const CLEARED_REVIEW = {
+  ...CLEARED_REVIEW_CLAIM,
+  reviewedPrNumber: null,
+  reviewedHeadSha: null,
+  reviewPinnedAt: null,
+};
+
+/** A webhook write into a terminal state also clears the work claim and the review claim; the record of the reviewed head stays. */
 const CLEARED_CLAIMS = {
   claimedByUserId: null,
   claimedByAgentId: null,
   claimedAt: null,
-  ...CLEARED_REVIEW,
+  ...CLEARED_REVIEW_CLAIM,
 };
 
 beforeEach(() => {

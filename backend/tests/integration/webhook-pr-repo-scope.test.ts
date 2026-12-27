@@ -48,6 +48,7 @@ let repoB: string;
 let warn: ReturnType<typeof vi.spyOn>;
 
 const PR = 42;
+const PIN = { reviewedPrNumber: PR, reviewedHeadSha: "a".repeat(40), reviewPinnedAt: new Date(0) };
 
 beforeAll(async () => {
   store = await groundingPostgres();
@@ -104,6 +105,7 @@ function mergedDelivery(fullName: string, number = PR, extra: { ref?: string; ti
   } as GitHubPullRequestPayload;
 }
 
+const rowOf = (id: string) => db.task.findUniqueOrThrow({ where: { id } });
 const statusOf = async (id: string) => (await db.task.findUniqueOrThrow({ where: { id } })).status;
 const unmatched = () =>
   db.auditLog.findMany({ where: { projectId, action: "task.reviewed", payload: { path: ["event"], equals: "pr_merged_unmatched" } } });
@@ -212,12 +214,14 @@ describe("the [PR #N] title pattern never matches a task titled by the issue han
 
 describe("a merged delivery moves only the task bound to the PR in its own repo", () => {
   it("repo A's merge moves A's task and leaves the task with the same number in repo B alone", async () => {
-    const inA = await task({ deliverableRepo: null });
+    const inA = await task({ deliverableRepo: null, ...PIN });
     const inB = await task({ deliverableRepo: repoB });
 
     await handlePullRequestEvent(mergedDelivery(repoA));
 
     expect(await statusOf(inA)).toBe("done");
+    // A move into a terminal state keeps the record of the reviewed head.
+    expect(await rowOf(inA)).toMatchObject(PIN);
     expect(await statusOf(inB)).toBe("in_progress");
     expect(warn).not.toHaveBeenCalled();
   });
@@ -312,8 +316,8 @@ describe("the delivery's repo reaches every other findTasksByPr call site", () =
   });
 
   it("pull_request_review changes_requested: only the task of the delivery's repo moves review -> in_progress", async () => {
-    const inA = await task({ status: "review", deliverableRepo: repoA.toLowerCase() });
-    const inB = await task({ status: "review", deliverableRepo: repoB });
+    const inA = await task({ status: "review", deliverableRepo: repoA.toLowerCase(), ...PIN });
+    const inB = await task({ status: "review", deliverableRepo: repoB, ...PIN });
     const review = {
       action: "submitted",
       review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "rev" }, html_url: "https://github.com/x" },
@@ -325,6 +329,9 @@ describe("the delivery's repo reaches every other findTasksByPr call site", () =
 
     expect(await statusOf(inA)).toBe("in_progress");
     expect(await statusOf(inB)).toBe("review");
+    // The requested change ends the review, and with it the record of the reviewed head.
+    expect(await rowOf(inA)).toMatchObject({ reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null });
+    expect(await rowOf(inB)).toMatchObject(PIN);
     expect(await commentsOf(inB)).toEqual([]);
   });
 });

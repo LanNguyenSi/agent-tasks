@@ -4,11 +4,12 @@ import { prisma } from "../lib/prisma.js";
 import { createHash } from "node:crypto";
 import type { GroundingBinding, Prisma, Project, Task } from "@prisma/client";
 import { z } from "zod";
-import type { Actor } from "../types/auth.js";
+import type { Actor, HumanActor } from "../types/auth.js";
 import { approveTarget, defaultWorkflowDefinition, finishTargetFrom, isReviewState, isTerminalState, isWorkState, sanitizeStoredDefinition } from "./default-workflow.js";
 import { checkReviewApprovalGate, checkSelfMergeGate, distinctReviewerRejectionMessage, selfMergeRejectionMessage, type DistinctReviewerRejection, type SelfMergeRejection } from "./review-gate.js";
 import { resolveGovernanceMode } from "../lib/governance-mode.js";
 import { findDelegationUser } from "./github-delegation.js";
+import { readOwnGithubToken } from "./github-repo-access.js";
 import { hasProjectRole, requireProjectWrite, type ProjectRole } from "./team-access.js";
 import { GroundingReceiptVerificationError, type GroundingReceiptExpectedContext } from "./grounding-receipt.js";
 
@@ -216,39 +217,51 @@ export type GroundingHeadProvider = (input: GroundingHeadInput) => Promise<strin
 /** Uncached, bounded read using the same delegation consent as existing GitHub-backed gates. */
 export const fetchGroundingHead: GroundingHeadProvider = input => fetchHeadWithConsent(input, "allowAgentPrCreate");
 export const fetchTaskMergeHead: GroundingHeadProvider = input => fetchHeadWithConsent(input, "allowAgentPrMerge");
-async function fetchHeadWithConsent({ actor, teamId, repo, prNumber, db }: GroundingHeadInput, consent: "allowAgentPrCreate" | "allowAgentPrMerge"): Promise<string> {
+/** The same read with a signed-in human's own GitHub connection and no consent. The input type admits no agent token. */
+export async function fetchOwnTaskHead(input: GroundingHeadInput & { actor: HumanActor }): Promise<string> {
+  try {
+    const ownToken = await readOwnGithubToken(input.actor.userId);
+    if (!ownToken) unavailable();
+    return await fetchHead(input, ownToken);
+  } catch { return unavailable(); }
+}
+async function fetchHeadWithConsent(input: GroundingHeadInput, consent: "allowAgentPrCreate" | "allowAgentPrMerge"): Promise<string> {
+  const { actor, teamId, db } = input;
   try {
     const delegate = await findDelegationUser(teamId, consent, { preferUserId: actor.userId, ...(db ? { db } : {}) });
     if (!delegate) unavailable();
-    const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, {
-      headers: { Authorization: `Bearer ${delegate.githubAccessToken}`, Accept: "application/vnd.github+json", "Cache-Control": "no-cache" },
-      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok || !response.body) unavailable();
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let length = 0;
-    try {
-      while (true) {
-        const next = await reader.read();
-        if (next.done) break;
-        length += next.value.length;
-        if (length > 262144) { await reader.cancel(); unavailable(); }
-        chunks.push(next.value);
-      }
-    } finally { reader.releaseLock(); }
-    const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-    const parsed = z.object({
-      number: z.literal(prNumber), html_url: z.string(),
-      base: z.object({ repo: z.object({ full_name: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/) }) }),
-      head: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) }),
-    }).safeParse(body);
-    if (!parsed.success) unavailable();
-    const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(parsed.data.html_url);
-    const canonical = canonicalGithubRepo(repo);
-    if (!url || Number(url[2]) !== prNumber || canonicalGithubRepo(url[1]!) !== canonical || canonicalGithubRepo(parsed.data.base.repo.full_name) !== canonical) unavailable();
-    return parsed.data.head.sha;
+    return await fetchHead(input, delegate.githubAccessToken);
   } catch { return unavailable(); }
+}
+async function fetchHead({ repo, prNumber }: GroundingHeadInput, githubToken: string): Promise<string> {
+  const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, {
+    headers: { Authorization: `Bearer ${githubToken}`, Accept: "application/vnd.github+json", "Cache-Control": "no-cache" },
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok || !response.body) unavailable();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      length += next.value.length;
+      if (length > 262144) { await reader.cancel(); unavailable(); }
+      chunks.push(next.value);
+    }
+  } finally { reader.releaseLock(); }
+  const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  const parsed = z.object({
+    number: z.literal(prNumber), html_url: z.string(),
+    base: z.object({ repo: z.object({ full_name: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/) }) }),
+    head: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) }),
+  }).safeParse(body);
+  if (!parsed.success) unavailable();
+  const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(parsed.data.html_url);
+  const canonical = canonicalGithubRepo(repo);
+  if (!url || Number(url[2]) !== prNumber || canonicalGithubRepo(url[1]!) !== canonical || canonicalGithubRepo(parsed.data.base.repo.full_name) !== canonical) unavailable();
+  return parsed.data.head.sha;
 }
 
 export async function projectGroundingContext(
