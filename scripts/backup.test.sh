@@ -206,7 +206,7 @@ write_df() { # <available KiB> [spaced | percent]
   if [ "${2:-}" = percent ]; then
     # a share name with words that look like the Capacity column
     printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
-      "//nas/vol 1 2 3 50%off 100% 5 99% 999999999 1000 $1 1% /mnt" >"$WORK/df.out"
+      "//nas/a b 4 5 99% 6 x 7 88% 1 2 3 50%off 100% 999999999 1000 $1 1% /mnt" >"$WORK/df.out"
   elif [ "${2:-}" = spaced ]; then
     # a share name with spaces: the Available column is no longer the fourth word
     printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
