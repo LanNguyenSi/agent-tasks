@@ -146,7 +146,7 @@ answer `409 bad_state`, write nothing and take no claim. The way out is an
 explicit transition (`POST /api/tasks/:id/transition`) with its own rules. On a
 task enrolled in Grounding a human makes that transition.
 
-An agent holds at most one active claim. `task_start`, an agent's work start on
+A work start keeps an agent to one active claim. `task_start`, an agent's work start on
 `/transition` and the deprecated `POST /api/tasks/:id/claim` answer `409
 already_claimed`, naming the held claim in `activeClaim`, while the agent has an
 active work or review claim on another task; humans are exempt. The rule is
