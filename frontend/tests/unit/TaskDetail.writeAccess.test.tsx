@@ -23,6 +23,7 @@ vi.mock("../../src/lib/api", () => ({
 }));
 
 import TaskDetail, { type TaskDetailProps } from "../../src/components/TaskDetail";
+import { updateTask } from "../../src/lib/api";
 import type { Task, User } from "../../src/lib/api";
 
 afterEach(cleanup);
@@ -184,9 +185,18 @@ describe("TaskDetail write controls", () => {
 
 const ALL_LABELS = ["Goal", "Risk", "Agent Prompt"];
 
-// [case, template fields, stored data, section shown, labels in view, labels in editor]
+// [case, template fields, stored data, section shown, labels in view, labels in editor,
+//  field to clear before saving and the spec data the save then sends]
 const SPEC_CASES: Array<
-  [string, TaskDetailProps["templateFields"], Task["templateData"], boolean, string[], string[]]
+  [
+    string,
+    TaskDetailProps["templateFields"],
+    Task["templateData"],
+    boolean,
+    string[],
+    string[],
+    { label: string; saved: Task["templateData"] }?,
+  ]
 > = [
   ["no template, nothing filled", null, null, false, [], []],
   ["no template, only blank values", null, { goal: "" }, false, [], []],
@@ -194,10 +204,19 @@ const SPEC_CASES: Array<
   ["no template, only a task type", null, { taskType: "bugfix" }, true, [], []],
   ["template, nothing filled", { goal: true }, null, true, [], ["Goal"]],
   ["template plus a field it does not enable", { goal: true }, { risk: "r" }, true, ["Risk"], ["Goal", "Risk"]],
+  [
+    "clearing a filled field the template does not enable",
+    { goal: true },
+    { risk: "r", scope: "s" },
+    true,
+    ["Risk"],
+    ["Goal", "Risk"],
+    { label: "Risk", saved: { scope: "s" } },
+  ],
 ];
 
 describe("TaskDetail spec section", () => {
-  it.each(SPEC_CASES)("%s", async (_case, templateFields, templateData, shown, viewLabels, editLabels) => {
+  it.each(SPEC_CASES)("%s", async (_case, templateFields, templateData, shown, viewLabels, editLabels, clear) => {
     const { container } = render(
       <TaskDetail {...makeProps(makeTask({ templateData }), { templateFields, isProjectWrite: true })} />,
     );
@@ -213,6 +232,16 @@ describe("TaskDetail spec section", () => {
     expect(Boolean(heading())).toBe(shown);
     for (const label of ALL_LABELS) {
       expect(Boolean(screen.queryByRole("textbox", { name: label }))).toBe(editLabels.includes(label));
+    }
+
+    if (clear) {
+      await userEvent.clear(screen.getByRole("textbox", { name: clear.label }));
+      expect(screen.getByRole("textbox", { name: clear.label })).toHaveValue("");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(vi.mocked(updateTask)).toHaveBeenCalledWith(
+        "task-1",
+        expect.objectContaining({ templateData: clear.saved }),
+      );
     }
   });
 });

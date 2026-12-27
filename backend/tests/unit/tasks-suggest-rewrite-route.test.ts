@@ -113,7 +113,9 @@ function post(actor: Actor, taskId = TASK_ID) {
 beforeEach(() => {
   vi.clearAllMocks();
   accessMocks.hasProjectAccess.mockResolvedValue(true);
-  accessMocks.requireProjectWrite.mockResolvedValue(true);
+  accessMocks.requireProjectWrite.mockImplementation(
+    async (actor: Actor, projectId: string) => (actor === HUMAN || actor === AGENT) && projectId === PROJECT_ID,
+  );
   prismaMocks.taskFindUnique.mockResolvedValue(baseTask);
 });
 
@@ -148,21 +150,29 @@ describe("POST /tasks/:id/suggest-rewrite", () => {
   });
 
   // The write check sits between the opt-in gate and the paid call: an off
-  // project stays a 404 for a caller without write access.
+  // project stays a 404 for a caller without write access. The mock grants
+  // write access only to this row's actor on the task's project.
   it.each([
-    { aiHelpersEnabled: true, status: 403 },
-    { aiHelpersEnabled: false, status: 404 },
+    { who: HUMAN, write: true, aiHelpersEnabled: true, status: 200 },
+    { who: AGENT, write: true, aiHelpersEnabled: true, status: 200 },
+    { who: HUMAN, write: false, aiHelpersEnabled: true, status: 403 },
+    { who: AGENT, write: false, aiHelpersEnabled: true, status: 403 },
+    { who: HUMAN, write: false, aiHelpersEnabled: false, status: 404 },
   ])(
-    "without write access, aiHelpersEnabled=$aiHelpersEnabled answers $status and makes no LLM call",
-    async ({ aiHelpersEnabled, status }) => {
-      accessMocks.requireProjectWrite.mockResolvedValue(false);
+    "$who.type with write access $write, aiHelpersEnabled=$aiHelpersEnabled answers $status",
+    async ({ who, write, aiHelpersEnabled, status }) => {
+      accessMocks.requireProjectWrite.mockImplementation(
+        async (actor: Actor, projectId: string) => write && actor === who && projectId === PROJECT_ID,
+      );
       prismaMocks.taskFindUnique.mockResolvedValue({
         ...baseTask,
         project: { ...baseTask.project, aiHelpersEnabled },
       });
-      const res = await post(HUMAN);
+      const suggestRewrite = vi.fn().mockResolvedValue({ suggestion: "Rewritten.", changedSignals: [] });
+      llmMocks.getLlmRewriteClient.mockReturnValue({ suggestRewrite });
+      const res = await post(who);
       expect(res.status).toBe(status);
-      expect(llmMocks.getLlmRewriteClient).not.toHaveBeenCalled();
+      expect(suggestRewrite).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
     },
   );
 
