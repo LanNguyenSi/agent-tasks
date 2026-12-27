@@ -87,7 +87,7 @@ import {
   isTerminalState,
   isReviewState,
   isWorkState,
-  firstTransitionTarget,
+  workStartTarget,
   terminalStates,
   reviewStates,
   requestChangesTarget,
@@ -2422,7 +2422,8 @@ type WorkStartTask = GateTask &
 /**
  * Decides whether `actor` may take the work claim on `task`, which sits in the
  * initial state, and move it to `target`. Refusals in order: already claimed,
- * review holder, unresolved blockers, confidence, transition-rule gates.
+ * review holder, unresolved blockers, a work start with nowhere to go,
+ * confidence, transition-rule gates.
  */
 async function decideWorkStart(
   c: Context,
@@ -2430,7 +2431,8 @@ async function decideWorkStart(
     task: WorkStartTask;
     actor: Actor;
     definition: WorkflowDefinitionShape;
-    target: string | undefined;
+    /** `null` and `undefined` as `workStartTarget` answers them. */
+    target: string | null | undefined;
     /** The branch the gates see: the task's own, or one the same call records. */
     branchName: string | null;
     route: "start" | "claim";
@@ -2466,6 +2468,20 @@ async function decideWorkStart(
           error: "blocked",
           message: "Task is blocked by unresolved dependencies",
           blockedBy: unresolved,
+        },
+        409,
+      ),
+    );
+  }
+
+  // A work start never ends a task. Answered ahead of the confidence and gate
+  // checks, so this refusal records none of their audit events.
+  if (target === null) {
+    return refuse(
+      c.json(
+        {
+          error: "bad_state",
+          message: `Every transition out of initial state '${definition.initialState}' ends the task, so it cannot be started. End it with an explicit transition (POST /tasks/:id/transition); on a task enrolled in Grounding a human makes that transition.`,
         },
         409,
       ),
@@ -2935,7 +2951,7 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
 
   // ── Branch: status=open → author-claim + transition ──────────────────────
   if (isInitialState(effectiveDefinition, task.status)) {
-    const startTarget = firstTransitionTarget(effectiveDefinition, effectiveDefinition.initialState);
+    const startTarget = workStartTarget(effectiveDefinition);
     // If the caller supplied a branchName AND the task has none, fold it
     // into the gate input so a `branchPresent` precondition passes on the
     // same call that claims the task. The DB write happens in the claim
@@ -7545,11 +7561,14 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
   // transition-rule gates. There is no branchName to fold in: this route takes
   // no body. The claim write below is this route's own; it stores no debug
   // flavor.
+  // The `in_progress` fallback is for a definition without an edge out of the
+  // initial state only; `null` (every edge ends the task) stays a refusal.
+  const startTarget = workStartTarget(effectiveDef);
   const decision = await decideWorkStart(c, {
     task,
     actor,
     definition: effectiveDef,
-    target: firstTransitionTarget(effectiveDef, effectiveDef.initialState) ?? "in_progress",
+    target: startTarget === undefined ? "in_progress" : startTarget,
     branchName: task.branchName,
     route: "claim",
   });
