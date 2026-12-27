@@ -95,13 +95,21 @@ cat >"$BIN/stat" <<'STUB'
 exec /usr/bin/stat "$@"
 STUB
 
-# prints $FAKE_DF_FILE when it exists, otherwise a file system with plenty of
-# space; the long device name and the mount point with a space stand where a
-# reader of the wrong column, or one that trusts `df` to wrap lines, would go wrong
+# the script must ask for the resolved backup directory with exactly -Pk (1024
+# blocks): any other spelling of the request is a bug and fails the case visibly.
+# With $FAKE_DF_FILE it prints that file (and $FAKE_DF_ERR on stderr), otherwise a
+# file system with plenty of space; the long device name and the mount point with
+# a space stand where a reader of the wrong column, or one that trusts `df` to
+# wrap lines, would go wrong
 cat >"$BIN/df" <<'STUB'
 #!/bin/sh
+if [ "$#" -ne 2 ] || [ "$1" != -Pk ] || [ "$2" != "${FAKE_DF_DIR:-}" ]; then
+  echo "stub df: unexpected call: $* (expected -Pk $FAKE_DF_DIR)" >&2
+  exit 9
+fi
 if [ -f "${FAKE_DF_FILE:-}" ]; then
   cat "$FAKE_DF_FILE"
+  [ -z "${FAKE_DF_ERR:-}" ] || printf '%s\n' "$FAKE_DF_ERR" >&2
   exit "${FAKE_DF_RC:-0}"
 fi
 printf '%s\n%s\n' \
@@ -141,9 +149,11 @@ run() {
   local dir="$1"
   shift
   local -a vars
+  local dfdir
+  case "$dir" in /*) dfdir="$dir" ;; *) dfdir="$RUN_CWD/$dir" ;; esac
   vars=(PATH="$RUN_PATH" HOME="$WORK/home" FAKE_LOG="$WORK/docker.log" FAKE_WORK="$WORK"
     FAKE_CLOCK="$WORK/clock" FAKE_MARKER="$MARKER" FAKE_VOLUME_NAME="$VOLUME" FAKE_IMAGE_ID="$IMAGE"
-    FAKE_DF_FILE="$WORK/df.out")
+    FAKE_DF_FILE="$WORK/df.out" FAKE_DF_DIR="$dfdir")
   [ -z "$dir" ] || vars+=(BACKUP_DIR="$dir")
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     vars+=("$1")
@@ -192,9 +202,15 @@ seed_big_pair() {
   { for _ in $(seq 1 614); do printf -- '-- %01022d\n' 0; done; printf '%s\n\n' "$MARKER"; } >"$1/db-$2.sql"
   seed_archive "$1" "$2"
 }
-write_df() { # <available KiB>
-  printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
-    "/dev/x 999999999 1000 $1 1% /mnt" >"$WORK/df.out"
+write_df() { # <available KiB> [spaced]
+  if [ "${2:-}" = spaced ]; then
+    # a share name with spaces: the Available column is no longer the fourth word
+    printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
+      "server:/volume with space 999999999 1000 $1 1% /mnt/agent tasks" >"$WORK/df.out"
+  else
+    printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
+      "/dev/x 999999999 1000 $1 1% /mnt" >"$WORK/df.out"
+  fi
 }
 
 # ---- a good run ------------------------------------------------------------
@@ -459,24 +475,38 @@ done
 
 # ---- free space before the dump --------------------------------------------
 
-# label | BACKUP_MIN_FREE_MB | seed | available (KiB, NEEDED = the run's need) | exit
+# label | BACKUP_MIN_FREE_MB | seed | pk_date (newest complete pair) | available
+# (KiB, NEEDED = the run's need) | exit | df format
 n=0
-while IFS='|' read -r label floor seed avail expected; do
+while IFS='|' read -r label floor seed pkdate avail expected fmt; do
   n=$((n + 1))
   d="$WORK/free_$n"
   mkdir "$d"
   case "$seed" in
     pair) seed_pair "$d" 2001-03-14 ;;
     big) seed_big_pair "$d" 2001-03-14 ;;
+    # a small complete pair of an older day beside a large complete newest one:
+    # the demand is twice the newest, so an implementation that measured the
+    # oldest complete pair would see plenty
+    big_new_small_old)
+      seed_pair "$d" 2001-03-13
+      seed_big_pair "$d" 2001-03-14 ;;
+    # a large complete pair beside a newer incomplete one: only the complete one
+    # counts, so an implementation that took the newest date whatever it holds
+    # would measure the small incomplete pair instead
+    big_old_small_new_incomplete)
+      seed_big_pair "$d" 2001-03-13
+      seed_dump "$d" 2001-03-14
+      head -c 20 "$WORK/uploads.tgz" >"$d/uploads-2001-03-14.tgz" ;;
   esac
-  pk="$(pair_kb_of "$d" 2001-03-14)"
+  pk="$(pair_kb_of "$d" "$pkdate")"
   needed=$((10#$floor * 1024))
   [ $((2 * pk)) -gt "$needed" ] && needed=$((2 * pk))
   case "$avail" in
     NEEDED) avail="$needed" ;;
     NEEDEDM1) avail=$((needed - 1)) ;;
   esac
-  write_df "$avail"
+  write_df "$avail" "$fmt"
   before="$(snapshot "$d")"
   run "$d" BACKUP_MIN_FREE_MB="$floor"
   check "free space $label: exit $expected" [ "$rc" -eq "$expected" ]
@@ -496,15 +526,20 @@ while IFS='|' read -r label floor seed avail expected; do
     check "free space $label: the run behaves as today" [ "$(names "$d")" = "$want" ]
   fi
 done <<'ROWS'
-no pair, floor alone, one short|1024|none|NEEDEDM1|1
-no pair, floor alone, exactly|1024|none|NEEDED|0
-small pair, floor off, one short|0|pair|NEEDEDM1|1
-small pair, floor off, exactly|0|pair|NEEDED|0
-no pair, floor off, no space at all|0|none|0|0
-big pair beats the floor, one short|1|big|NEEDEDM1|1
-big pair beats the floor, exactly|1|big|NEEDED|0
-floor above the small pair, one short of the floor|1024|pair|1048575|1
-floor above the small pair, exactly the floor|1024|pair|1048576|0
+no pair, floor alone, one short|1024|none||NEEDEDM1|1|
+no pair, floor alone, exactly|1024|none||NEEDED|0|
+small pair, floor off, one short|0|pair|2001-03-14|NEEDEDM1|1|
+small pair, floor off, exactly|0|pair|2001-03-14|NEEDED|0|
+no pair, floor off, no space at all|0|none||0|0|
+big pair beats the floor, one short|1|big|2001-03-14|NEEDEDM1|1|
+big pair beats the floor, exactly|1|big|2001-03-14|NEEDED|0|
+floor above the small pair, one short of the floor|1024|pair|2001-03-14|1048575|1|
+floor above the small pair, exactly the floor|1024|pair|2001-03-14|1048576|0|
+largest need is the new pair, one short|0|big_new_small_old|2001-03-14|NEEDEDM1|1|
+newest date incomplete, one short of the complete pair|0|big_old_small_new_incomplete|2001-03-13|NEEDEDM1|1|
+floor read as decimal, exactly (08 is 8 MB)|08|none||NEEDED|0|
+share name with spaces, too little|1024|none||1024|1|spaced
+share name with spaces, exactly|1024|none||1048576|0|spaced
 ROWS
 rm -f "$WORK/df.out"
 
@@ -516,9 +551,10 @@ check "empty BACKUP_MIN_FREE_MB means the default floor: exit 1" [ "$rc" -eq 1 ]
 check "empty BACKUP_MIN_FREE_MB means the default floor: the default need is named" says "1048576 KB needed"
 rm -f "$WORK/df.out"
 
-# a df whose output cannot be read fails the run
+# a df whose output cannot be read fails the run; a message `df` itself writes is
+# kept in the log, so the reason it gives is not lost
 n=0
-while IFS='|' read -r label dfkind vars; do
+while IFS='|' read -r label dfkind vars reason; do
   n=$((n + 1))
   d="$WORK/free_df_$n"
   mkdir "$d"
@@ -533,13 +569,15 @@ while IFS='|' read -r label dfkind vars; do
   run "$d" $vars
   check "df $label: exit 1" [ "$rc" -eq 1 ]
   check "df $label: names the directory and df" says "cannot read the free space of $d"
+  [ -z "$reason" ] || check "df $label: the message of df reaches the log" says "$reason"
   check "df $label: docker not called" no_docker
   check "df $label: nothing added, changed or removed, no lock left" [ "$(snapshot "$d")" = "$before" ]
 done <<'ROWS'
-prints only a header|header|
-prints no available number|garbage|
-prints nothing|empty|
-exits non-zero|fails|FAKE_DF_RC=1
+prints only a header|header||
+prints no available number|garbage||
+prints nothing|empty||
+exits non-zero|fails|FAKE_DF_RC=1|
+exits non-zero and says why|fails|FAKE_DF_RC=1 FAKE_DF_ERR=no_such_file_or_directory|no_such_file_or_directory
 ROWS
 rm -f "$WORK/df.out"
 

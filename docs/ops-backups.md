@@ -70,7 +70,14 @@ file from its own path, so it can be started from any directory.
   old pair. What to do when it refuses: free space as
   [Disk hygiene](#disk-hygiene) describes (verify the off-host copy, then
   delete old pairs), or set a lower `BACKUP_MIN_FREE_MB`; the first run
-  into an empty directory only needs the floor.
+  into an empty directory only needs the floor. Neither of those helps when
+  the newest complete pair is the only pair left and twice its size already
+  exceeds the free space: the run cannot shrink that pair and removing it
+  would leave no backup. Free other space on that file system or enlarge
+  it, point `BACKUP_DIR` at a larger file system, or copy that newest pair
+  off the host, verify the copy as [Copy both off the
+  host](#3-copy-both-off-the-host) describes and only then delete it: the
+  next run finds no pair and needs only the floor.
 - **Retention**: after a successful run, the files of dates more than
   `KEEP_DAYS` days back are removed (a dump or an archive that is alone for
   its date too), except the newest complete pair. Files with other names are
@@ -763,7 +770,10 @@ pair, so such a refusal asks for the same action as the watermark above:
 verify the off-host copies of the pairs you no longer need
 ([Copy both off the host](#3-copy-both-off-the-host)), delete them, and
 run the script again; `BACKUP_MIN_FREE_MB` moves only the floor, never
-the demand for twice the newest pair.
+the demand for twice the newest pair. When only the newest complete pair is
+left and twice it no longer fits, deleting old pairs and lowering the floor
+do not help: what to do then is the "Free space" bullet of
+[The backup script](#the-backup-script).
 
 ## Related
 

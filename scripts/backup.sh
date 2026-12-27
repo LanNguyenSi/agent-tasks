@@ -110,8 +110,11 @@ check_free_space() {
   if [ "$min_free_kb" -gt "$needed" ]; then
     needed="$min_free_kb"
   fi
-  # the fourth field of the one line -P guarantees: Available, in KiB
-  avail_kb="$(df -Pk "$dir" 2>/dev/null | awk 'END { print $4 }')" \
+  # -P gives one line per file system, but the device or share name and the mount
+  # point can hold spaces, so the columns are not counted from the left. The
+  # available size (KiB) is the field before the Capacity column: the first field
+  # of the form <digits>% that has a plain number in front of it.
+  avail_kb="$(df -Pk "$dir" | awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/ && $(i - 1) ~ /^[0-9]+$/) { print $(i - 1); exit } }')" \
     || fail "cannot read the free space of $dir: df failed"
   case "$avail_kb" in
     '' | *[!0-9]*) fail "cannot read the free space of $dir: df did not report an available size for it" ;;
