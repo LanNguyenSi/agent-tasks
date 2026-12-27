@@ -172,10 +172,11 @@ export interface TaskDetailProps {
   isProjectAdmin?: boolean;
   /** True for a human with project write access (see
    * `isProjectWriteRole` in lib/api.ts). Gates the label add/remove
-   * editor in TaskMetaSidebar; write-tier, not admin-only, since PATCH
-   * /tasks/:id's `labels` field only requires `requireProjectWrite`.
-   * Defaults to false so callers that don't thread it don't show the
-   * editor. */
+   * editor in TaskMetaSidebar and the upload area and delete controls of
+   * TaskAttachmentsSection; write-tier, not admin-only, since those routes
+   * only require `requireProjectWrite` (deleting another user's attachment
+   * also needs `isProjectAdmin`). Defaults to false so callers that don't
+   * thread it don't show these controls. */
   isProjectWrite?: boolean;
   /** Effective-workflow edges, used to constrain the admin status-override
    * dropdown to targets the backend will accept (force bypasses `requires`
@@ -1273,6 +1274,7 @@ function TaskDetailBody({
           taskId={task.id}
           initial={task.attachments}
           user={user}
+          canWrite={isProjectWrite}
           canManageAll={isProjectAdmin}
           onError={onError}
         />

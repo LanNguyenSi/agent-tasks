@@ -6,6 +6,9 @@
  * holds PROJECT_ADMIN reports `accessRole: HUMAN_MEMBER`, so `accessRole`
  * alone would hide the controls; it decides only when `canAdmin` is absent
  * (older backend).
+ *
+ * The attachment upload area follows the write gate: every `accessRole` but
+ * PROJECT_VIEWER gets it.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -100,18 +103,20 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-const CASES: Array<[string, string, boolean | undefined, boolean]> = [
-  ["canAdmin true, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", true, true],
-  ["canAdmin true, accessRole ADMIN", "ADMIN", true, true],
-  ["canAdmin false, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", false, false],
-  ["canAdmin false, accessRole ADMIN (canAdmin wins)", "ADMIN", false, false],
-  ["canAdmin absent, accessRole ADMIN (fallback)", "ADMIN", undefined, true],
-  ["canAdmin absent, accessRole HUMAN_MEMBER (fallback)", "HUMAN_MEMBER", undefined, false],
+const CASES: Array<[string, string, boolean | undefined, boolean, boolean]> = [
+  ["canAdmin true, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", true, true, true],
+  ["canAdmin true, accessRole ADMIN", "ADMIN", true, true, true],
+  ["canAdmin false, accessRole HUMAN_MEMBER", "HUMAN_MEMBER", false, false, true],
+  ["canAdmin false, accessRole ADMIN (canAdmin wins)", "ADMIN", false, false, true],
+  ["canAdmin absent, accessRole ADMIN (fallback)", "ADMIN", undefined, true, true],
+  ["canAdmin absent, accessRole HUMAN_MEMBER (fallback)", "HUMAN_MEMBER", undefined, false, true],
+  ["canAdmin false, accessRole PROJECT_VIEWER", "PROJECT_VIEWER", false, false, false],
+  ["canAdmin false, accessRole PROJECT_CONTRIBUTOR", "PROJECT_CONTRIBUTOR", false, false, true],
 ];
 
 describe("board task modal admin gate: canAdmin wins, accessRole is the fallback", () => {
-  for (const [label, role, canAdmin, admin] of CASES) {
-    it(`${label}: ${admin ? "Change status offered" : "Change status disabled"}`, async () => {
+  for (const [label, role, canAdmin, admin, write] of CASES) {
+    it(`${label}: ${admin ? "Change status offered" : "Change status disabled"}, ${write ? "upload offered" : "no upload"}`, async () => {
       vi.mocked(getProject).mockResolvedValue(project(role, canAdmin));
       render(
         <ToastProvider>
@@ -123,6 +128,10 @@ describe("board task modal admin gate: canAdmin wins, accessRole is the fallback
 
       await userEvent.click(await screen.findByRole("button", { name: /Gate task/ }));
       await screen.findByRole("dialog");
+      await userEvent.click(await screen.findByRole("button", { name: /^Attachments/ }));
+      const upload = screen.queryByRole("button", { name: "Upload an attachment" });
+      if (write) expect(upload).toBeInTheDocument();
+      else expect(upload).not.toBeInTheDocument();
       await userEvent.click(await screen.findByRole("button", { name: "More actions" }));
 
       if (admin) {

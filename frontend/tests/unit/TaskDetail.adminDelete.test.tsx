@@ -5,6 +5,7 @@
  * items they did not create. The sections implement canManageAll themselves
  * (covered in TaskAttachmentsSection.test.tsx); this file guards the WIRING,
  * which was missing (canManageAll silently defaulted to false for everyone).
+ * It must also thread isProjectWrite into the attachments section as canWrite.
  * The backend authorizes either way — this is affordance-only.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
@@ -121,8 +122,10 @@ const baseProps = {
   onError: () => {},
 };
 
-async function renderAndExpandSections(isProjectAdmin: boolean) {
-  render(<TaskDetail task={makeTask()} {...baseProps} isProjectAdmin={isProjectAdmin} />);
+async function renderAndExpandSections(isProjectAdmin: boolean, isProjectWrite = true) {
+  render(
+    <TaskDetail task={makeTask()} {...baseProps} isProjectAdmin={isProjectAdmin} isProjectWrite={isProjectWrite} />,
+  );
   // Both sections render collapsed; expand them to reach the rows.
   await userEvent.click(screen.getByRole("button", { name: /Attachments/ }));
   await userEvent.click(screen.getByRole("button", { name: /Artifacts/ }));
@@ -141,5 +144,13 @@ describe("TaskDetail — admin delete affordance wiring", () => {
     await renderAndExpandSections(false);
     expect(screen.queryByRole("button", { name: "Delete foreign.txt" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete build.log" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { isProjectWrite: true, shown: true },
+    { isProjectWrite: false, shown: false },
+  ])("attachment upload area shown: $shown with isProjectWrite $isProjectWrite", async ({ isProjectWrite, shown }) => {
+    await renderAndExpandSections(false, isProjectWrite);
+    expect(screen.queryByRole("button", { name: "Upload an attachment" }) !== null).toBe(shown);
   });
 });

@@ -148,8 +148,8 @@ where `content` carries:
 
 ### `DELETE /api/tasks/{id}/attachments/{attachmentId}`
 
-Delete. Human-only. Only the uploader or a project admin may delete. Removes
-the database row and, for uploaded files, the backing file on disk.
+Delete. Human-only. Needs project write access, and only the uploader or a
+project admin may delete. Removes the database row and, for uploaded files, the backing file on disk.
 
 ## Listing
 

@@ -15,6 +15,7 @@ import {
   resolveTeamId,
   resolveTeamIdErrorBody,
   getProjectMembership,
+  requireProjectWrite,
   type ResolveTeamIdResult,
 } from "../services/team-access.js";
 import { logAuditEvent } from "../services/audit.js";
@@ -750,6 +751,9 @@ projectRouter.post("/projects/:id/sync", async (c) => {
 
   if (!(await hasProjectAccess(actor, project.id))) {
     return forbidden(c, "Access denied");
+  }
+  if (!(await requireProjectWrite(actor, project.id))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
   }
 
   if (!project.githubRepo) {

@@ -34,6 +34,7 @@ vi.mock("../../src/services/team-access.js", () => ({
   isProjectAdmin: vi.fn().mockResolvedValue(true),
   hasProjectAccess: vi.fn().mockResolvedValue(true),
   hasProjectRole: vi.fn().mockResolvedValue(true),
+  requireProjectWrite: vi.fn().mockResolvedValue(true),
   getProjectMembership: vi.fn(),
   resolveTeamId: vi.fn(),
   resolveTeamIdErrorBody: vi.fn(),
