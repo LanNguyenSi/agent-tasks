@@ -2331,9 +2331,10 @@ describe("a removal waits for the writers it meets and then sees what they left"
     const reviewer = await person("reviewer");
     const teamId = await team(admin, [{ id: me.id, role: "HUMAN_MEMBER" }, { id: reviewer.id, role: "HUMAN_MEMBER" }]);
     const p = await project(teamId);
-    const mine = await tokenOf(me, teamId, { scopes: ["tasks:claim", "tasks:transition"] });
     // Wide rather than long: the writes conflict most while all the loops are still in step.
     const LOOPS = 80;
+    // One token per agent loop: an agent holds at most one claim at a time.
+    const agents = await Promise.all(Array.from({ length: LOOPS / 2 }, () => tokenOf(me, teamId, { scopes: ["tasks:claim", "tasks:transition"] })));
     const worked = await Promise.all(Array.from({ length: LOOPS }, () => taskIn(p.id, { status: "open" })));
     const reviewed = await Promise.all(Array.from({ length: LOOPS }, () => taskIn(p.id, { status: "review" })));
 
@@ -2351,7 +2352,7 @@ describe("a removal waits for the writers it meets and then sees what they left"
     }
     await Promise.all([
       ...worked.map(async (t, i) => {
-        for (const step of ["claim", "release"]) await write(i % 2 ? me : mine, t.id, step);
+        for (const step of ["claim", "release"]) await write(i % 2 ? me : agents[i / 2]!, t.id, step);
       }),
       ...reviewed.map(async (t) => {
         for (const step of ["review/claim", "review/release"]) await write(reviewer, t.id, step);

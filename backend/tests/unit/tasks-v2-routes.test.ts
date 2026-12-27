@@ -187,10 +187,10 @@ vi.mock("../../src/services/grounding-route-context.js", () => {
     return { task, context, value };
   },
   mutateGroundingRouteContext: async (_client: unknown, input: {
-    mutate: (db: { task: { updateMany: typeof prismaMocks.taskUpdateMany } }, task: never) => Promise<{ value: unknown; changed: boolean }>;
+    mutate: (db: object, task: never) => Promise<{ value: unknown; changed: boolean }>;
   }) => {
     const task = await latestTask() as never;
-    return input.mutate({ task: { updateMany: prismaMocks.taskUpdateMany } }, task);
+    return input.mutate({ task: { updateMany: prismaMocks.taskUpdateMany, findFirst: prismaMocks.taskFindFirst }, workflow: { findMany: async () => [] } }, task);
   },
   buildExternalGroundingHint: (taskId: string, intent: "finish" | "approve" | "merge" = "finish") => ({
     kind: "external_grounding_v1",
