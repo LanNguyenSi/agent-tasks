@@ -69,6 +69,7 @@ behind a before/after diff modal with an explicit Apply step.
 | Status | `error`                | When |
 | ------ | ---------------------- | ---- |
 | 404    | (task-not-found shape) | Task does not exist, or the project has `aiHelpersEnabled: false` (checked before the key, so an off project 404s with or without one) |
+| 403    | `forbidden`            | Missing token scope, no access to the project, or no project write access (a `PROJECT_VIEWER` is read-only) |
 | 429    | `rate_limited`         | More than 10 requests/minute from this caller against this task (see Security posture) |
 | 503    | `llm_not_configured`   | Server has no `ANTHROPIC_API_KEY` configured and the project has `aiHelpersEnabled: true` |
 | 502    | `llm_request_failed`   | The Anthropic API call failed, or its response was not parseable JSON |
