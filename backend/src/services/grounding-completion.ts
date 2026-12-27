@@ -1,5 +1,6 @@
 import { GroundingPrLinkRefused, judgePrLink, keepStoredLink } from "./pr-fields.js";
 import { clearWork, clearReview } from "./task-claim-fields.js";
+import { clearPinOnReopen, clearReviewPin } from "./review-pin.js";
 import { readDirectDescriptor, requireDirectActor, resolveDirectGroundingTarget } from "./grounding-direct-context.js";
 import { changesDirectContext, readDirectOperation } from "./grounding-direct-input.js";
 import { createHash } from "node:crypto";
@@ -246,7 +247,14 @@ export class GroundingCompletionService {
   protected async applyDecision(db: Prisma.TransactionClient, task: GroundingTask, operation: GroundingOperation, mergeCommitSha?: string) {
     const decision = operation.decision as unknown as GroundingDecision;
     const { templateData, ...taskData } = decision.data;
-    const changed = await db.task.updateMany({ where: withNoLiveMergeReservation({ id: task.id, status: decision.from, claimedByUserId: task.claimedByUserId, claimedByAgentId: task.claimedByAgentId, reviewClaimedByUserId: task.reviewClaimedByUserId, reviewClaimedByAgentId: task.reviewClaimedByAgentId }), data: { ...taskData, ...STATUS_VERSION_BUMP, ...(decision.workActors ? { workActors: decision.workActors } : {}), ...(templateData !== undefined ? { templateData: templateData === null ? Prisma.JsonNull : templateData } : {}), ...(mergeCommitSha ? { autoMergeSha: mergeCommitSha } : {}) } });
+    // The record of the reviewed head ends here, not in the decision's data: a
+    // review that ends without an approval, and a finished task that is
+    // reopened. An approval and every other move into a terminal state keep it.
+    const { def } = await groundingWorkflow(db, task);
+    const releasesLock = taskData.reviewClaimedByUserId === null && (task.reviewClaimedByUserId !== null || task.reviewClaimedByAgentId !== null);
+    const leavesReview = isReviewState(def, decision.from) && decision.to !== decision.from;
+    const pin = !isTerminalState(def, decision.to) && (releasesLock || leavesReview) ? clearReviewPin : clearPinOnReopen(def, decision.from, decision.to);
+    const changed = await db.task.updateMany({ where: withNoLiveMergeReservation({ id: task.id, status: decision.from, claimedByUserId: task.claimedByUserId, claimedByAgentId: task.claimedByAgentId, reviewClaimedByUserId: task.reviewClaimedByUserId, reviewClaimedByAgentId: task.reviewClaimedByAgentId }), data: { ...taskData, ...pin, ...STATUS_VERSION_BUMP, ...(decision.workActors ? { workActors: decision.workActors } : {}), ...(templateData !== undefined ? { templateData: templateData === null ? Prisma.JsonNull : templateData } : {}), ...(mergeCommitSha ? { autoMergeSha: mergeCommitSha } : {}) } });
     if (changed.count !== 1) {
       // A legacy merge path holding a merge reservation on the task refuses the
       // write (the claims the merge gates decided from must not move); name it.

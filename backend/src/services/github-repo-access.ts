@@ -78,6 +78,12 @@ export async function checkRepoReadable(fullName: string, token: string): Promis
   return "unavailable";
 }
 
+/** The user's own stored GitHub token, or null when there is none that can be read. */
+export async function readOwnGithubToken(userId: string): Promise<string | null> {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  return decryptGithubToken(user?.githubAccessToken);
+}
+
 /**
  * Resolves the acting user's own stored GitHub token and checks the repository
  * with it. A malformed name answers `invalid_name` before the user row is
@@ -86,8 +92,7 @@ export async function checkRepoReadable(fullName: string, token: string): Promis
  */
 export async function checkActorRepoAccess(userId: string, fullName: string): Promise<ActorRepoAccess> {
   if (!parseFullName(fullName)) return "invalid_name";
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  const token = decryptGithubToken(user?.githubAccessToken);
+  const token = await readOwnGithubToken(userId);
   if (!token) return "not_connected";
   return checkRepoReadable(fullName, token);
 }

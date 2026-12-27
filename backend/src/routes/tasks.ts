@@ -138,7 +138,7 @@ import {
   type MergeReservation,
 } from "../services/task-merge-reservation.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
-import { clearReviewPin, readApprovalPin, readMergedPin, readReviewPin } from "../services/review-pin.js";
+import { clearPinOnReopen, clearReviewPin, readApprovalPin, readMergedPin, readReviewPin } from "../services/review-pin.js";
 import { emitForceTransitionedSignal } from "../services/force-transition-signal.js";
 import {
   recordWorkActors,
@@ -6133,6 +6133,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
         statusClaimPatch = { ...statusClaimPatch, ...recordWorkActors(task, actor) };
       }
     }
+    // A reopened task has no reviewed head any more.
+    statusClaimPatch = { ...statusClaimPatch, ...clearPinOnReopen(effectiveDef, previousStatus, targetStatus) };
   }
 
   let updated;
@@ -7707,7 +7709,11 @@ taskRouter.post("/tasks/:id/release", answerClaimWriteConflict(async (c) => {
           ...(actor.type === "human" ? { id: lockedTask.id, claimedByUserId: actor.userId } : { id: lockedTask.id, claimedByAgentId: actor.tokenId }),
           ...taskStatusVersionWhere(task),
         }),
-        data: { claimedByUserId: null, claimedByAgentId: null, claimedAt: null, status: effectiveDef.initialState, ...STATUS_VERSION_BUMP },
+        data: {
+          claimedByUserId: null, claimedByAgentId: null, claimedAt: null, status: effectiveDef.initialState, ...STATUS_VERSION_BUMP,
+          // A claim left on a finished task reopens it on release.
+          ...clearPinOnReopen(effectiveDef, task.status, effectiveDef.initialState),
+        },
       });
       return { value, changed: value.count === 1 };
     },
@@ -8465,6 +8471,7 @@ taskRouter.post(
               }
             : {}),
         ...(isReturnByAgent ? clearWork : {}),
+        ...clearPinOnReopen(effectiveDef, previousStatus, status),
         ...(!force && isWorkMove(effectiveDef, previousStatus) ? recordWorkActors(task, actor) : {}),
       },
     });

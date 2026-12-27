@@ -190,6 +190,40 @@ it.each(["abandon", "request_changes"])("N-16 mounted %s needs no pass, invalida
   expect(harness.bounce).toHaveBeenCalledTimes(action === "request_changes" ? 1 : 0);
 });
 
+const PIN = { reviewedPrNumber: 42, reviewedHeadSha: "a".repeat(40), reviewPinnedAt: new Date(0) };
+const UNPINNED = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null };
+const REOPENABLE = { initialState: "open", states: [{ name: "open", label: "Open", terminal: false }, { name: "done", label: "Done", terminal: true }], transitions: [{ from: "open", to: "done" }, { from: "done", to: "open" }] };
+it.each([
+  { write: "request_changes by the lock holder", variant: "review", endpoint: "finish", body: { outcome: "request_changes" }, pin: UNPINNED },
+  { write: "abandon by the lock holder, which leaves the task in review", variant: "review", endpoint: "abandon", body: {}, pin: UNPINNED },
+  { write: "request_changes by the work claimant without a lock", variant: "self_approve", endpoint: "finish", body: { outcome: "request_changes" }, pin: UNPINNED },
+  { write: "approval by the lock holder", variant: "review", endpoint: "finish", body: { outcome: "approve" }, pin: PIN },
+] as const)("a grounded $write ends the record of the reviewed head only without an approval", async ({ variant, endpoint, body, pin }) => {
+  await setup(variant); await store.db.task.update({ where: { id: f.taskId }, data: PIN });
+  if (pin === PIN) await f.evidence("approve");
+  const response = await app().fetch(request(body, endpoint)); expect(response.status).toBe(200);
+  expect(await f.task()).toMatchObject(pin);
+});
+
+it.each([
+  { write: "abandon by a human lock holder", endpoint: "abandon", body: {}, holder: ids.user, lock: null, pin: UNPINNED },
+  { write: "forced review-to-review move", endpoint: "transition", body: { status: "review", force: true, forceReason: "keep the review" }, holder: ids.user, lock: ids.user, pin: PIN },
+])("grounded $write and the record of the reviewed head", async ({ endpoint, body, holder, lock, pin }) => {
+  const definition = defaultWorkflowDefinition(); definition.transitions.push({ from: "review", to: "review" });
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Review self-loop", isDefault: true, definition: definition as object } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "review", reviewClaimedByUserId: holder, ...PIN } });
+  const session = await createSessionToken(ids.user, 0, "test-secret-which-is-long-enough-1234");
+  const response = await app().fetch(request(body, endpoint, "operation", session)); expect(response.status).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "review", reviewClaimedByUserId: lock, ...pin });
+});
+
+it("a grounded reopening of a finished task ends the record of the reviewed head", async () => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Reopenable", isDefault: true, definition: REOPENABLE } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, ...PIN } });
+  const response = await app().fetch(request({ status: "open" }, "transition")); expect(response.status).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "open", ...UNPINNED });
+});
+
 it("N-16 pending remote reservation blocks dispositions and competing completion without effects", async () => {
   const v = await setup("mode_b_review"); await f.evidence(v.intent); f.merge.mockRejectedValueOnce(new Error("uncertain"));
   expect((await app().fetch(request(v.body))).status).toBe(202); const before = await snapshot();
@@ -518,11 +552,12 @@ async function staleAdminRestore(staleStatus: string) {
 
 it.each(["in_progress", "backlog"] as const)("grounded restore decided on a stale %s read clears the disposition after the status commit", async staleStatus => {
   const seen = await realDispositionWriters(); await seedTelemetry("abandoned");
-  await store.db.task.update({ where: { id: f.taskId }, data: { status: "abandoned", claimedByAgentId: null } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { status: "abandoned", claimedByAgentId: null, ...PIN } });
   const response = await staleAdminRestore(staleStatus); expect(response.status).toBe(200);
   expect((await response.json()).task.status).toBe("open");
   expect(harness.clearDisposition).toHaveBeenCalledExactlyOnceWith(f.taskId); expect(seen.clear).toEqual(["open"]);
   expect(await disposition()).toBeNull(); expect(harness.abandonDisposition).not.toHaveBeenCalled();
+  expect(await f.task()).toMatchObject(UNPINNED);
 });
 
 it("grounded restore decided on a stale read keeps its response when the disposition writer fails", async () => {

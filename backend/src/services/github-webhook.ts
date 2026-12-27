@@ -36,6 +36,7 @@ import {
 } from "./default-workflow.js";
 import { taskStatusByWorkflow } from "./workflow-status-filter.js";
 import { clearAllClaims, clearReview } from "./task-claim-fields.js";
+import { clearPinOnReopen, clearReviewPin } from "./review-pin.js";
 import { isTrustedReviewer, ownRepoHeadBranch } from "./github-webhook-trust.js";
 import { judgePrLink, prLinkReposWhere } from "./pr-fields.js";
 import { samePullRequest } from "./gates/pr-url.js";
@@ -308,7 +309,9 @@ interface WebhookStatusWrite {
  * and approve paths: the task is over, and a claim left on it would count as
  * an active claim again once its workflow stops treating that status as
  * terminal. A write out of a review-like state into a non-terminal one clears
- * the review claim only, like request_changes: the work claim stays.
+ * the review claim and the record of the reviewed head, like request_changes:
+ * the work claim stays. A write that reopens an abandoned task drops that
+ * record too.
  */
 async function writeWebhookStatus(
   task: WebhookStatusRow,
@@ -324,8 +327,8 @@ async function writeWebhookStatus(
     const released = isTerminalState(definition, target)
       ? clearAllClaims
       : isReviewState(definition, current.status)
-        ? clearReview
-        : {};
+        ? { ...clearReview, ...clearReviewPin }
+        : clearPinOnReopen(definition, current.status, target);
     const result = await prisma.task.updateMany({
       where: { id: current.id, ...taskStatusVersionWhere(current) },
       data: { status: target, ...STATUS_VERSION_BUMP, ...released },

@@ -8,6 +8,7 @@
  * that already holds the project and task locks of the tasks selected here.
  */
 import type { Prisma } from "@prisma/client";
+import { clearReviewPin } from "./review-pin.js";
 import { withNoLiveMergeReservation } from "./task-merge-reservation.js";
 import { buildTaskStatusFilter, loadWorkflowRows } from "./workflow-status-filter.js";
 
@@ -73,8 +74,8 @@ export async function releaseHeldClaims(
   const clearWork = "userId" in holder ? { claimedByUserId: null, claimedAt: null } : { claimedByAgentId: null, claimedAt: null };
   const clearReview =
     "userId" in holder
-      ? { reviewClaimedByUserId: null, reviewClaimedAt: null }
-      : { reviewClaimedByAgentId: null, reviewClaimedAt: null };
+      ? { reviewClaimedByUserId: null, reviewClaimedAt: null, ...clearReviewPin }
+      : { reviewClaimedByAgentId: null, reviewClaimedAt: null, ...clearReviewPin };
   await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...work }), data: clearWork });
   await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...review }), data: clearReview });
   return db.task.count({ where: withNoLiveMergeReservation({ id }) });
@@ -268,11 +269,11 @@ export async function releaseOrphanedClaims(
   const id = { in: [...taskIds] };
   const holders = orphanedHolders(scope);
   const userWork = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.userWork }), data: { claimedByUserId: null, claimedAt: null } });
-  const userReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.userReview }), data: { reviewClaimedByUserId: null, reviewClaimedAt: null } });
+  const userReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.userReview }), data: { reviewClaimedByUserId: null, reviewClaimedAt: null, ...clearReviewPin } });
   const agentWork = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.agentWork }), data: { claimedByAgentId: null, claimedAt: null } });
-  const agentReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.agentReview }), data: { reviewClaimedByAgentId: null, reviewClaimedAt: null } });
+  const agentReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.agentReview }), data: { reviewClaimedByAgentId: null, reviewClaimedAt: null, ...clearReviewPin } });
   const foreignWork = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.foreignWork }), data: { claimedByAgentId: null, claimedAt: null } });
-  const foreignReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.foreignReview }), data: { reviewClaimedByAgentId: null, reviewClaimedAt: null } });
+  const foreignReview = await db.task.updateMany({ where: withNoLiveMergeReservation({ id, ...holders.foreignReview }), data: { reviewClaimedByAgentId: null, reviewClaimedAt: null, ...clearReviewPin } });
   return {
     user: userWork.count + userReview.count,
     agent: agentWork.count + agentReview.count + foreignWork.count + foreignReview.count,
