@@ -1,3 +1,5 @@
+- 2026-12-27T06:42:51Z, after the change to the edge a work start takes; claims re-verified against it Re-stamped: backend.md, claim-model.md, cli.md, confidence-scorer.md, deploy.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
+
 - 2026-12-26T18:24:23Z, An agent moves an enrolled task and writes its PR fields under the claim rules of the task router; the docs were read against the change, claims that named the old limit were corrected with it. Re-stamped: architecture.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
 
 - 2026-12-26T15:11:07Z, The create route keeps its reservation condition at the write and a comment on stored answers changed; no claim changed. Re-stamped: architecture.md, backend.md, governance-merge.md, permissions-model.md, signals-and-notification-delivery.md, workflow-gates.md.
