@@ -95,6 +95,20 @@ cat >"$BIN/stat" <<'STUB'
 exec /usr/bin/stat "$@"
 STUB
 
+# prints $FAKE_DF_FILE when it exists, otherwise a file system with plenty of
+# space; the long device name and the mount point with a space stand where a
+# reader of the wrong column, or one that trusts `df` to wrap lines, would go wrong
+cat >"$BIN/df" <<'STUB'
+#!/bin/sh
+if [ -f "${FAKE_DF_FILE:-}" ]; then
+  cat "$FAKE_DF_FILE"
+  exit "${FAKE_DF_RC:-0}"
+fi
+printf '%s\n%s\n' \
+  'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
+  '/dev/a-very-long-device-name-for-the-backup-partition-0123456789 999999999 1000 999998999 1% /mnt/agent tasks/backups'
+STUB
+
 # refuses the removal whose arguments contain FAKE_RM_FAIL
 cat >"$BIN/rm" <<'STUB'
 #!/usr/bin/env bash
@@ -103,7 +117,7 @@ if [ -n "${FAKE_RM_FAIL:-}" ]; then
 fi
 exec /bin/rm "$@"
 STUB
-chmod +x "$BIN/docker" "$BIN/date" "$BIN/mv" "$BIN/stat" "$BIN/rm"
+chmod +x "$BIN/docker" "$BIN/date" "$BIN/mv" "$BIN/stat" "$BIN/rm" "$BIN/df"
 
 passed=0
 failed=0
@@ -128,7 +142,8 @@ run() {
   shift
   local -a vars
   vars=(PATH="$RUN_PATH" HOME="$WORK/home" FAKE_LOG="$WORK/docker.log" FAKE_WORK="$WORK"
-    FAKE_CLOCK="$WORK/clock" FAKE_MARKER="$MARKER" FAKE_VOLUME_NAME="$VOLUME" FAKE_IMAGE_ID="$IMAGE")
+    FAKE_CLOCK="$WORK/clock" FAKE_MARKER="$MARKER" FAKE_VOLUME_NAME="$VOLUME" FAKE_IMAGE_ID="$IMAGE"
+    FAKE_DF_FILE="$WORK/df.out")
   [ -z "$dir" ] || vars+=(BACKUP_DIR="$dir")
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     vars+=("$1")
@@ -162,6 +177,25 @@ age_file() {
 }
 says() { grep -F -- "$1" <<<"$out" >/dev/null; }
 no_docker() { [ ! -s "$WORK/docker.log" ]; }
+# KiB of the pair of a date, per file rounded up: the same unit the check counts in
+pair_kb_of() { # <dir> <date>
+  local f bytes sum=0
+  for f in "$1/db-$2.sql" "$1/uploads-$2.tgz"; do
+    [ -f "$f" ] || continue
+    bytes=$(( $(wc -c <"$f") ))
+    sum=$((sum + (bytes + 1023) / 1024))
+  done
+  echo "$sum"
+}
+# a complete dump of just over 600 KiB: twice it beats the default floor
+seed_big_pair() {
+  { for _ in $(seq 1 614); do printf -- '-- %01022d\n' 0; done; printf '%s\n\n' "$MARKER"; } >"$1/db-$2.sql"
+  seed_archive "$1" "$2"
+}
+write_df() { # <available KiB>
+  printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
+    "/dev/x 999999999 1000 $1 1% /mnt" >"$WORK/df.out"
+}
 
 # ---- a good run ------------------------------------------------------------
 
@@ -421,6 +455,100 @@ for keep in abc -1 0 1.5 14d 1000000 ' 3'; do
   check "KEEP_DAYS '$keep': exit 2" [ "$rc" -eq 2 ]
   check "KEEP_DAYS '$keep': nothing written" [ ! -e "$d" ]
   check "KEEP_DAYS '$keep': docker not called" no_docker
+done
+
+# ---- free space before the dump --------------------------------------------
+
+# label | BACKUP_MIN_FREE_MB | seed | available (KiB, NEEDED = the run's need) | exit
+n=0
+while IFS='|' read -r label floor seed avail expected; do
+  n=$((n + 1))
+  d="$WORK/free_$n"
+  mkdir "$d"
+  case "$seed" in
+    pair) seed_pair "$d" 2001-03-14 ;;
+    big) seed_big_pair "$d" 2001-03-14 ;;
+  esac
+  pk="$(pair_kb_of "$d" 2001-03-14)"
+  needed=$((10#$floor * 1024))
+  [ $((2 * pk)) -gt "$needed" ] && needed=$((2 * pk))
+  case "$avail" in
+    NEEDED) avail="$needed" ;;
+    NEEDEDM1) avail=$((needed - 1)) ;;
+  esac
+  write_df "$avail"
+  before="$(snapshot "$d")"
+  run "$d" BACKUP_MIN_FREE_MB="$floor"
+  check "free space $label: exit $expected" [ "$rc" -eq "$expected" ]
+  if [ "$expected" = 1 ]; then
+    check "free space $label: names the directory" says "not enough free space in $d"
+    check "free space $label: says the needed size" says "$needed KB needed"
+    check "free space $label: says the available size" says "$avail KB available"
+    check "free space $label: failed runs remove no old pair" says "removes no old pair"
+    check "free space $label: docker not called" no_docker
+    check "free space $label: nothing added, changed or removed, no lock left" \
+      [ "$(snapshot "$d")" = "$before" ]
+  else
+    case "$seed" in
+      none) want="./db-$TODAY.sql ./uploads-$TODAY.tgz " ;;
+      *) want="./db-2001-03-14.sql ./db-$TODAY.sql ./uploads-2001-03-14.tgz ./uploads-$TODAY.tgz " ;;
+    esac
+    check "free space $label: the run behaves as today" [ "$(names "$d")" = "$want" ]
+  fi
+done <<'ROWS'
+no pair, floor alone, one short|1024|none|NEEDEDM1|1
+no pair, floor alone, exactly|1024|none|NEEDED|0
+small pair, floor off, one short|0|pair|NEEDEDM1|1
+small pair, floor off, exactly|0|pair|NEEDED|0
+no pair, floor off, no space at all|0|none|0|0
+big pair beats the floor, one short|1|big|NEEDEDM1|1
+big pair beats the floor, exactly|1|big|NEEDED|0
+floor above the small pair, one short of the floor|1024|pair|1048575|1
+floor above the small pair, exactly the floor|1024|pair|1048576|0
+ROWS
+rm -f "$WORK/df.out"
+
+# an empty value means the default floor
+d="$WORK/free_empty"
+write_df 1048575
+run "$d" BACKUP_MIN_FREE_MB=
+check "empty BACKUP_MIN_FREE_MB means the default floor: exit 1" [ "$rc" -eq 1 ]
+check "empty BACKUP_MIN_FREE_MB means the default floor: the default need is named" says "1048576 KB needed"
+rm -f "$WORK/df.out"
+
+# a df whose output cannot be read fails the run
+n=0
+while IFS='|' read -r label dfkind vars; do
+  n=$((n + 1))
+  d="$WORK/free_df_$n"
+  mkdir "$d"
+  case "$dfkind" in
+    header) printf '%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' >"$WORK/df.out" ;;
+    garbage) printf 'Filesystem Used Mounted\n/dev/x 100%% /mnt\n' >"$WORK/df.out" ;;
+    empty) : >"$WORK/df.out" ;;
+    fails) printf '%s\n' '/dev/x 999999999 1000 999998999 1% /mnt' >"$WORK/df.out" ;;
+  esac
+  before="$(snapshot "$d")"
+  # shellcheck disable=SC2086
+  run "$d" $vars
+  check "df $label: exit 1" [ "$rc" -eq 1 ]
+  check "df $label: names the directory and df" says "cannot read the free space of $d"
+  check "df $label: docker not called" no_docker
+  check "df $label: nothing added, changed or removed, no lock left" [ "$(snapshot "$d")" = "$before" ]
+done <<'ROWS'
+prints only a header|header|
+prints no available number|garbage|
+prints nothing|empty|
+exits non-zero|fails|FAKE_DF_RC=1
+ROWS
+rm -f "$WORK/df.out"
+
+for bad in abc -1 0.5 1000000 ' 3'; do
+  d="$WORK/free_bad"
+  run "$d" BACKUP_MIN_FREE_MB="$bad"
+  check "BACKUP_MIN_FREE_MB '$bad': exit 2" [ "$rc" -eq 2 ]
+  check "BACKUP_MIN_FREE_MB '$bad': nothing written" [ ! -e "$d" ]
+  check "BACKUP_MIN_FREE_MB '$bad': docker not called" no_docker
 done
 
 # ---- check mode ------------------------------------------------------------

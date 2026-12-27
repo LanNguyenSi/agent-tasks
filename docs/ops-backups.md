@@ -59,6 +59,18 @@ file from its own path, so it can be started from any directory.
   and `$BACKUP_DIR` already has the `db-*.sql` of that date, the killed run
   had published its new dump. Do not move the file back, that would pair files
   of two runs. Run the script again after removing the directory.
+- **Free space**: a dump starts only when the file system of `BACKUP_DIR`
+  has enough available space for it: the larger of `BACKUP_MIN_FREE_MB`
+  (default 1024 MB, at least 0; 0 turns the floor off) and twice the size
+  of the newest complete pair, the available space read from `df -Pk` for
+  the resolved directory. The check runs after the lock is taken and
+  before `pg_dump`. When it refuses, the run exits 1 like any failed run:
+  it names the needed and the available size and the directory, writes
+  nothing, reads nothing from the stack, releases the lock and removes no
+  old pair. What to do when it refuses: free space as
+  [Disk hygiene](#disk-hygiene) describes (verify the off-host copy, then
+  delete old pairs), or set a lower `BACKUP_MIN_FREE_MB`; the first run
+  into an empty directory only needs the floor.
 - **Retention**: after a successful run, the files of dates more than
   `KEEP_DAYS` days back are removed (a dump or an archive that is alone for
   its date too), except the newest complete pair. Files with other names are
@@ -69,6 +81,7 @@ file from its own path, so it can be started from any directory.
 |---|---|---|
 | `BACKUP_DIR` | `/root/agent-tasks-backups` | target directory; refused inside the checkout, also through a symlink or `..` |
 | `KEEP_DAYS` | `14` | retention in days, at least 1 |
+| `BACKUP_MIN_FREE_MB` | `1024` | a dump starts only when the file system of `BACKUP_DIR` has at least this many MB available, at least 0; 0 turns this floor off, not the demand for twice the newest complete pair |
 | `BACKUP_MAX_AGE_HOURS` | `26` | `--check` only: maximum age of the newest pair |
 
 An empty value means the default.
@@ -76,7 +89,7 @@ An empty value means the default.
 | Exit code | Backup run | `--check` |
 |---|---|---|
 | 0 | the pair is written | the newest pair is complete and recent enough |
-| 1 | the backup failed, another run holds the lock, or an old pair could not be removed | not used |
+| 1 | the backup failed, another run holds the lock, the file system has too little free space, or an old pair could not be removed | not used |
 | 2 | usage or setup error | usage or setup error |
 | 4 | not used | no pair, or the newest one is incomplete, older than the limit or dated in the future |
 
@@ -740,6 +753,17 @@ backups in `$BACKUP_DIR` whose off-host copies
 prune again;
 if space is still tight, remove stopped containers and unused volumes you
 have confirmed you do not need.
+
+The nightly backup guards this filesystem itself: before `pg_dump`,
+`scripts/backup.sh` reads the space available to the file system of
+`$BACKUP_DIR` with `df -Pk` and refuses (exit 1, nothing written, the lock
+released) when it is less than the larger of `BACKUP_MIN_FREE_MB` (default
+1024 MB) and twice the newest complete pair. A failed run removes no old
+pair, so such a refusal asks for the same action as the watermark above:
+verify the off-host copies of the pairs you no longer need
+([Copy both off the host](#3-copy-both-off-the-host)), delete them, and
+run the script again; `BACKUP_MIN_FREE_MB` moves only the floor, never
+the demand for twice the newest pair.
 
 ## Related
 
