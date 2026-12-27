@@ -2481,7 +2481,7 @@ async function decideWorkStart(
       c.json(
         {
           error: "bad_state",
-          message: `Every transition out of initial state '${definition.initialState}' ends the task, so it cannot be started. End it with an explicit transition (POST /tasks/:id/transition).`,
+          message: `Every transition out of initial state '${definition.initialState}' ends the task, so it cannot be started. End it with an explicit transition (POST /tasks/:id/transition); on a task enrolled in Grounding a human makes that transition.`,
         },
         409,
       ),

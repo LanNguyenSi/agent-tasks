@@ -527,6 +527,10 @@ describe("a workflow with an edge from the initial state to the end listed first
       code: 200, after: { status: "spec", work: "caller" } },
     { name: "holds the start to that edge's gates", workflow: endFirst(BRANCH_GATED_START), code: 422, error: "precondition_failed" },
     { name: "holds the start to that edge's role", workflow: endFirst(ADMIN_START), code: 403, error: "forbidden" },
+    { name: "goes by the terminal flag, past every edge that ends the task", code: 200, after: { status: "in_progress", work: "caller" },
+      workflow: { initialState: "open",
+        states: [...states("open", "in_progress", "done"), ...["cancelled", "wontfix"].map((name) => ({ name, label: name, terminal: true }))],
+        transitions: [{ from: "open", to: "cancelled" }, { from: "open", to: "wontfix" }, { from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }] } },
     { name: "is refused when no edge leads anywhere else", workflow: CLOSE_ONLY, code: 409, error: "bad_state",
       answer: { message: expect.stringContaining("explicit transition") } },
   ];

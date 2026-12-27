@@ -143,7 +143,8 @@ the initial state, in the order of the definition, whose target is not a
 terminal state; that edge's `requiredRole` and `requires` apply. When the
 initial state has edges and all of them lead to a terminal state, both routes
 answer `409 bad_state`, write nothing and take no claim. The way out is an
-explicit transition (`POST /api/tasks/:id/transition`) with its own rules.
+explicit transition (`POST /api/tasks/:id/transition`) with its own rules. On a
+task enrolled in Grounding a human makes that transition.
 
 The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish
