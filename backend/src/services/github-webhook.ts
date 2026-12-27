@@ -311,7 +311,7 @@ interface WebhookStatusWrite {
  * terminal. A write out of a review-like state into a non-terminal one clears
  * the review claim and the record of the reviewed head, like request_changes:
  * the work claim stays. A write that reopens an abandoned task drops that
- * record too.
+ * record and the recorded merge.
  */
 async function writeWebhookStatus(
   task: WebhookStatusRow,
