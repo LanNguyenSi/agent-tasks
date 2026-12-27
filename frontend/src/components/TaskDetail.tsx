@@ -171,11 +171,13 @@ export interface TaskDetailProps {
    * erroring. */
   isProjectAdmin?: boolean;
   /** True for a human with project write access (see
-   * `isProjectWriteRole` in lib/api.ts). Gates the label add/remove
-   * editor in TaskMetaSidebar and the upload area and delete controls of
-   * TaskAttachmentsSection; write-tier, not admin-only, since those routes
-   * only require `requireProjectWrite` (deleting another user's attachment
-   * also needs `isProjectAdmin`). Defaults to false so callers that don't
+   * `isProjectWriteRole` in lib/api.ts). Gates every control whose route
+   * requires `requireProjectWrite`: the header's actions and editor, the
+   * review panel, the comment box, the delete controls of comments,
+   * attachments and artifacts, the attachment upload, the label editor and
+   * the rewrite suggestion; write-tier, not admin-only (deleting another
+   * user's attachment also needs `isProjectAdmin`). Releasing an own claim
+   * needs no write access and stays. Defaults to false so callers that don't
    * thread it don't show these controls. */
   isProjectWrite?: boolean;
   /** Effective-workflow edges, used to constrain the admin status-override
@@ -266,7 +268,10 @@ function TaskDetailBody({
   const sectionLevel = variant === "modal" ? 3 : 2;
   const SectionHeading = `h${sectionLevel}` as const;
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [editRequested, setIsEditing] = useState(false);
+  // The editor is a write control: without write access it never opens, also
+  // not through `initialEditing` or the keyboard shortcut.
+  const isEditing = editRequested && isProjectWrite;
   const [savingTask, setSavingTask] = useState(false);
   const [deletingTask, setDeletingTask] = useState(false);
   const [showDeleteTaskConfirm, setShowDeleteTaskConfirm] = useState(false);
@@ -757,6 +762,14 @@ function TaskDetailBody({
     (c: Comment) => !c.content.startsWith("[webhook]"),
   );
 
+  // Spec fields: the ones the project template enables plus every filled one.
+  // The section exists when there is a template or anything filled.
+  const storedFields = task.templateData as Record<string, string | undefined> | null;
+  const showSpecSection =
+    templateFields !== null ||
+    Boolean(task.templateData?.taskType) ||
+    TEMPLATE_FIELD_DEFS.some(({ key }) => storedFields?.[key]);
+
   const resultClamped = !resultExpanded;
   const showResultToggle = resultOverflows || resultExpanded;
 
@@ -783,6 +796,7 @@ function TaskDetailBody({
       projectId={projectId}
       backHref={backHref}
       isEditing={isEditing}
+      canWrite={isProjectWrite}
       advanceBusy={advanceBusy}
       onStartEditing={startEditing}
       onAdvance={(action) => void handleAdvance(action)}
@@ -817,6 +831,7 @@ function TaskDetailBody({
           taskId={task.id}
           description={task.description}
           aiHelpersEnabled={aiHelpersEnabled}
+          canWrite={isProjectWrite}
           onUpdate={onUpdate}
           onError={onError}
         />
@@ -938,7 +953,7 @@ function TaskDetailBody({
       )}
 
       {/* ── Agent Template ───────────────────────────────── */}
-      {templateFields && (
+      {showSpecSection && (
         <section className="td-section">
           <div className="td-section-head">
             <SectionHeading className="td-section-title">Agent Template</SectionHeading>
@@ -1028,7 +1043,7 @@ function TaskDetailBody({
           {isEditing ? (
             <>
               {TEMPLATE_FIELD_DEFS.map(({ key, label, rows, mono }) => {
-                if (!templateFields[key as keyof TemplateFields]) return null;
+                if (!templateFields?.[key as keyof TemplateFields] && !storedFields?.[key]) return null;
                 return (
                   <div key={key} className="td-field-row">
                     <FormField label={label}>
@@ -1060,8 +1075,7 @@ function TaskDetailBody({
           ) : (
             <div className="td-template-fields-view">
               {TEMPLATE_FIELD_DEFS.map(({ key, label, kind }) => {
-                if (!templateFields[key as keyof TemplateFields]) return null;
-                const value = (task.templateData as Record<string, string | undefined> | null)?.[key];
+                const value = storedFields?.[key];
                 if (!value) return null;
                 return (
                   <div key={key}>
@@ -1252,7 +1266,7 @@ function TaskDetailBody({
       )}
 
       {/* ── Review panel ─────────────────────────────────────── */}
-      {task.status === "review" && (
+      {task.status === "review" && isProjectWrite && (
         <section className="td-section">
           <ReviewPanel
             task={task}
@@ -1286,6 +1300,7 @@ function TaskDetailBody({
           taskId={task.id}
           initial={task.artifacts}
           user={user}
+          canWrite={isProjectWrite}
           canManageAll={isProjectAdmin}
           onError={onError}
         />
@@ -1344,50 +1359,55 @@ function TaskDetailBody({
       )}
 
       {/* ── Comments ─────────────────────────────────────────── */}
-      <section className="td-section">
-        <div className="td-section-head">
-          <SectionHeading className="td-section-title">Comments</SectionHeading>
-          {userComments.length > 0 && (
-            <span className="td-section-count num">{userComments.length}</span>
-          )}
-        </div>
-        <CommentList
-          comments={userComments}
-          user={user}
-          sectionLevel={sectionLevel}
-          onConfirmDelete={(id) => void deleteCommentConfirmed(id)}
-        />
-        {/* Composer */}
-        <div className="td-composer">
-          <textarea
-            className="td-composer-input"
-            value={commentText}
-            onChange={(e) => setCommentText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                void submitComment();
-              }
-            }}
-            aria-label="Write a comment"
-            placeholder="Leave a comment… markdown supported"
-          />
-          <div className="td-composer-foot">
-            <span className="td-composer-hint">
-              <KeyHint>⌘</KeyHint> <KeyHint>↵</KeyHint> to post
-            </span>
-            <span className="td-composer-spacer" />
-            <Button
-              size="sm"
-              disabled={!commentText.trim() || submittingComment}
-              loading={submittingComment}
-              onClick={() => void submitComment()}
-            >
-              Comment
-            </Button>
+      {(isProjectWrite || userComments.length > 0) && (
+        <section className="td-section">
+          <div className="td-section-head">
+            <SectionHeading className="td-section-title">Comments</SectionHeading>
+            {userComments.length > 0 && (
+              <span className="td-section-count num">{userComments.length}</span>
+            )}
           </div>
-        </div>
-      </section>
+          <CommentList
+            comments={userComments}
+            user={user}
+            sectionLevel={sectionLevel}
+            canWrite={isProjectWrite}
+            onConfirmDelete={(id) => void deleteCommentConfirmed(id)}
+          />
+          {/* Composer */}
+          {isProjectWrite && (
+            <div className="td-composer">
+              <textarea
+                className="td-composer-input"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void submitComment();
+                  }
+                }}
+                aria-label="Write a comment"
+                placeholder="Leave a comment… markdown supported"
+              />
+              <div className="td-composer-foot">
+                <span className="td-composer-hint">
+                  <KeyHint>⌘</KeyHint> <KeyHint>↵</KeyHint> to post
+                </span>
+                <span className="td-composer-spacer" />
+                <Button
+                  size="sm"
+                  disabled={!commentText.trim() || submittingComment}
+                  loading={submittingComment}
+                  onClick={() => void submitComment()}
+                >
+                  Comment
+                </Button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
     </div>
   );
@@ -1402,6 +1422,7 @@ function TaskDetailBody({
         confidenceTier={confidenceTier}
         onRelease={() => void handleRelease()}
         claimBusy={claimBusy}
+        canWrite={isProjectWrite}
         isProjectAdmin={isProjectAdmin}
         onAdminRelease={handleAdminRelease}
         adminReleaseBusy={adminReleaseBusy}

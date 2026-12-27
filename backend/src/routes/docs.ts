@@ -1692,7 +1692,7 @@ export const openApiSpec = {
         tags: ["Tasks"],
         summary: "Suggest an LLM-rewritten task description (advisory only)",
         description:
-          "M4 (ADR-0011: LLMs are advisory only, never gating). Reads the task and its live confidence findings and asks an LLM to propose a rewritten description that addresses them; NEVER modifies the task itself, and never calls any mutating verb. Gated behind the project's `aiHelpersEnabled` flag (default false, set via PATCH /projects/:id) -- when off, this returns 404 identically to a missing task, so the feature is invisible unless explicitly opted in. Returns 503 if the server has no ANTHROPIC_API_KEY configured. To apply a suggestion, PATCH /tasks/:id with the returned `suggestion` as the new `description` -- this endpoint never writes it for you. Requires scope: tasks:read.",
+          "M4 (ADR-0011: LLMs are advisory only, never gating). Reads the task and its live confidence findings and asks an LLM to propose a rewritten description that addresses them; NEVER modifies the task itself, and never calls any mutating verb. Gated behind the project's `aiHelpersEnabled` flag (default false, set via PATCH /projects/:id) -- when off, this returns 404 identically to a missing task, so the feature is invisible unless explicitly opted in. Returns 503 if the server has no ANTHROPIC_API_KEY configured. To apply a suggestion, PATCH /tasks/:id with the returned `suggestion` as the new `description` -- this endpoint never writes it for you. Requires scope: tasks:read, and project write access (a PROJECT_VIEWER gets 403; an off project answers 404 before that).",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1723,7 +1723,7 @@ export const openApiSpec = {
             },
           },
           "403": {
-            description: "Missing scope or access denied",
+            description: "Missing scope, access denied, or no project write access",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },

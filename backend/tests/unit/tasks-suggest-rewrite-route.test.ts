@@ -30,6 +30,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
 
 const accessMocks = vi.hoisted(() => ({
   hasProjectAccess: vi.fn().mockResolvedValue(true),
+  requireProjectWrite: vi.fn().mockResolvedValue(true),
 }));
 vi.mock("../../src/services/team-access.js", () => ({
   hasProjectAccess: accessMocks.hasProjectAccess,
@@ -37,7 +38,7 @@ vi.mock("../../src/services/team-access.js", () => ({
   // tasks.js doesn't blow up on a missing named export.
   hasProjectRole: vi.fn(),
   isProjectAdmin: vi.fn(),
-  requireProjectWrite: vi.fn(),
+  requireProjectWrite: accessMocks.requireProjectWrite,
   resolveTeamId: vi.fn(),
   resolveTeamIdErrorBody: vi.fn(),
 }));
@@ -112,6 +113,7 @@ function post(actor: Actor, taskId = TASK_ID) {
 beforeEach(() => {
   vi.clearAllMocks();
   accessMocks.hasProjectAccess.mockResolvedValue(true);
+  accessMocks.requireProjectWrite.mockResolvedValue(true);
   prismaMocks.taskFindUnique.mockResolvedValue(baseTask);
 });
 
@@ -144,6 +146,25 @@ describe("POST /tasks/:id/suggest-rewrite", () => {
     expect(res.status).toBe(404);
     expect(llmMocks.getLlmRewriteClient).not.toHaveBeenCalled();
   });
+
+  // The write check sits between the opt-in gate and the paid call: an off
+  // project stays a 404 for a caller without write access.
+  it.each([
+    { aiHelpersEnabled: true, status: 403 },
+    { aiHelpersEnabled: false, status: 404 },
+  ])(
+    "without write access, aiHelpersEnabled=$aiHelpersEnabled answers $status and makes no LLM call",
+    async ({ aiHelpersEnabled, status }) => {
+      accessMocks.requireProjectWrite.mockResolvedValue(false);
+      prismaMocks.taskFindUnique.mockResolvedValue({
+        ...baseTask,
+        project: { ...baseTask.project, aiHelpersEnabled },
+      });
+      const res = await post(HUMAN);
+      expect(res.status).toBe(status);
+      expect(llmMocks.getLlmRewriteClient).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns 503 when aiHelpersEnabled=true but no LLM client is configured", async () => {
     llmMocks.getLlmRewriteClient.mockReturnValue(null);

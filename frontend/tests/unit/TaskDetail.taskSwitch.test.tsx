@@ -7,7 +7,7 @@
  * reported to the parent as that task's, and touches nothing of the new one.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, cleanup, act } from "@testing-library/react";
+import { render, screen, cleanup, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../src/lib/api", () => ({
@@ -77,6 +77,7 @@ const baseProps = {
   templateFields: null,
   confidenceThreshold: 60,
   enforcementMode: null,
+  isProjectWrite: true,
   onUpdate: () => {},
   onDelete: () => {},
   onClose: () => {},
@@ -166,7 +167,11 @@ describe("TaskDetail: task switch", () => {
     const props = { ...baseProps, tasks: [first, second, third] };
     const { rerender } = render(<TaskDetail task={first} {...props} initialEditing />);
     // The Add button is enabled exactly while a blocker is picked.
-    const addButton = () => screen.getByRole("button", { name: "Add" });
+    // The label editor has its own "Add", so look next to the blocker picker.
+    const addButton = () =>
+      within(
+        screen.getByRole("combobox", { name: "Add blocker" }).closest<HTMLElement>(".td-dep-picker-row")!,
+      ).getByRole("button", { name: "Add" });
     expect(addButton()).toBeDisabled();
     await userEvent.click(screen.getByRole("combobox", { name: "Add blocker" }));
     await userEvent.click(screen.getByRole("option", { name: /Third task/ }));

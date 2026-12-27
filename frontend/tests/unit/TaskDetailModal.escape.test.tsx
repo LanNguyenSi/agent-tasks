@@ -68,6 +68,7 @@ function renderModal(onClose: () => void) {
       templateFields={null}
       confidenceThreshold={60}
       enforcementMode={null}
+      isProjectWrite
       onUpdate={() => {}}
       onDelete={() => {}}
       onClose={onClose}

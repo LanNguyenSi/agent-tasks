@@ -5556,6 +5556,13 @@ taskRouter.post("/tasks/:id/suggest-rewrite", async (c) => {
   // API-key touch, no external egress) ever happens for it.
   if (!task.project.aiHelpersEnabled) return notFound(c);
 
+  // A suggestion is a paid model call that only serves a task edit, so it
+  // takes write access like the edit itself. Asked after the opt-in gate, so
+  // an off project stays a 404 for every caller with read access.
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
+
   const llmClient = getLlmRewriteClient();
   if (!llmClient) {
     // Review round-2 finding 6: the response body stays generic -- the env

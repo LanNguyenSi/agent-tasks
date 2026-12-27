@@ -638,7 +638,15 @@ describe("board admin workflow edges", () => {
       ).toBeInTheDocument();
     });
 
-    it.each(["HUMAN_MEMBER", "PROJECT_CONTRIBUTOR", "PROJECT_VIEWER"])(
+    it("shows a PROJECT_VIEWER no overflow menu at all", async () => {
+      await openModal("PROJECT_VIEWER");
+      expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+      expect(
+        screen.queryByRole("combobox", { name: "Change task status (admin override)" }),
+      ).toBeNull();
+    });
+
+    it.each(["HUMAN_MEMBER", "PROJECT_CONTRIBUTOR"])(
       "does not show the status-override control to a %s",
       async (role) => {
         await openModal(role);

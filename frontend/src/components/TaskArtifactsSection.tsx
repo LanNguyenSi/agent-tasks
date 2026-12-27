@@ -55,6 +55,11 @@ export interface TaskArtifactsSectionProps {
   initial?: TaskArtifactMeta[];
   user: User | null;
   /**
+   * Whether the user may change this task's artifacts (project write access).
+   * Without it there is no delete control, also not for an own artifact.
+   */
+  canWrite: boolean;
+  /**
    * Whether the current viewer can delete artifacts they did not create
    * (e.g. project admins). When true, the Delete button is always shown;
    * when false, only the creator of the artifact sees it. The backend
@@ -68,6 +73,7 @@ export default function TaskArtifactsSection({
   taskId,
   initial,
   user,
+  canWrite,
   canManageAll = false,
   onError,
 }: TaskArtifactsSectionProps) {
@@ -180,7 +186,7 @@ export default function TaskArtifactsSection({
                   // UI; a project admin can delete any artifact, and the backend
                   // enforces that same rule and audits the deletion.
                   const isHumanCreator = !!a.createdByUserId && a.createdByUserId === user?.id;
-                  const canDelete = isHumanCreator || canManageAll;
+                  const canDelete = canWrite && (isHumanCreator || canManageAll);
                   return (
                     <div key={a.id} className="ta-artifact-row">
                       <div className="ta-artifact-row-inner">
