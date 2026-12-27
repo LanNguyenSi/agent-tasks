@@ -155,6 +155,7 @@ vi.mock("../../src/services/task-merge-reservation.js", async (importOriginal) =
 import { taskRouter } from "../../src/routes/tasks.js";
 import { githubRouter } from "../../src/routes/github.js";
 import { projectInviteAdminRouter } from "../../src/routes/invites.js";
+import { workflowRouter } from "../../src/routes/workflows.js";
 import { logAuditEvent } from "../../src/services/audit.js";
 import { findDelegationUser } from "../../src/services/github-delegation.js";
 import { reserveTaskForMerge } from "../../src/services/task-status-cas.js";
@@ -1557,7 +1558,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   const errorOf = async (res: Response) => ((await res.clone().json()) as { error?: string }).error;
   const unlocked = { reviewClaimedByUserId: null, reviewClaimedAt: null };
   /** A task in review that nobody reviews yet; the author is on its work record. */
-  const seedUnlocked = () => seedReviewTask({ ...unlocked, workActors: [`user:${authorId}`] });
+  const seedUnlocked = (overrides: object = {}) => seedReviewTask({ ...unlocked, workActors: [`user:${authorId}`], ...overrides });
   /** A project where an approval needs no review lock. */
   const noLockProject = () =>
     db.project.update({ where: { id: projectId }, data: { githubRepo: "acme/thing", governanceMode: "AWAITS_CONFIRMATION", requireDistinctReviewer: false, soloMode: false } });
@@ -1574,13 +1575,13 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   ];
 
   const LOCKS = [
-    { lock: "/start", take: async () => { const id = await seedUnlocked(); return { id, res: await post(reviewer, `/tasks/${id}/start`) }; } },
-    { lock: "/review/claim", take: async () => { const id = await seedUnlocked(); return { id, res: await post(reviewer, `/tasks/${id}/review/claim`) }; } },
+    { lock: "/start", take: async (over: object = {}) => { const id = await seedUnlocked(over); return { id, res: await post(reviewer, `/tasks/${id}/start`) }; } },
+    { lock: "/review/claim", take: async (over: object = {}) => { const id = await seedUnlocked(over); return { id, res: await post(reviewer, `/tasks/${id}/review/claim`) }; } },
     {
       lock: "/admin-reassign",
       // The previous reviewer's pin is of another head: the new lock replaces it.
-      take: async () => {
-        const id = await seedReviewTask({ reviewedPrNumber: 1, reviewedHeadSha: "c".repeat(40), reviewPinnedAt: new Date(0) });
+      take: async (over: object = {}) => {
+        const id = await seedReviewTask({ reviewedPrNumber: 1, reviewedHeadSha: "c".repeat(40), reviewPinnedAt: new Date(0), workActors: [`user:${authorId}`], ...over });
         return { id, res: await post(admin, `/tasks/${id}/admin-reassign`, { claim: "review", target: { type: "human", id: reviewer2Id } }) };
       },
     },
@@ -1722,7 +1723,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     const id = await seedTask({ status: "in_progress", claimedByUserId: authorId, claimedAt: new Date(), autoMergeSha: "cafebabe", ...PR_FIELDS });
     expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(200);
     expect(puts).toEqual([]);
-    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: HEAD });
+    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: HEAD, autoMergeSha: "cafebabe" });
   });
   it("the PR number of a foreign deliverable is not looked up in the project's repository", async () => {
     const id = await seedReviewTask({ ...unlocked, workActors: [`user:${authorId}`], deliverableRepo: "other/repo" });
@@ -2010,6 +2011,81 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     },
   );
 
+  /** A row that still carries the merge of its first pull request and now names a second one, whose head cannot be read. */
+  const EARLIER_MERGE = { prNumber: 2, prUrl: "https://github.com/acme/thing/pull/2", autoMergeSha: MERGE_COMMIT };
+  const RECORDERS = [
+    ...LOCKS.map(({ lock, take }) => ({
+      writer: `the review lock of ${lock}`,
+      record: async () => {
+        const { id, res } = await take(EARLIER_MERGE);
+        expect(res.status).toBe(200);
+        const holder = lock === "/admin-reassign" ? reviewer2 : reviewer;
+        expect((await post(holder, `/tasks/${id}/review`, { action: "approve" })).status).toBe(200);
+        return id;
+      },
+    })),
+    ...APPROVALS.map(({ approval, approve }) => ({
+      writer: `an approval by ${approval}`,
+      record: async () => {
+        await noLockProject();
+        const id = await seedUnlocked(EARLIER_MERGE);
+        expect((await approve(author, id)).status).toBe(200);
+        return id;
+      },
+    })),
+    {
+      writer: "a work finish into the terminal state",
+      record: async () => {
+        const id = await seedWithoutReviewState(EARLIER_MERGE);
+        expect((await post(author, `/tasks/${id}/finish`, {})).status).toBe(200);
+        return id;
+      },
+    },
+  ];
+  it.each(MERGE_ROUTES.flatMap((route) => RECORDERS.map((recorder) => ({ ...route, ...recorder }))))(
+    "a new record by $writer drops the recorded merge of an earlier pull request: $route refuses the unknown head",
+    async ({ merge, record }) => {
+      delete heads[2];
+      const id = await record();
+      expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 2, reviewedHeadSha: null, autoMergeSha: null });
+      const res = await merge(id, 2);
+      expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_head_unknown"]);
+      expect(puts).toEqual([]);
+    },
+  );
+
+  it.each(MERGE_ROUTES)(
+    "a workflow edit makes the finished state non-terminal and a second pull request is approved with an unknown head: $route refuses",
+    async ({ merge }) => {
+      await noLockProject();
+      const open = { name: "open", label: "Open", terminal: false };
+      const workflow = await db.workflow.create({
+        data: { projectId, name: "Ships", definition: { initialState: "open", states: [open, { name: "done", label: "Done", terminal: true }], transitions: [{ from: "open", to: "done" }] } },
+      });
+      const id = await seedTask({ status: "done", workflowId: workflow.id, ...PR_FIELDS, reviewedPrNumber: 1, reviewedHeadSha: HEAD, reviewPinnedAt: new Date(0), autoMergeSha: MERGE_COMMIT });
+      const edited = await makeApp(admin, workflowRouter).request(`/workflows/${workflow.id}`, {
+        method: "PUT",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          definition: {
+            initialState: "open",
+            states: [open, { name: "done", label: "Done", terminal: false }, { name: "shipped", label: "Shipped", terminal: true }],
+            transitions: [{ from: "open", to: "done" }, { from: "done", to: "shipped" }],
+          },
+        }),
+      });
+      expect(edited.status).toBe(200);
+      await db.task.update({ where: { id }, data: { prNumber: 2, prUrl: EARLIER_MERGE.prUrl } });
+      delete heads[2];
+      expect((await send(admin, "PATCH", `/tasks/${id}`, { status: "shipped" })).status).toBe(200);
+
+      const res = await merge(id, 2);
+
+      expect([res.status, await errorOf(res)]).toEqual([409, "reviewed_head_unknown"]);
+      expect(puts).toEqual([]);
+    },
+  );
+
   it("a finished merge repeats as a success, and is refused once the task names another pull request", async () => {
     const { id } = await LOCKS[1]!.take();
     expect((await post(agent, `/tasks/${id}/merge`)).status).toBe(200);
@@ -2038,7 +2114,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     const id = await seed({ reviewedPrNumber: 2, reviewedHeadSha: PUSHED, reviewPinnedAt: new Date(0) });
     expect((await post(author, `/tasks/${id}/finish`, body)).status).toBe(200);
     expect(puts).toEqual([{ prNumber: 1 }]);
-    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: HEAD });
+    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: HEAD, autoMergeSha: MERGE_COMMIT });
     expect((await post(agent, `/tasks/${id}/merge`)).status).toBe(200);
   });
   it.each([
@@ -2062,7 +2138,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     merged = new Set(sent.length ? [] : [1]);
     expect((await post(author, `/tasks/${id}/finish`, body)).status).toBe(200);
     expect(puts).toEqual(sent);
-    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
+    const recorded = (earlier as { autoMergeSha?: string }).autoMergeSha ?? MERGE_COMMIT;
+    expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date), autoMergeSha: recorded });
     merged.add(1);
     for (const { merge } of MERGE_ROUTES) expect((await merge(id, 1)).status).toBe(200);
     expect(await rowOf(id)).toMatchObject({ status: "done", autoMergeSha: MERGE_COMMIT });

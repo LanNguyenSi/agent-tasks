@@ -59,7 +59,8 @@ model](claim-model.md)). `performPrMerge` refuses with `409 reviewed_pr_changed`
 when the task's PR number is not the pinned one (or exists where the pin has
 none), refuses with `409 reviewed_head_unknown` when the pin has a number and no
 head (not for a finished task with a recorded `autoMergeSha`, whose pull request
-is merged), and sends the pinned head as `sha`; GitHub's `409` to that is
+is merged: a write that stores a new pin drops `autoMergeSha` unless it records a
+merge itself, `readReviewPin`), and sends the pinned head as `sha`; GitHub's `409` to that is
 answered as `409 reviewed_head_changed`, a definite refusal that gives the merge
 reservation back. GitHub compares `sha` only while the pull request is open: a
 merged one answers every merge call with 200 and the merge commit, so a repeat

@@ -4141,7 +4141,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           {
             status: recoveredStatus,
             ...clearAllClaims,
-            ...(await readApprovalPin(task, actor)),
+            ...(await readApprovalPin(task, actor, task.autoMergeSha)),
             ...(result !== undefined ? { result } : {}),
           },
           recoveredStatus,

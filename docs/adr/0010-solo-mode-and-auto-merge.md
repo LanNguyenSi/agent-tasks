@@ -353,3 +353,4 @@ Sections 4 and 8 and test case 7 assume that a second merge call gets a 405 "alr
 - Test case 7 is covered by the ordinary success path.
 - The binding of a merge to the reviewed head holds while the pull request is open.
 - Reopening a finished or abandoned task clears `autoMergeSha` together with the review record, so the short-circuits of section 8 do not act on a merge from before the reopening.
+- A write that stores a new review record also clears `autoMergeSha`, unless it records a merge itself, so a recorded merge is not carried over to another pull request.

@@ -7,6 +7,11 @@
  * `performPrMerge` compares the number with the task and sends the head to
  * GitHub, which refuses the merge when the pull request has moved on.
  *
+ * `autoMergeSha`, the recorded merge, belongs to the pull request of the record.
+ * A new record therefore drops the one on the task, also when it has no number or
+ * no head; a write that merges in the same request puts its merge commit after
+ * the record.
+ *
  * `reviewPinnedAt` tells the cases apart that the two other columns cannot:
  *
  *   - null: nothing was recorded (a lock taken before the columns existed, or a
@@ -36,6 +41,9 @@ export interface ReviewPin {
   reviewPinnedAt: Date | null;
 }
 
+/** What a write that records a review stores. */
+export type ReviewRecord = ReviewPin & { autoMergeSha: string | null };
+
 /** Written together with a review claim that ends without an approval. */
 export const clearReviewPin = { reviewedPrNumber: null, reviewedHeadSha: null, reviewPinnedAt: null } as const;
 
@@ -61,16 +69,21 @@ export interface PinnableTask {
 /**
  * Reads the head of the task's pull request with the acting user's own GitHub
  * connection (an agent token needs its creator's merge consent too) and returns
- * the pin to store. Never throws: a head that cannot be
- * read is stored as missing. Call it before the transaction that writes the
- * pin, and make that write conditional on `prNumber` still being the one read
- * here.
+ * the record to store: the pin, and the recorded merge of its pull request.
+ * Never throws: a head that cannot be read is stored as missing. Call it before
+ * the transaction that writes the record, and make that write conditional on
+ * `prNumber` still being the one read here.
+ *
+ * `mergedAs` is the merge commit of a pull request that is merged already, for
+ * the write that records that merge later. Without it the record drops the
+ * recorded merge of the task.
  */
-export async function readReviewPin(task: PinnableTask, actor: Actor): Promise<ReviewPin> {
+export async function readReviewPin(task: PinnableTask, actor: Actor, mergedAs: string | null = null): Promise<ReviewRecord> {
   return {
     reviewedPrNumber: task.prNumber,
     reviewedHeadSha: await readHead(task, actor),
     reviewPinnedAt: new Date(),
+    autoMergeSha: mergedAs,
   };
 }
 
@@ -96,9 +109,10 @@ async function readHead(task: PinnableTask, actor: Actor): Promise<string | null
 export async function readApprovalPin(
   task: PinnableTask & { reviewClaimedByUserId: string | null; reviewClaimedByAgentId: string | null },
   actor: Actor,
-): Promise<ReviewPin | null> {
+  mergedAs: string | null = null,
+): Promise<ReviewRecord | null> {
   if (task.reviewClaimedByUserId || task.reviewClaimedByAgentId) return null;
-  return readReviewPin(task, actor);
+  return readReviewPin(task, actor, mergedAs);
 }
 
 export interface ReviewPinRefusal {
@@ -127,8 +141,9 @@ export function checkReviewedPr(task: { prNumber: number | null } & Partial<Revi
 
 /**
  * Refuses when the reviewed head was not recorded, so it cannot be sent with the
- * merge. A finished task with a recorded merge passes: its pull request is
- * merged, and GitHub answers the repeated call with the merge commit.
+ * merge. A finished task with a recorded merge passes: the recorded merge is of
+ * the reviewed pull request, so GitHub answers the repeated call with the merge
+ * commit.
  */
 export function checkReviewedHeadKnown(
   task: Partial<ReviewPin> & { finished?: boolean; autoMergeSha?: string | null },
