@@ -1,3 +1,5 @@
+- 2026-12-27T09:25:42Z, re-verified after the reviewed head of a person is read with their own connection and the record ends with a reopening Re-stamped: architecture.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
+
 - 2026-12-27T09:18:00Z, re-verified after project sync and attachment delete need write access Re-stamped: backend.md, claim-model.md, cli.md, confidence-scorer.md, frontend.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
 
 - 2026-12-27T08:20:05Z, re-verified after the backup script checks free space Re-stamped: deploy.md.
