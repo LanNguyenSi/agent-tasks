@@ -155,6 +155,8 @@ starts of one agent sent at the same moment, for any two tasks, at most one
 takes a claim. The other answers `409 already_claimed`, or `409
 claim_write_conflict` when the database kept refusing its transaction before the
 rule could be asked; it wrote nothing, and a repeat answers `already_claimed`.
+On a small, fresh installation agents that start at the same moment can get the
+retryable `409 claim_write_conflict`.
 
 The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish

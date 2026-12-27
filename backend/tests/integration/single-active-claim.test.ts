@@ -51,6 +51,12 @@ import { taskRouter } from "../../src/routes/tasks.js";
 
 /** Rounds per row. Enough for every row to fail without the recheck, small enough to stay in seconds. */
 const ROUNDS = 8;
+/**
+ * Other tasks in the table while the races run. On a nearly empty table the
+ * database reads all of it for any lookup, so two claim transactions collide
+ * even where neither asked about the other's claim.
+ */
+const OTHER_TASKS = 5000;
 const SCOPES = ["tasks:read", "tasks:claim", "tasks:transition"];
 
 type Route = "start" | "transition" | "claim";
@@ -103,6 +109,33 @@ async function newTask(projectId: string) {
 
 const readTask = (id: string) => db.task.findUniqueOrThrow({ where: { id } });
 
+/** Enrolls a task in grounding with one active attempt. */
+async function enroll(taskId: string, projectId: string) {
+  await db.groundingCohort.create({ data: { taskId, projectId, mode: "EXTERNAL_V1", protected: true, provenance: "test" } });
+  await db.groundingBinding.create({
+    data: {
+      taskId, projectId, audience: "consumer.test", subjectMode: "TASK_SPEC",
+      policyId: "grounding-receipt/v1", policyRevision: "1", policySha256: "a".repeat(64),
+    },
+  });
+  const attemptId = randomUUID();
+  await db.groundingAttempt.create({
+    data: {
+      id: attemptId, taskId, contextRevision: 1, contextDigest: "a".repeat(64), contextBytes: Buffer.from("context"),
+      target: { action: "finish" }, intent: "finish", nonce: randomUUID(), actorType: "agent", actorId: "race",
+      createdAt: new Date(), expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  await db.groundingBinding.update({ where: { taskId }, data: { activeAttemptId: attemptId, contextDigest: "a".repeat(64) } });
+}
+
+/** A task's grounding context and the audit rows that name the task. */
+const contextAndAudit = async (taskId: string) => ({
+  binding: await db.groundingBinding.findUnique({ where: { taskId } }),
+  attempts: await db.groundingAttempt.findMany({ where: { taskId } }),
+  audit: await db.auditLog.findMany({ where: { payload: { path: ["taskIds"], array_contains: [taskId] } } }),
+});
+
 async function send(actor: Actor, route: Route, taskId: string): Promise<Answer> {
   const app = new Hono<{ Variables: AppVariables }>();
   app.use("*", async (c, next) => {
@@ -142,12 +175,36 @@ const RACES = PAIRS.flatMap(([first, second]) => [
 ]);
 
 describe("two work starts of one agent at the same moment", () => {
+  let otherProject = "";
+
+  beforeAll(async () => {
+    otherProject = randomUUID();
+    await db.project.create({ data: { id: otherProject, teamId, name: "Other", slug: randomUUID() } });
+    await db.task.createMany({
+      data: Array.from({ length: OTHER_TASKS }, () => ({
+        id: randomUUID(), projectId: otherProject, title: "Other", status: "open", createdByUserId: userId,
+      })),
+    });
+    await db.$executeRawUnsafe("ANALYZE tasks");
+  }, 60000);
+
+  afterAll(async () => {
+    await db.task.deleteMany({ where: { projectId: otherProject } });
+    await db.project.delete({ where: { id: otherProject } });
+    await db.$executeRawUnsafe("VACUUM ANALYZE tasks");
+  }, 60000);
+
+  // The rows in one project run on enrolled tasks: the project lock makes the
+  // second transaction meet the claim there, so a refusal that reported a
+  // change would end the loser's attempt.
   it.each(RACES)("/$first and /$second in $where leave one claim", async ({ first, second, apart }) => {
     const broken: unknown[] = [];
     for (let round = 0; round < ROUNDS; round++) {
       const agent = await newAgent();
       const tasks = [await newTask(projects[0]), await newTask(projects[apart ? 1 : 0])] as const;
+      if (!apart) for (const task of tasks) await enroll(task, projects[0]);
       const before = [await readTask(tasks[0]), await readTask(tasks[1])] as const;
+      const contextBefore = [await contextAndAudit(tasks[0]), await contextAndAudit(tasks[1])] as const;
       const answers = await Promise.all([send(agent, first, tasks[0]), send(agent, second, tasks[1])]);
 
       const claims = await db.task.count({ where: { claimedByAgentId: agent.tokenId } });
@@ -163,8 +220,10 @@ describe("two work starts of one agent at the same moment", () => {
         expect(answers[loser]).toEqual(alreadyClaimed(tasks[winner]));
       }
       expect(await readTask(tasks[loser])).toEqual(before[loser]);
+      expect(await contextAndAudit(tasks[loser])).toEqual(contextBefore[loser]);
       expect(await send(agent, loser === 0 ? first : second, tasks[loser])).toEqual(alreadyClaimed(tasks[winner]));
       expect(await readTask(tasks[loser])).toEqual(before[loser]);
+      expect(await contextAndAudit(tasks[loser])).toEqual(contextBefore[loser]);
     }
     expect(broken).toEqual([]);
   }, 30000);
