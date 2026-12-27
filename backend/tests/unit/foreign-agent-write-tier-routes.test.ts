@@ -10,6 +10,9 @@
  * which pins their own gates, and with the Grounding routers that the app
  * mounts in front of them on the same paths, which is the answer a caller gets.
  * GitHub is a stubbed fetch, so no request leaves the process.
+ *
+ * Project sync and attachment delete are routes for signed-in users only; their
+ * rows sit in the signed-in table, with the allowed roles beside it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Hono } from "hono";
@@ -25,7 +28,15 @@ const db = vi.hoisted(() => ({
   task: null as Record<string, unknown> | null,
   /** The token row the locked write reads back for the calling agent. */
   token: null as Record<string, unknown> | null,
+  /** Who uploaded the attachment the delete route acts on. */
+  attachmentAuthor: "creator",
   writes: [] as string[],
+}));
+
+const unlinkMock = vi.hoisted(() => vi.fn());
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:fs/promises")>(),
+  unlink: unlinkMock,
 }));
 
 vi.mock("../../src/lib/prisma.js", () => {
@@ -38,6 +49,10 @@ vi.mock("../../src/lib/prisma.js", () => {
     }
     if (model === "task" && method === "findUnique") return db.task;
     if (model === "agentToken" && method === "findUnique") return db.token;
+    if (model === "user" && method === "findUnique") return { id: "creator", githubAccessToken: "gho_stored" };
+    if (model === "taskAttachment" && method === "findUnique") {
+      return { id: "attachment-1", taskId: db.task!.id, createdByUserId: db.attachmentAuthor, url: "/uploads/notes.txt", name: "notes.txt" };
+    }
     if ((model === "groundingCohort" || model === "groundingBinding") && method === "findUnique") {
       return db.enrolled ? { taskId: db.task!.id, projectId: db.task!.projectId, mode: "EXTERNAL_V1", reservationId: null } : null;
     }
@@ -110,6 +125,7 @@ vi.mock("../../src/config/index.js", () => ({
 
 import { taskRouter } from "../../src/routes/tasks.js";
 import { githubRouter } from "../../src/routes/github.js";
+import { projectRouter } from "../../src/routes/projects.js";
 import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
 import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-direct-tasks.js";
 import { createGroundingCreationRouter } from "../../src/routes/grounding-creation.js";
@@ -219,12 +235,33 @@ const HAND_BACK_ROUTES: (Route & { enrolled: boolean; status: number })[] = [
 
 const byName = (name: string) => WRITE_ROUTES.find((r) => r.name === name)!;
 
+const projectSync: Route = { name: "project sync", method: "POST", path: `/projects/${PROJECT_ID}/sync` };
+const attachmentDelete: Route = { name: "attachment delete", method: "DELETE", path: `${task}/attachments/attachment-1` };
+
 /** The same rows for a signed-in user, who holds the work claim where one is needed. */
 const SIGNED_IN_ROUTES: Route[] = [
   { ...byName("finish"), task: { status: "in_progress", claimedByUserId: "creator" } },
   { ...byName("submit-pr"), task: { status: "in_progress", claimedByUserId: "creator" } },
   byName("comment delete"),
   byName("artifact delete"),
+  projectSync,
+  attachmentDelete,
+];
+
+const SYNC_WRITES = ["project.update", "board.create"];
+
+/** The signed-in callers both user-only routes let through. */
+const SIGNED_IN_ALLOWED = [
+  { route: projectSync, role: "PROJECT_CONTRIBUTOR", author: "creator", writes: SYNC_WRITES },
+  { route: projectSync, role: "PROJECT_ADMIN", author: "creator", writes: SYNC_WRITES },
+  { route: attachmentDelete, role: "PROJECT_CONTRIBUTOR", author: "creator", writes: ["taskAttachment.delete"] },
+  { route: attachmentDelete, role: "PROJECT_ADMIN", author: "someone-else", writes: ["taskAttachment.delete"] },
+];
+
+/** A signed-in user with no access to the project. */
+const SIGNED_IN_STRANGERS = [
+  { route: projectSync, message: "Access denied" },
+  { route: attachmentDelete, message: NO_ACCESS },
 ];
 
 /** Routes that check the write tier again on the locked row before they write. */
@@ -261,6 +298,7 @@ function makeApp(actor: Actor, asApp: boolean) {
     app.route("/", createGroundingDirectTaskRouter());
     app.route("/", createGroundingCreationRouter(prisma));
   }
+  app.route("/", projectRouter);
   app.route("/", taskRouter);
   app.route("/github", githubRouter);
   return app;
@@ -315,7 +353,9 @@ beforeEach(() => {
   db.projectRole = null;
   db.roleInTransaction = null;
   db.enrolled = false;
+  db.attachmentAuthor = "creator";
   db.writes = [];
+  unlinkMock.mockReset().mockResolvedValue(undefined);
   findDelegationUserMock.mockReset().mockResolvedValue({ userId: "u", login: "u", githubAccessToken: "t" });
   fetchMock.mockReset().mockImplementation(async (_url: string, init?: { method?: string }) =>
     new Response(
@@ -334,6 +374,7 @@ function expectRefused(res: { status: number; text: string }, route: Route, asAp
   expect(res.status).toBe(403);
   expect(JSON.parse(res.text)).toMatchObject({ error: "forbidden", message: asApp && route.completion ? NO_WRITE : READ_ONLY });
   expect(db.writes).toEqual([]);
+  expect(unlinkMock).not.toHaveBeenCalled();
   expect(findDelegationUserMock).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 }
@@ -356,6 +397,30 @@ describe.each(MOUNTS)("$mount", ({ asApp }) => {
   it.each(SIGNED_IN_ROUTES)("signed-in user with PROJECT_VIEWER: $name answers 403 read-only", async (route) => {
     db.projectRole = "PROJECT_VIEWER";
     expectRefused(await call(SIGNED_IN, route, asApp), route, asApp);
+  });
+
+  it.each(SIGNED_IN_ALLOWED)("signed-in user with $role: $route.name passes and writes", async ({ route, role, author, writes }) => {
+    db.projectRole = role;
+    db.attachmentAuthor = author;
+    const res = await call(SIGNED_IN, route, asApp);
+    expect(res.status).toBe(200);
+    expect(db.writes).toEqual(writes);
+    expect(unlinkMock).toHaveBeenCalledTimes(route === attachmentDelete ? 1 : 0);
+  });
+
+  it.each(SIGNED_IN_STRANGERS)("signed-in user without access: $route.name keeps its refusal", async ({ route, message }) => {
+    const res = await call(SIGNED_IN, route, asApp);
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.text)).toMatchObject({ error: "forbidden", message });
+    expect(db.writes).toEqual([]);
+  });
+
+  it("an agent token is refused on project sync before any role is read", async () => {
+    db.projectRole = "PROJECT_ADMIN";
+    const res = await call(SAME_TEAM, projectSync, asApp);
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.text)).toMatchObject({ message: "Agents cannot trigger project sync" });
+    expect(db.writes).toEqual([]);
   });
 
   it.each(HAND_BACK_ROUTES)("foreign-team token, creator PROJECT_VIEWER: $name, enrolled $enrolled, answers $status", async (route) => {

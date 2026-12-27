@@ -19,6 +19,8 @@ A person joins a team only by consent: a team Admin's "add member" creates an in
 | Login | yes | yes | yes | no |
 | Create manual project | yes | yes | yes | no |
 | Sync GitHub project (create and update) | yes | yes | yes | no |
+| Sync one project (`POST /api/projects/:id/sync`; needs project write access, so a `PROJECT_VIEWER` is refused) | yes | yes | yes | no |
+| Delete a task attachment (`DELETE /api/tasks/:id/attachments/:attachmentId`; needs project write access, so a `PROJECT_VIEWER` is refused also for their own upload) | yes# | yes# | yes | no |
 | Remove stale projects during a sync (the prune of `POST /api/teams/:id/sync`) | no | no | yes | no |
 | Create task | yes | yes | yes | yes* |
 | Claim task | yes | yes | yes | yes* |
@@ -32,6 +34,7 @@ A person joins a team only by consent: a team Admin's "add member" creates an in
 | Configure team SSO | no | no | no† | token‡ |
 
 `*` Only with the matching token scopes.
+`#` Only their own upload, unless they are also a project admin of the project.
 `§` Any member with project write access may claim the review lock and approve, subject to the distinct-reviewer rule of the project's `governanceMode`. The Reviewer role controls who receives `review_needed` signals. A custom workflow can restrict the `review → done` edge to a role with `requiredRole`, which `/transition`, `/finish` and `PATCH` check; the v1 `POST /tasks/:id/review` route does not. That route takes an agent's decision only while the agent holds the review lock (`403 forbidden` without it, in every `governanceMode`); it asks a human for no lock.
 `¶` Not when it would leave the team without an Admin: removing, leaving and demoting the last Admin answer `409 last_admin`.
 `†` SSO configuration is deliberately **not** tied to the ADMIN role: a stolen admin session cookie must not be able to redirect the IdP.

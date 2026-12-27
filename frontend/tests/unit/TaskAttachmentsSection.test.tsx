@@ -52,7 +52,7 @@ const DOC = att({ id: "a-doc", name: "notes.txt", url: "/uploads/y.txt", mimeTyp
 async function renderExpanded(props: Partial<React.ComponentProps<typeof TaskAttachmentsSection>> = {}) {
   const onError = vi.fn();
   const utils = render(
-    <TaskAttachmentsSection taskId="task-1" initial={[IMG, DOC]} user={USER} onError={onError} {...props} />,
+    <TaskAttachmentsSection taskId="task-1" initial={[IMG, DOC]} user={USER} canWrite onError={onError} {...props} />,
   );
   // CollapsibleSection starts collapsed; expand it.
   await userEvent.click(screen.getByRole("button", { name: /Attachments/ }));
@@ -108,6 +108,27 @@ describe("TaskAttachmentsSection rendering", () => {
   it("shows Delete for all when canManageAll is true", async () => {
     await renderExpanded({ canManageAll: true });
     expect(screen.getByRole("button", { name: "Delete notes.txt" })).toBeInTheDocument();
+  });
+});
+
+describe("TaskAttachmentsSection without write access", () => {
+  it.each([
+    { name: "own and foreign attachments", initial: [IMG, DOC], canManageAll: false },
+    { name: "canManageAll set as well", initial: [IMG, DOC], canManageAll: true },
+    { name: "no attachments", initial: [], canManageAll: false },
+  ])("offers no upload area and no delete control: $name", async ({ initial, canManageAll }) => {
+    const { container } = await renderExpanded({ canWrite: false, initial, canManageAll });
+
+    expect(screen.queryByRole("button", { name: "Upload an attachment" })).not.toBeInTheDocument();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete / })).not.toBeInTheDocument();
+    // Reading stays: the items with preview and download, or the empty note.
+    if (initial.length > 0) {
+      expect(screen.getByRole("button", { name: "Preview shot.png" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument();
+    } else {
+      expect(screen.getByText("No attachments yet.")).toBeInTheDocument();
+    }
   });
 });
 

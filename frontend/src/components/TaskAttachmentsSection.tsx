@@ -58,6 +58,12 @@ export interface TaskAttachmentsSectionProps {
   initial?: TaskAttachment[];
   user: User | null;
   /**
+   * Whether the user may change this task's attachments (project write
+   * access). Without it there is no upload area and no delete control, also
+   * not for an own upload. The backend re-validates either way.
+   */
+  canWrite: boolean;
+  /**
    * Whether the viewer may delete attachments they did not upload (project
    * admins). The backend re-validates either way; this only controls the
    * affordance. Defaults to false (only the uploader sees Delete).
@@ -70,6 +76,7 @@ export default function TaskAttachmentsSection({
   taskId,
   initial,
   user,
+  canWrite,
   canManageAll = false,
   onError,
 }: TaskAttachmentsSectionProps) {
@@ -173,7 +180,7 @@ export default function TaskAttachmentsSection({
   const docs = useMemo(() => items.filter((a) => a.type !== "IMAGE"), [items]);
 
   const canDelete = (a: TaskAttachment): boolean =>
-    canManageAll || (!!a.createdByUserId && a.createdByUserId === user?.id);
+    canWrite && (canManageAll || (!!a.createdByUserId && a.createdByUserId === user?.id));
 
   const hiddenInput = (
     <input
@@ -191,7 +198,9 @@ export default function TaskAttachmentsSection({
   return (
     <CollapsibleSection key={taskId} title="Attachments" count={items.length}>
       <div className="tas-root">
-        {items.length === 0 ? (
+        {items.length === 0 && !canWrite ? (
+          <span className="tas-empty-text">No attachments yet.</span>
+        ) : items.length === 0 ? (
           /* Designed empty state — the entire box is also the drop zone */
           <div
             className={["tas-empty", dragOver ? "tas-empty--drag-over" : ""].filter(Boolean).join(" ")}
@@ -220,30 +229,32 @@ export default function TaskAttachmentsSection({
         ) : (
           <>
             {/* Compact upload zone when items already exist */}
-            <div
-              className={["tas-upload-zone", dragOver ? "tas-upload-zone--drag-over" : ""].filter(Boolean).join(" ")}
-              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={onDrop}
-              onClick={() => inputRef.current?.click()}
-              role="button"
-              tabIndex={0}
-              aria-label="Upload an attachment"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  inputRef.current?.click();
-                }
-              }}
-            >
-              <p className="tas-upload-title">
-                {uploading ? "Uploading…" : "Drop an image or text file here"}
-              </p>
-              <p className="tas-upload-hint">
-                or click to browse · images (jpeg, png, gif, webp) and text (plain, markdown, csv), up to 5 MiB
-              </p>
-              {hiddenInput}
-            </div>
+            {canWrite && (
+              <div
+                className={["tas-upload-zone", dragOver ? "tas-upload-zone--drag-over" : ""].filter(Boolean).join(" ")}
+                onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={onDrop}
+                onClick={() => inputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                aria-label="Upload an attachment"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    inputRef.current?.click();
+                  }
+                }}
+              >
+                <p className="tas-upload-title">
+                  {uploading ? "Uploading…" : "Drop an image or text file here"}
+                </p>
+                <p className="tas-upload-hint">
+                  or click to browse · images (jpeg, png, gif, webp) and text (plain, markdown, csv), up to 5 MiB
+                </p>
+                {hiddenInput}
+              </div>
+            )}
 
             {/* Image thumbnails */}
             {images.length > 0 && (

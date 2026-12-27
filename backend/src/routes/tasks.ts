@@ -7033,6 +7033,10 @@ taskRouter.delete("/tasks/:id/attachments/:attachmentId", async (c) => {
   if (!(await hasProjectAccess(actor, task.projectId))) {
     return forbidden(c, "Access denied to this project");
   }
+  // A viewer changes nothing, also not an attachment they uploaded earlier.
+  if (!(await requireProjectWrite(actor, task.projectId))) {
+    return forbidden(c, "Requires write access (PROJECT_VIEWER is read-only)");
+  }
 
   const attachment = await prisma.taskAttachment.findUnique({
     where: { id: c.req.param("attachmentId") },
