@@ -202,8 +202,12 @@ seed_big_pair() {
   { for _ in $(seq 1 614); do printf -- '-- %01022d\n' 0; done; printf '%s\n\n' "$MARKER"; } >"$1/db-$2.sql"
   seed_archive "$1" "$2"
 }
-write_df() { # <available KiB> [spaced]
-  if [ "${2:-}" = spaced ]; then
+write_df() { # <available KiB> [spaced | percent]
+  if [ "${2:-}" = percent ]; then
+    # a share name with words that look like the Capacity column
+    printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
+      "//nas/vol 1 2 3 50%off 100% 5 99% 999999999 1000 $1 1% /mnt" >"$WORK/df.out"
+  elif [ "${2:-}" = spaced ]; then
     # a share name with spaces: the Available column is no longer the fourth word
     printf '%s\n%s\n' 'Filesystem     1024-blocks     Used Available Capacity Mounted on' \
       "server:/volume with space 999999999 1000 $1 1% /mnt/agent tasks" >"$WORK/df.out"
@@ -540,6 +544,8 @@ newest date incomplete, one short of the complete pair|0|big_old_small_new_incom
 floor read as decimal, exactly (08 is 8 MB)|08|none||NEEDED|0|
 share name with spaces, too little|1024|none||1024|1|spaced
 share name with spaces, exactly|1024|none||1048576|0|spaced
+share name with percent words, one short|1024|none||1048575|1|percent
+share name with percent words, exactly|1024|none||1048576|0|percent
 ROWS
 rm -f "$WORK/df.out"
 
