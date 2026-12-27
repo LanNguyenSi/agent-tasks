@@ -137,6 +137,14 @@ pre-existing gap (PATCH never emitted signals), not a regression, but one
 that became a visible asymmetry once PATCH status writes started running
 the same gated pipeline as `/transition` above.
 
+A work start (`task_start` / `POST /api/tasks/:id/start`, and the deprecated
+`POST /api/tasks/:id/claim`) never ends a task. It takes the first edge out of
+the initial state, in the order of the definition, whose target is not a
+terminal state; that edge's `requiredRole` and `requires` apply. When the
+initial state has edges and all of them lead to a terminal state, both routes
+answer `409 bad_state`, write nothing and take no claim. The way out is an
+explicit transition (`POST /api/tasks/:id/transition`) with its own rules.
+
 The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish
 edge, and `task_advance` (`POST /api/tasks/:id/advance`) on the forward edge

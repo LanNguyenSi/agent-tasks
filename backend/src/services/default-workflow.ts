@@ -401,9 +401,16 @@ export function isWorkState(def: WorkflowDefinitionShape, stateName: string): bo
   return !isInitialState(def, stateName) && !isTerminalState(def, stateName);
 }
 
-/** First transition target from a given state. */
-export function firstTransitionTarget(def: WorkflowDefinitionShape, fromState: string): string | undefined {
-  return def.transitions.find((t) => t.from === fromState)?.to;
+/**
+ * Where a work start (`/start`, `/claim`) takes a task: the target of the first
+ * edge out of the initial state, in definition order, that does not end the
+ * task. `null` when the initial state has edges and every one of them ends the
+ * task, `undefined` when it has none.
+ */
+export function workStartTarget(def: WorkflowDefinitionShape): string | null | undefined {
+  const edges = def.transitions.filter((t) => t.from === def.initialState);
+  if (edges.length === 0) return undefined;
+  return edges.find((t) => !isTerminalState(def, t.to))?.to ?? null;
 }
 
 /** All terminal state names. */

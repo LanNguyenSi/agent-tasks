@@ -18,7 +18,6 @@ import {
   isTerminalState,
   isReviewState,
   isWorkState,
-  firstTransitionTarget,
   terminalStates,
   reviewStates,
   approveTarget,
@@ -146,20 +145,6 @@ describe("isWorkState", () => {
   });
   it("returns false for 'backlog' in coding-agent (initial)", () => {
     expect(isWorkState(codingAgentDef, "backlog")).toBe(false);
-  });
-});
-
-// ── firstTransitionTarget ───────────────────────────────────────────────────
-
-describe("firstTransitionTarget", () => {
-  it("returns 'in_progress' from 'open' in default workflow", () => {
-    expect(firstTransitionTarget(defaultDef, "open")).toBe("in_progress");
-  });
-  it("returns 'spec' from 'backlog' in coding-agent workflow", () => {
-    expect(firstTransitionTarget(codingAgentDef, "backlog")).toBe("spec");
-  });
-  it("returns undefined from terminal state", () => {
-    expect(firstTransitionTarget(defaultDef, "done")).toBeUndefined();
   });
 });
 

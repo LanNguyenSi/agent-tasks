@@ -145,6 +145,9 @@ const DIRECT_CLOSE = {
   transitions: [{ from: "open", to: "in_progress" }, { from: "open", to: "done" }, ...BRANCH_GATED_START.transitions.slice(1)],
 };
 
+/** The only edge out of the initial state ends the task. */
+const CLOSE_ONLY = { ...BRANCH_GATED_START, transitions: [{ from: "open", to: "done" }, ...BRANCH_GATED_START.transitions.slice(1)] };
+
 /** The start edge needs green checks, or a role no agent token has. */
 const CI_GATED_START = {
   ...BRANCH_GATED_START,
@@ -511,6 +514,29 @@ describe("a workflow without an edge out of the initial state", () => {
   });
 });
 
+/** A work start never ends a task: it takes the first edge out of the initial state that does not. */
+describe("a workflow with an edge from the initial state to the end listed first", () => {
+  const endFirst = (definition: typeof BRANCH_GATED_START) => ({
+    ...definition,
+    transitions: [{ from: "open", to: "done" }, ...definition.transitions],
+  });
+  const ROWS: (Seed & Outcome & { name: string })[] = [
+    { name: "takes the next edge", workflow: endFirst(BRANCH_GATED_START), task: { branchName: "feat/x" },
+      code: 200, after: { status: "in_progress", work: "caller" } },
+    { name: "takes the first of the other edges", workflow: endFirst(STAGED),
+      code: 200, after: { status: "spec", work: "caller" } },
+    { name: "holds the start to that edge's gates", workflow: endFirst(BRANCH_GATED_START), code: 422, error: "precondition_failed" },
+    { name: "holds the start to that edge's role", workflow: endFirst(ADMIN_START), code: 403, error: "forbidden" },
+    { name: "is refused when no edge leads anywhere else", workflow: CLOSE_ONLY, code: 409, error: "bad_state",
+      answer: { message: expect.stringContaining("explicit transition") } },
+  ];
+  describe.each(ROWS)("$name", ({ name: _name, code, error, answer, after, ...seed }) => {
+    it.each(["start", "claim"])("/%s", async (path) => {
+      await expectOutcome(seed, "caller", path, {}, { code, error, answer, after });
+    });
+  });
+});
+
 interface TransitionRow extends Seed, Outcome {
   name: string;
   by: "caller" | "admin";
@@ -529,6 +555,8 @@ const TRANSITION_ONLY: TransitionRow[] = [
     workflow: DIRECT_CLOSE, code: 200, after: { status: "done", work: null } },
   { name: "an agent's open -> done is held to the start decision", by: "caller", body: { status: "done" },
     workflow: DIRECT_CLOSE, blocked: true, code: 409, error: "blocked" },
+  { name: "an agent ends a task that no start can take on /transition", by: "caller", body: { status: "done" },
+    workflow: CLOSE_ONLY, code: 200, after: { status: "done", work: null } },
   { name: "an agent's start names the gates it skipped for a deliverable in another repository", by: "caller", body: { status: "in_progress" },
     project: { githubRepo: "acme/thing" }, workflow: CI_GATED_START, task: { ...PR, deliverableRepo: "acme/other" },
     code: 200, skipped: ["ciGreen"], after: { status: "in_progress", work: "caller" } },
@@ -624,6 +652,12 @@ describe("the audit trail", () => {
   it.each([["start", {}], ["transition", { status: "in_progress" }]])("/%s without write access is refused before the start decision records anything", async (path, body) => {
     await expectOutcome({ project: { enforcementMode: "BLOCK" }, foreignViewer: true }, "caller", path, body,
       { code: 403, error: "forbidden", answer: { message: "Requires write access (PROJECT_VIEWER is read-only)" } });
+    expect(events()).toEqual([]);
+  });
+
+  it.each(["start", "claim"])("/%s of a task that only an end leads out of is refused before any event is recorded", async (path) => {
+    await expectOutcome({ project: { enforcementMode: "BLOCK" }, workflow: CLOSE_ONLY }, "caller", path, {},
+      { code: 409, error: "bad_state" });
     expect(events()).toEqual([]);
   });
 
@@ -806,6 +840,10 @@ describe("a task enrolled in Grounding", () => {
     const patch = (body: Record<string, unknown>) => ({ method: "PATCH" as const, body });
     const submit = { path: "/submit-pr", body: { branchName: "topic", prUrl: PULL, prNumber: 43 } };
     const SELF_LOOP = { initialState: "open", states: states("open", "in_progress", "done"), transitions: [{ from: "open", to: "open" }, { from: "open", to: "in_progress" }, { from: "in_progress", to: "done" }] };
+    const END_FIRST = { ...BRANCH_GATED_START, transitions: [{ from: "open", to: "done" }, { from: "open", to: "in_progress" }, ...BRANCH_GATED_START.transitions.slice(1)] };
+    const verb = (path: string) => ({ path, body: {}, task: OPEN });
+    const skipsEnd = { workflow: END_FIRST, code: 200, after: { status: "in_progress", claimedByAgentId: ids.agent } };
+    const onlyEnds = { workflow: CLOSE_ONLY, code: 409, error: "bad_state", message: "explicit transition" };
     // From the initial state with the work claim, in a project that allows self-review.
     const end = { ...move("done"), workflow: DIRECT_CLOSE, task: { status: "open" }, project: SOLO };
     const ENDED = { code: 200, after: { status: "done", claimedByAgentId: null } };
@@ -844,6 +882,10 @@ describe("a task enrolled in Grounding", () => {
       { name: "a move from backlog to a terminal state", ...move("done"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
       { name: "a move from backlog to abandoned", ...move("abandoned"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
       { name: "a move from backlog to an unknown state", ...move("nowhere"), task: { status: "backlog", claimedByAgentId: null }, code: 403, error: "backlog_not_promoted" },
+      { name: "/start skips an edge that ends the task", ...verb("/start"), ...skipsEnd },
+      { name: "/claim skips an edge that ends the task", ...verb("/claim"), ...skipsEnd },
+      { name: "/start where every start edge ends the task", ...verb("/start"), ...onlyEnds },
+      { name: "/claim where every start edge ends the task", ...verb("/claim"), ...onlyEnds },
       { name: "a self-loop on the initial state keeps the claim", ...move("open"), workflow: SELF_LOOP, task: { status: "open" }, code: 200, after: { status: "open", claimedByAgentId: ids.agent } },
 
       // An end straight from the initial state: a task without an enrollment
