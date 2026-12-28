@@ -10,11 +10,12 @@
  * distinct-reviewer rule and the work-actor record there.
  *
  * A second table holds what only /transition can do: the uses by a human
- * session, which needs no claim, and the edges no verb takes.
+ * session, which needs no claim, and the edges no verb takes. An admin's forced
+ * move has its own table: what it marks as bypassed and whom it tells.
  *
- * Access checks, workflow resolution and the claim transaction run for real;
- * only the outer boundaries (audit, signals, GitHub, the grounding ledger) are
- * replaced.
+ * Access checks, workflow resolution, the claim transaction and the force
+ * signal run for real; only the outer boundaries (audit, the other signals,
+ * GitHub, the grounding ledger) are replaced.
  */
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
@@ -52,9 +53,11 @@ vi.mock("../../src/services/review-signal.js", () => ({
 vi.mock("../../src/services/task-signal.js", () => ({
   emitTaskAvailableSignal: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("../../src/services/force-transition-signal.js", () => ({
-  emitForceTransitionedSignal: vi.fn().mockResolvedValue(undefined),
-}));
+// The force signal writes its rows for real; the spy only lets a test wait for it.
+vi.mock("../../src/services/force-transition-signal.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/services/force-transition-signal.js")>();
+  return { emitForceTransitionedSignal: vi.fn(real.emitForceTransitionedSignal) };
+});
 vi.mock("../../src/services/self-merge-notice.js", () => ({
   emitSelfMergeNoticeIfApplicable: vi.fn().mockResolvedValue(0),
 }));
@@ -84,6 +87,7 @@ import { createGroundingRouter } from "../../src/routes/grounding.js";
 import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-direct-tasks.js";
 import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
 import { logAuditEvent } from "../../src/services/audit.js";
+import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
 import { createGroundingRemoteTargetGuard } from "../../src/services/grounding-scope.js";
 import { GroundingGithubCreateService } from "../../src/services/grounding-github-create.js";
 import { githubCreateCorrelationMarker } from "../../src/services/grounding-github-create-provider.js";
@@ -300,7 +304,18 @@ async function seedWorld(seed: Seed) {
       return holderOf(type === "agent" ? id! : null, type === "user" ? id! : null);
     });
   };
-  return { taskId, caller, admin, read, workers };
+  /** Who got a force signal for the task, and what it says, once the emitter is done. */
+  const forceSignals = async () => {
+    await Promise.all(vi.mocked(emitForceTransitionedSignal).mock.results.map((result) => result.value));
+    const rows = await db.signal.findMany({ where: { taskId, type: "task_force_transitioned" } });
+    return rows
+      .map((row) => ({
+        to: holderOf(row.recipientAgentId, row.recipientUserId),
+        forceTransition: (row.context as { forceTransition: unknown }).forceTransition,
+      }))
+      .sort((a, b) => String(a.to).localeCompare(String(b.to)));
+  };
+  return { taskId, caller, admin, read, workers, forceSignals };
 }
 
 async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" | "admin", path: string, body: Record<string, unknown>) {
@@ -623,8 +638,88 @@ describe("POST /tasks/:id/transition beyond the v2 verbs", () => {
   });
 });
 
+const events = () => vi.mocked(logAuditEvent).mock.calls.map(([event]) => ({ action: event.action, payload: event.payload }));
+
+/** A way back out of review that asks for a branch; taking it releases the review lock. */
+const GATED_KICKBACK = {
+  ...BRANCH_GATED_START,
+  transitions: [...BRANCH_GATED_START.transitions, { from: "review", to: "in_progress", requires: ["branchPresent"] }],
+};
+
+interface ForcedRow extends Seed {
+  name: string;
+  body: { status: string; forceReason?: string };
+  /** The gates the move skips; none leaves it unmarked. */
+  bypassed: string[];
+  /** Who gets the force signal. */
+  told: Holder[];
+  after: NonNullable<Outcome["after"]>;
+}
+
+const DONE = { status: "done", forceReason: "closed by hand" };
+const ENDED_UNCLAIMED = { status: "done", work: null };
+const NO_PR = { status: "in_progress" };
+
+const FORCED: ForcedRow[] = [
+  { name: "a move to the end without a review lock under a distinct reviewer", body: DONE,
+    project: DISTINCT_REVIEWER, task: inProgress, work: "other",
+    bypassed: ["distinct_reviewer"], told: ["other"], after: ENDED_UNCLAIMED },
+  { name: "a move past a review lock held by someone who worked on the task", body: DONE,
+    project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["caller"], review: "caller",
+    bypassed: ["distinct_reviewer"], told: ["caller", "other"], after: ENDED_UNCLAIMED },
+  { name: "a move past the reviewer gate and unmet rules at once", body: DONE,
+    project: DISTINCT_REVIEWER, task: NO_PR, work: "other",
+    bypassed: ["distinct_reviewer", "branchPresent", "prPresent"], told: ["other"], after: ENDED_UNCLAIMED },
+  { name: "a move to the end past unmet rules alone", body: DONE, task: NO_PR, work: "other",
+    bypassed: ["branchPresent", "prPresent"], told: ["other"], after: ENDED_UNCLAIMED },
+  { name: "a move out of review past an unmet rule, which releases the review lock",
+    body: { status: "in_progress", forceReason: "sent back by hand" },
+    workflow: GATED_KICKBACK, task: { status: "review" }, work: "other", review: "caller",
+    bypassed: ["branchPresent"], told: ["caller", "other"], after: { status: "in_progress", work: "other" } },
+  { name: "a move by an admin who holds the work claim", body: DONE, task: NO_PR, work: "admin", review: "other",
+    bypassed: ["branchPresent", "prPresent"], told: ["other"], after: ENDED_UNCLAIMED },
+  { name: "a move past a claimant who is also the reviewer", body: DONE,
+    project: DISTINCT_REVIEWER, task: inReview, work: "other", review: "other",
+    bypassed: ["distinct_reviewer"], told: ["other"], after: ENDED_UNCLAIMED },
+  { name: "a move the reviewer gate allows, with no reason", body: { status: "done" },
+    project: DISTINCT_REVIEWER, task: inReview, work: "other", review: "caller",
+    bypassed: [], told: [], after: ENDED_UNCLAIMED },
+  { name: "a move with nothing to skip, with no reason", body: { status: "done" }, task: inProgress, work: "other",
+    bypassed: [], told: [], after: ENDED_UNCLAIMED },
+  { name: "a move with nothing to skip, with a blank reason", body: { status: "done", forceReason: "  " },
+    task: inProgress, work: "other", bypassed: [], told: [], after: ENDED_UNCLAIMED },
+  { name: "a move with nothing to skip, with a reason", body: DONE, task: inProgress, work: "other",
+    bypassed: [], told: [], after: ENDED_UNCLAIMED },
+];
+
+describe("an admin's forced transition", () => {
+  it.each(FORCED)("$name", async ({ name: _name, body, bypassed, told, after, ...seed }) => {
+    const world = await expectOutcome(seed, "admin", "transition", { ...body, force: true }, { code: 200, after });
+    const change = { from: seed.task!.status, to: body.status };
+    expect(events()).toEqual([bypassed.length > 0
+      ? { action: "task.transitioned.forced", payload: { ...change, actorType: "human", forcedRules: bypassed, forceReason: body.forceReason } }
+      : { action: "task.transitioned", payload: { ...change, actorType: "human" } }]);
+    expect(await world.forceSignals()).toEqual(told.map((to) => ({
+      to, forceTransition: { ...change, forcedRules: bypassed, forceReason: body.forceReason },
+    })));
+  });
+
+  it.each([
+    { name: "no reason past the reviewer gate", forceReason: undefined, bypassed: "distinct_reviewer",
+      seed: { project: DISTINCT_REVIEWER, task: inProgress, work: "other" } as Seed },
+    { name: "an empty reason past unmet rules", forceReason: "", bypassed: "branchPresent, prPresent",
+      seed: { task: NO_PR, work: "other" } as Seed },
+    { name: "a blank reason past both", forceReason: " \n ", bypassed: "distinct_reviewer, branchPresent, prPresent",
+      seed: { project: DISTINCT_REVIEWER, task: NO_PR, work: "other" } as Seed },
+  ])("with $name is refused before anything is written", async ({ forceReason, bypassed, seed }) => {
+    const world = await expectOutcome(seed, "admin", "transition", { status: "done", force: true, forceReason },
+      { code: 400, error: "bad_request", answer: { message: `forceReason is required: this forced transition bypasses ${bypassed}` } });
+    expect(events()).toEqual([]);
+    expect(await world.forceSignals()).toEqual([]);
+  });
+});
+
 describe("the audit trail", () => {
-  const events = () => vi.mocked(logAuditEvent).mock.calls.map(([event]) => ({ action: event.action, payload: event.payload }));
 
   it.each([
     { name: "a start records the claim next to the status change", to: "in_progress", seed: {} as Seed,

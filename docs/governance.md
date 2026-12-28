@@ -60,7 +60,7 @@ Server-side enforcement, not prompt suggestion. Every rule is checked by the API
 
 A project admin (team `ADMIN`, or a per-project `PROJECT_ADMIN` with no team-level role, see [permissions.md](permissions.md#project-roles)) gets escape hatches on the task: all three below are controls on the task detail page. All are audited and none is available to agents:
 
-- **Force a status transition** past a failed precondition. Picking a target state that a blocked transition would reject surfaces the failing rules inline with a "force" affordance; confirming requires a non-empty reason and is audited as `task.transitioned.forced`.
+- **Force a status transition** past a failed precondition. Picking a target state that a blocked transition would reject surfaces the failing rules inline with a "force" affordance; confirming requires a non-empty reason. A forced transition is marked when it skips a gate, an unmet `requires` rule or the distinct-reviewer gate (recorded as `distinct_reviewer`): it is audited as `task.transitioned.forced` with the skipped gates, the claimant and reviewer are signalled, and over the API it needs a `forceReason` that is not blank (else `400`).
 - **Release a work or review claim held by anyone** — a stuck agent, an absent teammate, or their own claim — via an admin-only release control next to the assignee/reviewer, audited as `task.claim_released_by_admin` / `task.review_claim_released_by_admin`.
 - **Reassign a work or review claim to a specific actor**: hand the claim from its current holder straight to a chosen human or agent with the reassign picker next to the release control (`POST /tasks/:id/admin-reassign`), without releasing it first. The candidates come from `GET /projects/:id/eligible-actors` (project and team members who can write, plus the team's live agent tokens). Both calls are human-project-admin-only; an agent token is refused. An agent target must not already hold another active claim, and on a project that requires a distinct reviewer the review claim cannot go to the work claimant nor to anyone else who worked on the task, nor the work claim to the review holder. Audited as `task.claim_reassigned`.
 
@@ -98,11 +98,11 @@ Not listed are a reviewer who approves or requests changes, an admin who forces 
 
 Nobody on the list, and nobody who holds the work claim now, can take the review claim, approve, or merge. `task_pickup` does not offer them the review.
 
-**The mode needs a review state in the workflow.** Every unforced move into a terminal state is an approval and takes a review claim by someone else. This includes a terminal state that a workflow reaches straight from a work state, such as a `cancelled` state: the work claimant gets `403 forbidden` there and can give the task back with `task_abandon`, which clears the claim and returns the task to the initial state, or have a project admin force the move. In a workflow without a review state `task_finish` answers `403 forbidden`. Add a review state, or have a project admin force the move.
+**The mode needs a review state in the workflow.** Every unforced move into a terminal state is an approval and takes a review claim by someone else. This includes a terminal state that a workflow reaches straight from a work state, such as a `cancelled` state: the work claimant gets `403 forbidden` there and can give the task back with `task_abandon`, which clears the claim and returns the task to the initial state, or have a project admin force the move, which skips this gate and needs a `forceReason`. In a workflow without a review state `task_finish` answers `403 forbidden`. Add a review state, or have a project admin force the move.
 
 **A task nobody is recorded for.** A task that carries no work claim and no recorded worker, for example one whose claims were cleared before the list existed, or an unclaimed task that a PR merged on GitHub moved to `review`, refuses the review claim, because nothing shows that the reviewer is not its author. Two ways out:
 
-- a project admin forces the move to the terminal state, or
+- a project admin forces the move to the terminal state, with a `forceReason`, or
 - a human moves it back to `in_progress` and then to `open`, and it is started again with `task_start`.
 
 Reassigning a claim does not help: it needs a current holder. A task in review that still has its work claimant can be reviewed as usual: the claimant counts while the claim is held, and stays known afterwards if they are on the list.

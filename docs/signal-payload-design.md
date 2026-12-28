@@ -41,7 +41,8 @@ Future candidates (not in MVP): `deploy_ready`, `mention`, `dependency_resolved`
 ### `task_force_transitioned`
 
 Fired when a project admin calls `POST /tasks/:id/transition {force: true}`
-and bypasses one or more `requires` rules (see
+and the move skips a gate: one or more `requires` rules, or the
+distinct-reviewer gate, listed as `distinct_reviewer` (see
 [workflow-preconditions.md](workflow-preconditions.md)). The purpose
 is to make the override visible without reading the audit log — both
 the task's claimant and the current reviewer are notified so the
@@ -59,7 +60,7 @@ Context payload additionally carries a `forceTransition` field:
 forceTransition: {
   from: string;               // previous state name
   to: string;                 // new state name
-  forcedRules: string[];      // e.g. ["ciGreen", "prMerged"]
+  forcedRules: string[];      // e.g. ["ciGreen", "prMerged"] or ["distinct_reviewer"]
   forceReason: string | null; // admin-supplied rationale
 }
 ```

@@ -271,15 +271,18 @@ describe("task_force_transitioned fan-out", () => {
     forcedRules: ["ciGreen"],
     forcedByUserId: "admin",
   };
+  const held = (claimant: string, reviewer: string | null) => ({
+    ...input,
+    claimsBeforeWrite: {
+      claimedByUserId: claimant,
+      claimedByAgentId: null,
+      reviewClaimedByUserId: reviewer,
+      reviewClaimedByAgentId: null,
+    },
+  });
 
   it("claimant and reviewer: 2 rows, ONE delivery", async () => {
-    m.taskFindUnique.mockResolvedValue({
-      ...(await m.taskFindUnique()),
-      claimedByUserId: "alice",
-      reviewClaimedByUserId: "bob",
-    });
-
-    const written = await emitForceTransitionedSignal(input);
+    const written = await emitForceTransitionedSignal(held("alice", "bob"));
     await flush();
 
     expect(written).toBe(2);
@@ -288,14 +291,9 @@ describe("task_force_transitioned fan-out", () => {
   });
 
   it("a recipient whose row fails is skipped; the written rows still go out as ONE delivery", async () => {
-    m.taskFindUnique.mockResolvedValue({
-      ...(await m.taskFindUnique()),
-      claimedByUserId: "alice",
-      reviewClaimedByUserId: "bob",
-    });
     m.signalCreate.mockRejectedValueOnce(new Error("db down"));
 
-    const written = await emitForceTransitionedSignal(input);
+    const written = await emitForceTransitionedSignal(held("alice", "bob"));
     await flush();
 
     expect(written).toBe(1);
@@ -306,13 +304,9 @@ describe("task_force_transitioned fan-out", () => {
   });
 
   it("every row fails: nothing is delivered", async () => {
-    m.taskFindUnique.mockResolvedValue({
-      ...(await m.taskFindUnique()),
-      claimedByUserId: "alice",
-    });
     m.signalCreate.mockRejectedValue(new Error("db down"));
 
-    const written = await emitForceTransitionedSignal(input);
+    const written = await emitForceTransitionedSignal(held("alice", null));
     await flush();
 
     expect(written).toBe(0);

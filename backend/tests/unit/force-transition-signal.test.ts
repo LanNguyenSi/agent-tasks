@@ -5,6 +5,9 @@
  * under test is small; the tests pin the observable contracts (recipient
  * computation, self-exclusion, context shape, error containment) so a
  * regression would require a conscious change.
+ *
+ * The mocked row is the one read after the write, whose claims a terminal
+ * target has cleared: recipients come from `claimsBeforeWrite`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../../src/lib/logger.js";
@@ -45,12 +48,22 @@ function fakeTask(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
+function claims(held: Partial<Record<string, string>> = {}) {
+  return {
+    claimedByUserId: held.claimedByUserId ?? null,
+    claimedByAgentId: held.claimedByAgentId ?? null,
+    reviewClaimedByUserId: held.reviewClaimedByUserId ?? null,
+    reviewClaimedByAgentId: held.reviewClaimedByAgentId ?? null,
+  };
+}
+
 describe("emitForceTransitionedSignal", () => {
   beforeEach(() => {
     findUniqueTaskMock.mockReset();
     findUniqueUserMock.mockReset();
     createSignalMock.mockReset();
     findUniqueUserMock.mockResolvedValue({ login: "admin-user", name: "Admin User" });
+    findUniqueTaskMock.mockResolvedValue(fakeTask());
     createSignalMock.mockResolvedValue({});
   });
 
@@ -59,15 +72,13 @@ describe("emitForceTransitionedSignal", () => {
   });
 
   it("emits one signal per distinct recipient (claimant + reviewer)", async () => {
-    findUniqueTaskMock.mockResolvedValue(
-      fakeTask({ claimedByUserId: "alice", reviewClaimedByUserId: "bob" }),
-    );
     const count = await emitForceTransitionedSignal({
       taskId: "task-1",
       projectId: "proj-1",
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims({ claimedByUserId: "alice", reviewClaimedByUserId: "bob" }),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(2);
@@ -75,15 +86,13 @@ describe("emitForceTransitionedSignal", () => {
   });
 
   it("excludes the forcing admin from their own signal", async () => {
-    findUniqueTaskMock.mockResolvedValue(
-      fakeTask({ claimedByUserId: "alice", reviewClaimedByUserId: "admin-1" }),
-    );
     const count = await emitForceTransitionedSignal({
       taskId: "task-1",
       projectId: "proj-1",
       from: "review",
       to: "done",
       forcedRules: ["prMerged"],
+      claimsBeforeWrite: claims({ claimedByUserId: "alice", reviewClaimedByUserId: "admin-1" }),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(1);
@@ -94,15 +103,13 @@ describe("emitForceTransitionedSignal", () => {
   });
 
   it("notifies both user and agent when task has mixed claimants", async () => {
-    findUniqueTaskMock.mockResolvedValue(
-      fakeTask({ claimedByUserId: "alice", reviewClaimedByAgentId: "agent-token-1" }),
-    );
     const count = await emitForceTransitionedSignal({
       taskId: "task-1",
       projectId: "proj-1",
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims({ claimedByUserId: "alice", reviewClaimedByAgentId: "agent-token-1" }),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(2);
@@ -116,13 +123,13 @@ describe("emitForceTransitionedSignal", () => {
   });
 
   it("emits zero signals when task has neither claimant nor reviewer", async () => {
-    findUniqueTaskMock.mockResolvedValue(fakeTask());
     const count = await emitForceTransitionedSignal({
       taskId: "task-1",
       projectId: "proj-1",
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims(),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(0);
@@ -130,22 +137,19 @@ describe("emitForceTransitionedSignal", () => {
   });
 
   it("deduplicates when the same user is both claimant and reviewer", async () => {
-    findUniqueTaskMock.mockResolvedValue(
-      fakeTask({ claimedByUserId: "alice", reviewClaimedByUserId: "alice" }),
-    );
     const count = await emitForceTransitionedSignal({
       taskId: "task-1",
       projectId: "proj-1",
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims({ claimedByUserId: "alice", reviewClaimedByUserId: "alice" }),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(1);
   });
 
   it("includes forceReason and forcedRules in the signal context", async () => {
-    findUniqueTaskMock.mockResolvedValue(fakeTask({ claimedByUserId: "alice" }));
     await emitForceTransitionedSignal({
       taskId: "task-1",
       projectId: "proj-1",
@@ -153,6 +157,7 @@ describe("emitForceTransitionedSignal", () => {
       to: "done",
       forcedRules: ["ciGreen", "prMerged"],
       forceReason: "hot-fix: CI flake on unrelated infra",
+      claimsBeforeWrite: claims({ claimedByUserId: "alice" }),
       forcedByUserId: "admin-1",
     });
     const call = createSignalMock.mock.calls[0]?.[0] as {
@@ -185,15 +190,13 @@ describe("emitForceTransitionedSignal", () => {
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims(),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(0);
   });
 
   it("returns count of successful writes when one recipient fails mid-loop", async () => {
-    findUniqueTaskMock.mockResolvedValue(
-      fakeTask({ claimedByUserId: "alice", reviewClaimedByUserId: "bob" }),
-    );
     createSignalMock
       .mockResolvedValueOnce({})
       .mockRejectedValueOnce(new Error("unique constraint violation"));
@@ -204,6 +207,7 @@ describe("emitForceTransitionedSignal", () => {
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims({ claimedByUserId: "alice", reviewClaimedByUserId: "bob" }),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(1);
@@ -219,9 +223,6 @@ describe("emitForceTransitionedSignal", () => {
   });
 
   it("returns 0 and logs per recipient when all signal writes fail", async () => {
-    findUniqueTaskMock.mockResolvedValue(
-      fakeTask({ claimedByUserId: "alice", reviewClaimedByUserId: "bob" }),
-    );
     createSignalMock.mockRejectedValue(new Error("db down"));
     const errSpy = vi.spyOn(logger, "error").mockImplementation(() => logger);
     const count = await emitForceTransitionedSignal({
@@ -230,6 +231,7 @@ describe("emitForceTransitionedSignal", () => {
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims({ claimedByUserId: "alice", reviewClaimedByUserId: "bob" }),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(0);
@@ -246,6 +248,7 @@ describe("emitForceTransitionedSignal", () => {
       from: "review",
       to: "done",
       forcedRules: ["ciGreen"],
+      claimsBeforeWrite: claims(),
       forcedByUserId: "admin-1",
     });
     expect(count).toBe(0);
