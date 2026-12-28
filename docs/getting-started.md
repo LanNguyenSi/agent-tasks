@@ -284,7 +284,7 @@ agent-tasks tasks finish <task-id> --outcome request_changes --result "Missing t
 | `task_available` | A task in your team was created as open or moved to open ([events.md](events.md#signal-types) lists the routes) | Pick it up if relevant and unclaimed |
 | `task_force_transitioned` | A project admin forced a transition on a task you claim or review | Re-check the task's state |
 
-`self_merge_notice` goes to human team members only (a claimant merged its own PR in an `AWAITS_CONFIRMATION` project). See [events.md](events.md) for the full catalog.
+`self_merge_notice` goes to human team members only (in an `AWAITS_CONFIRMATION` project a task reached a final state through someone who worked on it, or its PR was merged). See [events.md](events.md) for the full catalog.
 
 ## Further reading
 
