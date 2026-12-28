@@ -20,7 +20,10 @@ so keep a copy of it off the host as well
 **The repo ships [`scripts/backup.sh`](#the-backup-script)**, which writes
 both as a pair and checks the newest one. It ships no scheduled job and no
 off-host copy: installing the cron job and copying the pairs off the host
-are the operator's responsibility.
+are the operator's responsibility. Retention removes pairs by age alone: it
+knows about your copies only once the copy job confirms them, and from the
+first confirmation on it removes no date whose copy is not confirmed
+([the Off-host confirmations bullet](#the-backup-script)).
 
 All commands below run from the deployment directory on the production
 host, where `docker-compose.prod.yml` and its `.env` live.
@@ -82,7 +85,45 @@ file from its own path, so it can be started from any directory.
   `KEEP_DAYS` days back are removed (a dump or an archive that is alone for
   its date too), except the newest complete pair. Files with other names are
   never touched. Retention trusts the clock of the host: a run with a clock
-  far ahead removes every older pair.
+  far ahead removes every older pair. Retention itself knows nothing about
+  off-host copies: as long as neither a confirmation file of the next bullet
+  nor the record of them that the script writes itself
+  (`.offhost-confirmed`) is in `BACKUP_DIR`, an old pair is deleted the moment
+  it is older than `KEEP_DAYS`, whether or not a copy of it stands on another
+  host.
+- **Off-host confirmations**: to tell the script that the pair of a date has
+  been copied, create the plain file `offhost-YYYY-MM-DD` in `BACKUP_DIR`
+  after the copy is verified ([step 3](#3-copy-both-off-the-host) gives the
+  command; the content of the file is not read). Create it only for the
+  script's own `db-<date>.sql` and `uploads-<date>.tgz`, never for a copy of a
+  `manual-` or `pre-change-` file. From the first such file on,
+  retention removes a date older than `KEEP_DAYS` only when that file names
+  it, says on stderr which dates it kept and why, and removes the file of a
+  date once both files of its pair are gone. That confirmations are in use is remembered in
+  `.offhost-confirmed`, a file the script writes itself and keeps after the
+  last confirmation has gone with its pair, so the scheme cannot switch itself
+  off again. To end it, stop the copy job from creating the files, then remove
+  `.offhost-confirmed` and all `offhost-*` files in `BACKUP_DIR`: from the
+  next run on every old pair is removed by age again, copied or not. If the
+  script cannot write `.offhost-confirmed`, it still writes the new pair,
+  removes no old pair and exits 1; a confirmation of the new date is then
+  renamed to `offhost-0000-00-00` instead of removed, so that the next run
+  still knows that confirmations are in use. `--check` does not report this
+  state, because the new pair is there: watch the exit code or the log of the
+  backup run. A new dump removes the confirmation of its own date before the
+  new pair is in place, so a pair is never confirmed for a copy of files it no
+  longer holds; the copy job creates the file again once it has verified the
+  new copy. Only that exact name as a plain file confirms anything: a name
+  that only resembles it (`offhost-2001-1-1`, `offhost-2001-01-01.sql`, a
+  hidden or prefixed spelling), and such a name when it is a directory or a
+  symbolic link, has no effect, and the files of that date are removed as if
+  it were not there. The rule is the same for an incomplete pair or a half
+  that stands alone: it stays until its date is confirmed or you remove it
+  yourself. The cost of a copy job that stops working is therefore growth and
+  not loss: the pairs it no longer confirms stay on the host, and the free
+  space check above refuses new dumps once the disk runs out of the room they
+  take, and no new backup is written until you make room ([Disk
+  hygiene](#disk-hygiene)).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -96,7 +137,7 @@ An empty value means the default.
 | Exit code | Backup run | `--check` |
 |---|---|---|
 | 0 | the pair is written | the newest pair is complete and recent enough |
-| 1 | the backup failed, another run holds the lock, the file system has too little free space, or an old pair could not be removed | not used |
+| 1 | the backup failed, another run holds the lock, the file system has too little free space, an old pair or a confirmation file could not be removed, or the confirmation record could not be written (the new pair is written then, no old pair is removed) | not used |
 | 2 | usage or setup error | usage or setup error |
 | 4 | not used | no pair, or the newest one is incomplete, older than the limit or dated in the future |
 
@@ -139,7 +180,14 @@ mails to root where mail is set up; where it is not, hook the exit code into
 a monitor.
 
 Keep the off-host copies of step 3 at least as long as the pairs on the
-host; the off-host copy is the one that survives the loss of the host.
+host; the off-host copy is the one that survives the loss of the host. A copy
+job that stops working shows up differently depending on those
+confirmations ([the Off-host confirmations bullet of the backup
+script](#the-backup-script)): with them in use, the pairs that are no longer
+confirmed stay, disk use grows, and the run finally refuses with the free
+space check (exit 1, nothing written, in the log of the first cron line
+above); without them the same broken job loses every pair that reaches
+`KEEP_DAYS`, because nothing on the host says the copy exists.
 
 Two checks cover two different questions:
 
@@ -276,14 +324,46 @@ files.)
 
 A backup that only exists on the production host is not a backup. Copy
 both artifacts and verify the copies arrived. Copy only a pair whose steps
-1 and 2 both finished; never copy a `.partial` file. For a pair made by hand,
-put `manual-` in front of both names:
+1 and 2 both finished; never copy a `.partial` file. The block copies the
+script's own pair of a date. For a pair made by hand (steps 1 and 2), set
+`P=manual-`: it is then copied and verified the same way, and no `offhost-`
+file is created, because that file would confirm the script's own pair of the
+date, which this run did not copy. Run it after the backup of that date has
+finished and never at the same time as `backup.sh`:
 
 ```bash
-scp -p "$BACKUP_DIR"/db-YYYY-MM-DD.sql "$BACKUP_DIR"/uploads-YYYY-MM-DD.tgz \
-  ops@<backup-host>:/backups/
-ssh ops@<backup-host> 'ls -l /backups'
+(
+  D=YYYY-MM-DD
+  P= # manual- for a pair made by hand
+  scp -p "$BACKUP_DIR/${P}db-$D.sql" "$BACKUP_DIR/${P}uploads-$D.tgz" \
+    ops@<backup-host>:/backups/ \
+    || { echo "$(date '+%F %T') copy FAILED: scp exited non-zero, no offhost- file was created" >&2; exit 1; }
+  remote="$(ssh ops@<backup-host> "cd /backups && sha256sum ${P}db-$D.sql ${P}uploads-$D.tgz")" \
+    || { echo "$(date '+%F %T') copy NOT VERIFIED: no checksums from the backup host, no offhost- file was created" >&2; exit 1; }
+  [ -n "$remote" ] \
+    && [ "$remote" = "$(cd "$BACKUP_DIR" && sha256sum "${P}db-$D.sql" "${P}uploads-$D.tgz")" ] \
+    || { echo "$(date '+%F %T') copy NOT VERIFIED: the checksums differ or are missing, no offhost- file was created" >&2; exit 1; }
+  if [ -z "$P" ]; then : >"$BACKUP_DIR/offhost-$D"; fi
+)
 ```
+
+The last line is what tells the backup script that the pair of that date may
+be deleted by age ([the Off-host confirmations
+bullet](#the-backup-script)): the file is created only when the checksums of
+the two copies on the backup host equal those of the two files here, taken
+after the copy, and never by a failed step. Both hosts need `sha256sum`. One
+gap remains: a `backup.sh` run that replaces a file after the block has hashed
+it here and before the file is created is not noticed, so keep the two apart
+in time. The content of the `offhost-` file is not read. `offhost-` names
+belong to this scheme, and a name that only resembles one is ignored by the
+script. In a `BACKUP_DIR` where no confirmation was ever used, a pair you copy
+by hand without creating the file is still deleted by age; once confirmations
+are in use it stays until you create the file. Files the script does not name
+(`manual-*`, `pre-change-*`) are never removed by retention, so they need no
+confirmation.
+The block is a subshell: pasted into an interactive shell, a failure ends the
+block with a non-zero status and does not close your shell; inside a script
+with `set -e` that status stops the script.
 
 Keep two more things off the host, because a restore on a new host needs
 them and neither artifact holds them:
@@ -773,7 +853,17 @@ run the script again; `BACKUP_MIN_FREE_MB` moves only the floor, never
 the demand for twice the newest pair. When only the newest complete pair is
 left and twice it no longer fits, deleting old pairs and lowering the floor
 do not help: what to do then is the "Free space" bullet of
-[The backup script](#the-backup-script).
+[The backup script](#the-backup-script). A run that keeps refusing with an
+unchanged disk is the sign of the other failure: once off-host confirmations
+are in use and a copy job stops confirming, no old pair is removed, so the
+pairs pile up until this same check stops new dumps. No old pair is lost that
+way, but from then on **no new backup is written**, and repairing the copy job
+alone does not change that: retention runs only after a successful dump, so
+even pairs that are confirmed by then stay. Repair the copy job, then delete
+old pairs by hand that have their `offhost-YYYY-MM-DD` file (for any other,
+run [step 3](#3-copy-both-off-the-host) first), remove each file together with
+its pair, and run the script again; until a run succeeds there is no new
+backup.
 
 ## Related
 
