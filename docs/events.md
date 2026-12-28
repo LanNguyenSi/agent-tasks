@@ -101,7 +101,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 | `github.pr_merged` | Server-side PR merge |
 | `github.pr_merge_failed` | Merge call returned an error from GitHub |
 | `github.pr_commented` | Server-side PR comment |
-| `github.pr_create_conflict` | One server-side PR create operation saw a remote proof that disagrees with the proof already stored for it (a `POST` or a later `READ` reported another pull request, source repository, head or base than the one on record). The operation keeps its stored proof and its state, which can be pending or already `COMPLETED`; later calls for it answer `202` with `grounding_github_create_conflict`, and the task gets a comment. No `actorId`; the row carries the operation's task and project and the payload `{ actorType: 'system_observation', operationId, source, priorState, original, conflicting, observedAt }` (`source` is `POST` or `READ`, `original` and `conflicting` are the two proofs) |
+| `github.pr_create_conflict` | One server-side PR create operation saw a remote proof that disagrees with the proof already stored for it (a `POST` or a later `READ` reported another pull request, source repository, head branch or base branch than the one on record). The operation keeps its stored proof and its state, which can be pending or already `COMPLETED`; later calls for it answer `202` with `grounding_github_create_conflict`, and the task gets a comment. No `actorId`; the row carries the operation's task and project and the payload `{ actorType: 'system_observation', operationId, source, priorState, original, conflicting, observedAt }` (`source` is `POST` or `READ`, `original` and `conflicting` are the two proofs) |
 
 ### Signal delivery
 
