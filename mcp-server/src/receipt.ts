@@ -534,16 +534,12 @@ export interface MergeResponse {
 
 // task_merge: no `transition` field. The route admits both `review` and an
 // idempotent `done` retry as valid starting states (tasks.ts ~lines
-// 3697-3700), and `alreadyMerged` describes the GitHub PR's own merge
-// state (github-merge.ts ~lines 158-161), not whether a DB transition
-// happened on THIS call: a PR merged out-of-band via the GitHub UI can
-// leave the task at `review`, and a subsequent task_merge call both gets
-// `alreadyMerged: true` from GitHub AND performs a real review→done
-// transition in the DB. Keying `transition` off `alreadyMerged` would
-// therefore report a fabricated transition in that case (and a missing one
-// on the true idempotent retry, where it happens to be correct by
-// coincidence). `task.status` alone reports the outcome; it needs no
-// inference.
+// 3697-3700), and `alreadyMerged` does not tell them apart. Outside
+// Grounding the answer is always false; with Grounding it is true when the
+// pull request was merged before the dispatch, and such a call can still
+// perform the review→done transition in the DB (a PR merged through the
+// GitHub UI can leave the task at `review`). `task.status` alone reports
+// the outcome; it needs no inference.
 export function receiptForMerge(response: MergeResponse): Receipt | MergeResponse {
   if (!hasTaskId(response)) return response;
   return buildReceipt({

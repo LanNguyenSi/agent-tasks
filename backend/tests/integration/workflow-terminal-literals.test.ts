@@ -608,7 +608,12 @@ describe("POST /tasks/:id/finish on a custom vocabulary", () => {
         reviewClaimedByUserId: reviewerId,
         reviewClaimedAt: new Date(),
       });
+      // What the mocked merge check needs and reads: a delegation and a merged pull request.
+      const { findDelegationUser } = await import("../../src/services/github-delegation.js");
+      vi.mocked(findDelegationUser).mockResolvedValueOnce({ userId: authorId, login: "delegate", githubAccessToken: `ghp_${randomUUID()}` });
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ head: { sha: "a".repeat(40) }, state: "closed", merged: true, merge_commit_sha: "merged-earlier" }), { status: 200 }));
       const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true });
+      vi.unstubAllGlobals();
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ kind: "work", targetStatus: "shipped", autoMergeSha: "merged-earlier" });
       expect(await row(taskId)).toMatchObject({ status: "shipped", ...NO_CLAIMS });

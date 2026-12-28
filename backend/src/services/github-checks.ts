@@ -86,6 +86,8 @@ export interface PullResponse {
   head: { sha: string };
   state: "open" | "closed";
   merged: boolean;
+  /** The merge commit once `merged` is true; before that GitHub names a test merge. */
+  merge_commit_sha?: string | null;
 }
 
 // ── Caches ──────────────────────────────────────────────────────────────────
@@ -381,6 +383,9 @@ async function githubGet<T>(path: string, token: string): Promise<T> {
  * a malformed GitHub response propagates `undefined` into downstream
  * cache keys and URLs, producing stable-but-wrong cache entries.
  *
+ * With `afterMerge`, a cached answer counts only when it says merged: one that
+ * does not is from before the merge, so GitHub is asked again.
+ *
  * Throws `GithubChecksError` on any API failure.
  */
 export async function fetchPullRequest(
@@ -388,11 +393,12 @@ export async function fetchPullRequest(
   repo: string,
   prNumber: number,
   token: string,
+  { afterMerge = false }: { afterMerge?: boolean } = {},
 ): Promise<PullResponse> {
   const key = await prCacheKey(token, owner, repo, prNumber);
   const cache = await prCache();
   const cached = await cache.get(key);
-  if (cached) return cached;
+  if (cached && (cached.merged || !afterMerge)) return cached;
 
   const pull = await githubGet<PullResponse>(
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,

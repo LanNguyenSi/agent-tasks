@@ -138,7 +138,7 @@ import {
   type MergeReservation,
 } from "../services/task-merge-reservation.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
-import { clearPinOnReopen, clearReviewPin, readApprovalPin, readReviewPin } from "../services/review-pin.js";
+import { clearPinOnReopen, clearReviewPin, readApprovalPin, readMergeCommit, readReviewPin } from "../services/review-pin.js";
 import { emitForceTransitionedSignal } from "../services/force-transition-signal.js";
 import {
   recordWorkActors,
@@ -4131,6 +4131,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       });
       if (postCheck.failed.length === 0) {
         // PR is merged on GitHub — complete the transition without re-calling merge.
+        // The stored commit may be of a pull request the task had before, so
+        // only the one GitHub names for the linked one is recorded.
+        const mergedAs = await readMergeCommit(task, delegate?.githubAccessToken ?? null);
         // Compare-and-swap, same as the review-finish write above.
         // The PR is already merged, so a lost race completes against the
         // webhook-moved row or answers the merged-but-changed 409.
@@ -4141,12 +4144,14 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           {
             status: recoveredStatus,
             ...clearAllClaims,
-            ...(await readApprovalPin(task, actor, task.autoMergeSha)),
+            ...(await readApprovalPin(task, actor)),
+            // Set here: under a review lock there is no record that carries it.
+            autoMergeSha: mergedAs,
             ...(result !== undefined ? { result } : {}),
           },
           recoveredStatus,
           taskInclude,
-          { sha: task.autoMergeSha, via: "task_finish_auto_merge_recovery" },
+          { sha: mergedAs, via: "task_finish_auto_merge_recovery" },
         );
         if (!recoveredWrite.ok) return recoveredWrite.response;
         const recovered = recoveredWrite.task;
@@ -4162,7 +4167,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
             soloMode: task.project.soloMode,
             requireDistinctReviewer: task.project.requireDistinctReviewer,
           },
-          mergeSha: task.autoMergeSha,
+          mergeSha: mergedAs,
           via: "task_finish_auto_merge",
         });
         void logAuditEvent({
@@ -4172,7 +4177,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           taskId: task.id,
           payload: { from: task.status, to: recoveredStatus, actorType: actor.type, via: "task_finish", recovery: true },
         });
-        return c.json({ kind: "work", task: recovered, targetStatus: recoveredStatus, autoMergeSha: task.autoMergeSha });
+        return c.json({ kind: "work", task: recovered, targetStatus: recoveredStatus, autoMergeSha: mergedAs });
       }
       // PR not yet merged despite having autoMergeSha — fall through to
       // the normal merge path (GitHub answers a repeated merge with its commit).
