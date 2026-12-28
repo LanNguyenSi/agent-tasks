@@ -1,14 +1,14 @@
 /**
  * Force-transition signal service.
  *
- * Emitted when an admin bypasses one or more `requires` gates on a task
- * transition (`POST /tasks/:id/transition {force: true}`). Without this,
+ * Emitted when an admin bypasses one or more gates (`requires` rules, the
+ * distinct-reviewer gate) on a task transition (`POST /tasks/:id/transition {force: true}`). Without this,
  * the only trail is an audit-log row nobody reads — and gates are
  * meant to be explicit, not advisory.
  *
- * Recipients:
- *  - the task's current claimant (human OR agent, whichever is set)
- *  - the task's current reviewer (human OR agent, whichever is set, if any)
+ * Recipients, as the task had them before the transition was written:
+ *  - the claimant (human OR agent, whichever is set)
+ *  - the reviewer (human OR agent, whichever is set, if any)
  *
  * Explicitly NOT notified:
  *  - team admins other than the forcing admin — would be noisy for
@@ -21,7 +21,7 @@
  * they happen to also be the claimant or reviewer — to avoid self-noise.
  */
 
-import type { Signal } from "@prisma/client";
+import type { Signal, Task } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import {
   insertSignalRow,
@@ -37,6 +37,14 @@ export interface ForceTransitionSignalInput {
   to: string;
   forcedRules: string[];
   forceReason?: string | null;
+  /**
+   * The claim columns as they were before the transition: the write clears
+   * them on a terminal target, so the row read afterwards names nobody.
+   */
+  claimsBeforeWrite: Pick<
+    Task,
+    "claimedByUserId" | "claimedByAgentId" | "reviewClaimedByUserId" | "reviewClaimedByAgentId"
+  >;
   /** User who forced the transition (always a human — agents can't force). */
   forcedByUserId: string;
 }
@@ -86,23 +94,24 @@ export async function emitForceTransitionedSignal(
       { recipientUserId?: string; recipientAgentId?: string }
     >();
 
-    if (task.claimedByUserId && task.claimedByUserId !== input.forcedByUserId) {
-      targets.set(`u:${task.claimedByUserId}`, { recipientUserId: task.claimedByUserId });
+    const claims = input.claimsBeforeWrite;
+    if (claims.claimedByUserId && claims.claimedByUserId !== input.forcedByUserId) {
+      targets.set(`u:${claims.claimedByUserId}`, { recipientUserId: claims.claimedByUserId });
     }
-    if (task.claimedByAgentId) {
-      targets.set(`a:${task.claimedByAgentId}`, { recipientAgentId: task.claimedByAgentId });
+    if (claims.claimedByAgentId) {
+      targets.set(`a:${claims.claimedByAgentId}`, { recipientAgentId: claims.claimedByAgentId });
     }
     if (
-      task.reviewClaimedByUserId &&
-      task.reviewClaimedByUserId !== input.forcedByUserId
+      claims.reviewClaimedByUserId &&
+      claims.reviewClaimedByUserId !== input.forcedByUserId
     ) {
-      targets.set(`u:${task.reviewClaimedByUserId}`, {
-        recipientUserId: task.reviewClaimedByUserId,
+      targets.set(`u:${claims.reviewClaimedByUserId}`, {
+        recipientUserId: claims.reviewClaimedByUserId,
       });
     }
-    if (task.reviewClaimedByAgentId) {
-      targets.set(`a:${task.reviewClaimedByAgentId}`, {
-        recipientAgentId: task.reviewClaimedByAgentId,
+    if (claims.reviewClaimedByAgentId) {
+      targets.set(`a:${claims.reviewClaimedByAgentId}`, {
+        recipientAgentId: claims.reviewClaimedByAgentId,
       });
     }
 

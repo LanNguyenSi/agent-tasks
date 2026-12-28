@@ -159,6 +159,7 @@ import {
   effectiveDeliverableRepo,
   isForeignDeliverable,
   checkTaskStatusForMerge,
+  GateCode,
 } from "../services/gates/index.js";
 import { SCOPES } from "../services/scopes.js";
 import { bodyLimit } from "hono/body-limit";
@@ -660,11 +661,12 @@ export const agentUpdateTaskSchema = z.object({
 const transitionSchema = z.object({
   status: z.string().min(1),
   // When set, bypasses workflow precondition checks (branchPresent, prPresent,
-  // …) — but not the transition existence / required-role checks. Only team
-  // admins may set this, and every forced transition writes an audit event
-  // with the bypassed rules.
+  // …) and the distinct-reviewer gate, but not the transition existence /
+  // required-role checks. Only team admins may set this; a forced transition
+  // that skips a gate writes an audit event naming what it skipped.
   force: z.boolean().optional(),
-  // Optional justification surfaced in the audit payload when force=true.
+  // Justification for force=true, surfaced in the audit payload and the signal.
+  // Required when the forced transition skips a gate.
   forceReason: z.string().max(500).optional(),
 });
 /** The validator input a handler sees for a route that validates its JSON body with `schema`. */
@@ -8169,7 +8171,9 @@ taskRouter.post(
 
     const { status, force, forceReason } = c.req.valid("json");
     const previousStatus = task.status;
-    let forcedRules: TransitionRule[] = [];
+    // What a forced transition skips. A non-empty list is what marks the move
+    // as forced, asks for a reason and sends the force signal.
+    const bypassedGates: Array<TransitionRule | GateCode.DistinctReviewer> = [];
 
     // Force-transitions are admin-only, independent of whether the workflow
     // preconditions would have tripped. Previously the admin check was
@@ -8342,11 +8346,14 @@ taskRouter.post(
     // Distinct-reviewer gate, for every move into a terminal state. Opt-in per
     // project (default off for backward compatibility). Evaluated BEFORE the precondition rules so that a
     // rejected self-review does not trigger a GitHub round-trip (ciGreen /
-    // prMerged checks). force=true is an admin-only escape hatch and is
-    // already verified at the top of the handler.
-    if (isTerminalState(effectiveDef, status) && !force) {
+    // prMerged checks). force=true is an admin-only escape hatch, already
+    // verified at the top of the handler: it passes a refusal of this gate,
+    // which then counts as bypassed.
+    if (isTerminalState(effectiveDef, status)) {
       const gate = checkReviewApprovalGate(task, actor, task.project);
-      if (!gate.allowed) {
+      if (!gate.allowed && force) {
+        bypassedGates.push(GateCode.DistinctReviewer);
+      } else if (!gate.allowed) {
         void logAuditEvent({
           action: "task.review_rejected_self_reviewer",
           actorId: actor.type === "human" ? actor.userId : undefined,
@@ -8430,13 +8437,23 @@ taskRouter.post(
         );
       }
       // force=true + admin already verified at the top of the handler.
-      forcedRules = failed;
+      bypassedGates.push(...failed);
     }
 
     if (unknown.length > 0) {
       logger.warn(
         { component: "workflow", taskId: task.id, fromStatus: task.status, toStatus: status, unknown },
         "task transition references unknown rules",
+      );
+    }
+
+    if (bypassedGates.length > 0 && !forceReason?.trim()) {
+      return c.json(
+        {
+          error: "bad_request",
+          message: `forceReason is required: this forced transition bypasses ${bypassedGates.join(", ")}`,
+        },
+        400,
       );
     }
 
@@ -8522,7 +8539,7 @@ taskRouter.post(
     }
 
     void logAuditEvent({
-      action: forcedRules.length > 0 ? "task.transitioned.forced" : "task.transitioned",
+      action: bypassedGates.length > 0 ? "task.transitioned.forced" : "task.transitioned",
       actorId: actor.type === "human" ? actor.userId : undefined,
       projectId: task.projectId,
       taskId: task.id,
@@ -8530,8 +8547,8 @@ taskRouter.post(
         from: previousStatus,
         to: status,
         actorType: actor.type,
-        ...(forcedRules.length > 0
-          ? { forcedRules, forceReason: forceReason ?? null }
+        ...(bypassedGates.length > 0
+          ? { forcedRules: bypassedGates, forceReason }
           : {}),
         ...(transitionSkippedGates.length > 0
           ? { skippedGates: transitionSkippedGates }
@@ -8549,18 +8566,20 @@ taskRouter.post(
     }
 
     // Notify the task's claimant and active reviewer when an admin has
-    // bypassed one or more gates. Sent even when `forceReason` is empty
-    // so the override is visible without reading the audit log. Safe to
-    // fire before review-signal emission below because signals are
-    // independent.
-    if (forcedRules.length > 0 && actor.type === "human") {
+    // bypassed one or more gates, so the override is visible without reading
+    // the audit log. The claims come from the row as read before the write,
+    // which the compare-and-swap held to: the write clears them on a terminal
+    // target. Safe to fire before review-signal emission below because
+    // signals are independent.
+    if (bypassedGates.length > 0 && actor.type === "human") {
       void emitForceTransitionedSignal({
         taskId: task.id,
         projectId: task.projectId,
         from: previousStatus,
         to: status,
-        forcedRules,
-        forceReason: forceReason ?? null,
+        forcedRules: bypassedGates,
+        forceReason,
+        claimsBeforeWrite: task,
         forcedByUserId: actor.userId,
       });
     }

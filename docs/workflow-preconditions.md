@@ -378,17 +378,26 @@ Rules:
   `PROJECT_ADMIN` granted through a project share invite. Team HumanMembers
   and Reviewers, and `PROJECT_CONTRIBUTOR` or `PROJECT_VIEWER` members,
   cannot force.
-- The transition existence and `requiredRole` checks still apply — `force`
-  only bypasses the `requires` preconditions, not the whole workflow.
-- Every forced transition writes an audit event with action
-  `task.transitioned.forced`, payload containing the list of bypassed rules
-  and the (optional) `forceReason`, so forced transitions are
-  reconstructible from the audit log.
-- A `task_force_transitioned` signal is emitted to the task's current
-  claimant and reviewer (both human and agent, deduplicated, excluding
-  the forcing admin). Agents polling the inbox see the override on the
-  next poll so they can re-fetch the task instead of acting on stale
-  state. See [signal-payload-design.md](signal-payload-design.md) for
+- The transition existence and `requiredRole` checks still apply. `force`
+  only bypasses the `requires` preconditions and, on a move into a terminal
+  state under `REQUIRES_DISTINCT_REVIEWER`, the distinct-reviewer gate, not
+  the whole workflow.
+- A forced transition that skips at least one of these writes an audit event
+  with action `task.transitioned.forced`. Its `forcedRules` names everything
+  skipped (the unmet rules, and `distinct_reviewer` for the reviewer gate),
+  next to `forceReason`.
+- Such a transition needs a `forceReason` that is not blank. Without one the
+  answer is `400 bad_request`, naming the field and the skipped gates, and
+  nothing is written. A forced transition that skips nothing needs no reason,
+  is recorded as `task.transitioned` and sends no signal.
+- A transition that skipped a gate emits a `task_force_transitioned` signal to
+  the claimant and reviewer the task had before it, also when it cleared their
+  claims (both human and agent, deduplicated, excluding the forcing admin).
+  Agents polling the inbox see the override on the next poll so they can
+  re-fetch the task instead of acting on stale state.
+- A task enrolled in Grounding takes its own route: there every forced
+  transition needs a reason, is recorded as `task.transitioned.forced` and is
+  signalled. See [signal-payload-design.md](signal-payload-design.md) for
   the payload shape.
 
 ### Forcing a transition from the UI
