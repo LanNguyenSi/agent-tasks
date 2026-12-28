@@ -261,23 +261,9 @@ export type AuditAction =
   | "task.github.observed"
   | "project.grounding.context_mutated"
   // One configured GitHub PR-create operation whose remote proof disagrees with
-  // the proof already stored for it (`POST` or a later `READ` saw another pull
-  // request). The operation keeps its stored proof and its pending state; the
-  // row records the disagreement and the caller answers 202
-  // `grounding_github_create_conflict`. Payload `{ actorType:
-  // "system_observation", operationId, source, priorState, original, conflicting,
-  // observedAt }` on the operation's task and project, with no `actorId`.
+  // the proof already stored for it. The operation keeps its stored proof and
+  // its state (pending or already COMPLETED); see docs/events.md for the payload.
   | "github.pr_create_conflict";
-
-/**
- * Compile-time membership check for an action literal handed to a direct
- * `auditLog.create` (a write inside another service's transaction, where the
- * row cannot go through `logAuditEvent`'s error swallowing): the literal must
- * be an `AuditAction`, so the catalog of docs/events.md cannot drift from an
- * action the backend actually writes. Use it as
- * `action: AuditActionMember<"a.b" | "c.d">` or `action: "a.b" satisfies AuditAction`.
- */
-export type AuditActionMember<A extends AuditAction> = A;
 
 export interface AuditPayload {
   [key: string]: unknown;
@@ -316,7 +302,7 @@ export async function logAuditEvent(opts: {
   try {
     await prisma.auditLog.create({
       data: {
-        action: opts.action,
+        action: opts.action satisfies AuditAction,
         actorId: opts.actorId ?? null,
         projectId: opts.projectId ?? null,
         taskId: opts.taskId ?? null,
@@ -364,12 +350,12 @@ export async function getAuditLogs(opts: {
 /** Mandatory decision audit: failure aborts the caller's transaction. */
 export async function logGroundingDecision(db: Prisma.TransactionClient, input: {
   taskId: string; projectId: string; actorType: string; actorId: string; operationId: string;
-  action: AuditActionMember<"task.grounding.completed" | "task.grounding.overridden" | "task.grounding.disposed" | "task.grounding.cancelled" | "task.grounding.merge_guard_consumed">;
+  action: Extract<AuditAction, "task.grounding.completed" | "task.grounding.overridden" | "task.grounding.disposed" | "task.grounding.cancelled" | "task.grounding.merge_guard_consumed">;
   decision: Prisma.InputJsonValue;
 }) {
   await db.auditLog.create({ data: {
     taskId: input.taskId, projectId: input.projectId,
-    actorId: input.actorType === "human" ? input.actorId : null, action: input.action,
+    actorId: input.actorType === "human" ? input.actorId : null, action: input.action satisfies AuditAction,
     payload: { operationId: input.operationId, actorType: input.actorType, actorId: input.actorId, decision: input.decision },
   } });
 }

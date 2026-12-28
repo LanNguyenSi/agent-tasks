@@ -39,18 +39,18 @@ function unionMembers(file: string, typeName: string): string[] {
   if (start < 0) throw new Error(`no \`export type ${typeName} =\` found in ${path.relative(REPO_ROOT, file)}`);
   const members: string[] = [];
   for (const line of lines.slice(start + 1)) {
-    const trimmed = line.trim();
+    const trimmed = line.trim().replace(/\s*\/\/.*$/, "");
     const member = /^\|\s*"([^"]+)"\s*;?$/.exec(trimmed);
     if (member) {
       members.push(member[1]!);
-      if (trimmed.endsWith(";")) break;
+      if (trimmed.endsWith(";")) return members;
       continue;
     }
     // Comments and blank lines sit between members; anything else ends the union.
-    if (trimmed === "" || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
+    if (trimmed === "" || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
     break;
   }
-  return members;
+  throw new Error(`the ${typeName} union in ${path.relative(REPO_ROOT, file)} does not end at a member with \`;\`, the parser is broken`);
 }
 
 interface DocTable {
@@ -125,15 +125,14 @@ const AUDIT_ACTIONS = unionMembers(AUDIT_SRC, "AuditAction");
 const SIGNAL_TYPES = unionMembers(SIGNAL_SRC, "SignalType");
 const DOCUMENTED_ACTIONS = firstColumnSpans(EVENTS_TABLES, ["Action", "Event"]);
 const DOCUMENTED_SIGNAL_TYPES = firstColumnSpans(EVENTS_TABLES, ["Type"]);
-// A scope is a whole backticked span of the form `word:word`, so a span that
-// merely mentions one (`` `Token missing scope: tasks:transition` ``) is not it.
-// The prose of the section repeats a scope as often as it needs to, so the list
-// is deduplicated here; a scope named nowhere is what the comparison below is for.
-const DOCUMENTED_SCOPES = [
-  ...new Set(
-    backtickedSpans(section(fs.readFileSync(AGENT_WORKFLOW_DOC, "utf8"), "## Authentication")).filter((span) => /^[a-z]+:[a-z_]+$/.test(span)),
-  ),
-];
+// The section declares its scopes on the lines that open with a bold group name
+// (`**Task scopes:** ...`). The prose below repeats some of them, so only those
+// lines count, and only spans that are a whole scope (`word:word`).
+const DOCUMENTED_SCOPES = section(fs.readFileSync(AGENT_WORKFLOW_DOC, "utf8"), "## Authentication")
+  .split("\n")
+  .filter((line) => /^\*\*[^*]*\bscopes?\b[^*]*\*\*/.test(line))
+  .flatMap(backtickedSpans)
+  .filter((span) => /^[a-z]+:[a-z_]+$/.test(span));
 
 /** The body of every `auditLog.create({ ... })` call of a source file. */
 function auditCreateBodies(text: string): string[] {
@@ -160,23 +159,22 @@ function sourceFiles(dir: string): string[] {
 }
 
 /**
- * Every action written straight into `auditLog.create` anywhere in the backend:
- * a row written inside another service's transaction, where it cannot go through
- * `logAuditEvent` (which swallows errors). The `action:` value is read as one
- * fragment up to the next comma, so a conditional or a `satisfies` clause is
- * followed too; a value that is a variable (`opts.action`, `input.action`,
- * `audit.action`) names no literal and is checked by the compiler instead.
+ * The direct `auditLog.create` calls of the backend whose action is not checked
+ * by the compiler. Prisma types the column as a string, so a literal or a
+ * variable is only held to the union by `satisfies AuditAction` at the write.
  */
-function directlyWrittenActions(): { file: string; action: string }[] {
-  const found: { file: string; action: string }[] = [];
+function uncheckedAuditWrites(): { total: number; unchecked: string[] } {
+  const unchecked: string[] = [];
+  let total = 0;
   for (const file of sourceFiles(path.join(REPO_ROOT, "backend/src")).sort()) {
     for (const body of auditCreateBodies(fs.readFileSync(file, "utf8"))) {
-      for (const value of body.matchAll(/\baction:\s*([^,]*)/g)) {
-        for (const literal of value[1]!.matchAll(/"([^"]*)"/g)) found.push({ file: path.relative(REPO_ROOT, file), action: literal[1]! });
+      total++;
+      if (!/\baction: (?:\([^()]*\)|"[^"]*"|[\w.]+) satisfies AuditAction\b/.test(body)) {
+        unchecked.push(`${path.relative(REPO_ROOT, file)}: ${body.replace(/\s+/g, " ").slice(0, 160)}`);
       }
     }
   }
-  return found;
+  return { total, unchecked };
 }
 
 function diff(label: string, code: string[], docs: string[], codeName: string, docsName: string): void {
@@ -199,13 +197,12 @@ describe("the event catalog of docs/events.md matches the code", () => {
   it("declares no duplicate AuditAction or SignalType member and no duplicate docs row", () => {
     // A union member listed twice is a silent no-op, and a docs row for an
     // action that already has one hides the row that should have been edited.
-    // The prose scope list of docs/agent-workflow.md is deduplicated above, so
-    // it is not in this check: repeating a scope in prose is normal.
     for (const [name, entries] of Object.entries({
       AuditAction: AUDIT_ACTIONS,
       SignalType: SIGNAL_TYPES,
       "docs/events.md audit actions": DOCUMENTED_ACTIONS,
       "docs/events.md signal types": DOCUMENTED_SIGNAL_TYPES,
+      "docs/agent-workflow.md scopes": DOCUMENTED_SCOPES,
     })) {
       const seen = new Set<string>();
       const duplicates = entries.filter((entry) => (seen.has(entry) ? true : (seen.add(entry), false)));
@@ -225,20 +222,9 @@ describe("the event catalog of docs/events.md matches the code", () => {
     diff("token scope", [...ALL_SCOPES], DOCUMENTED_SCOPES, "ALL_SCOPES of backend/src/services/scopes.ts", "the Authentication section of docs/agent-workflow.md");
   });
 
-  it("writes only AuditAction members straight into an auditLog.create, wherever the write lives", () => {
-    // The compiler checks every such write of backend/src/services (a literal
-    // there carries `satisfies AuditAction` or a typed parameter). This covers
-    // the rest of the backend too, where a write may not be annotated: one that
-    // invents an action the catalog does not name fails here.
-    const written = directlyWrittenActions();
-    expect(written.length, `found only ${written.length} direct audit writes, the reader is broken`).toBeGreaterThan(10);
-    const catalog = new Set(AUDIT_ACTIONS);
-    const unknown = written.filter((entry) => !catalog.has(entry.action));
-    expect(
-      unknown,
-      `${unknown.length} audit ${unknown.length === 1 ? "write" : "writes"} use${unknown.length === 1 ? "s" : ""} an action the AuditAction union does not name: ${unknown
-        .map((entry) => `${entry.file} -> \`${entry.action}\``)
-        .join(", ")}`,
-    ).toEqual([]);
+  it("has the action of every direct auditLog.create checked against AuditAction by the compiler", () => {
+    const { total, unchecked } = uncheckedAuditWrites();
+    expect(total, `found only ${total} direct audit writes, the reader is broken`).toBeGreaterThan(10);
+    expect(unchecked, `add \`satisfies AuditAction\` to the action of: ${unchecked.join("; ")}`).toEqual([]);
   });
 });

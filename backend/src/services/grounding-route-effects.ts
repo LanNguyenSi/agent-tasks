@@ -11,7 +11,7 @@ import type { OperationRequest } from "./grounding-operations.js";
 import { isReviewState, isTerminalState } from "./default-workflow.js";
 import { canonicalGithubRepo, sameGithubPrUrl } from "./grounding-github-fence.js";
 import { advanceResponseFields, decideAdvance, GroundingAdvanceRefused } from "./task-advance.js";
-import type { AuditAction, AuditActionMember } from "./audit.js";
+import type { AuditAction } from "./audit.js";
 
 const text = z.string().max(32768);
 const contextSchema = z.object({
@@ -47,14 +47,6 @@ const planSchema = z.object({
   audits: z.array(z.object({ action: z.enum(["task.transitioned", "task.reviewed", "task.released", "task.auto_merged", "task.merged", "task.self_merge_notice_emitted", "task.foreign_pr_linked", "task.transitioned.forced", "task.backlog_discarded", "task.backlog_promoted", "task.backlog_demoted", "task.unabandoned", "task.created", "task.labels_changed", "task.deliverable_repo_changed"]), payload: z.record(z.string(), z.unknown()) }).strict()).max(10),
 }).strict();
 export type GroundingRoutePlan = z.infer<typeof planSchema>;
-
-/**
- * The `audits` enum above is the only set of actions a route plan may write, so
- * its literals are checked against `AuditAction` here: an action added to the
- * plan schema that the union of `audit.ts` (and therefore the catalog of
- * docs/events.md) does not name stops compiling.
- */
-export type GroundingRoutePlanAuditAction = AuditActionMember<GroundingRoutePlan["audits"][number]["action"]>;
 
 /** Compile only installed route behavior; transport data never supplies patches or recipients. */
 export async function buildGroundingRoutePlan(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, request: OperationRequest, decision: GroundingDecision, remote: boolean): Promise<GroundingRoutePlan | undefined> {

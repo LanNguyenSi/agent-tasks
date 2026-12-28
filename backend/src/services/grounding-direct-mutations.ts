@@ -76,7 +76,7 @@ export async function mutateDirectTask(client: PrismaClient, task: GroundingTask
       const record = setsPr ? recordWorkActors(fresh, actor) : {};
       const updated = Object.keys(data).length || record.workActors ? await db.task.update({ where: { id: task.id }, data: { ...data, ...record }, include: groundingRouteTaskInclude }) : await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });
       if (Object.keys(data).length) {
-        const audit = async (action: AuditAction, payload: Prisma.InputJsonObject) => db.auditLog.create({ data: { taskId: task.id, projectId: fresh.projectId, actorId: actor.type === "human" ? actor.userId : null, action, payload } });
+        const audit = async (action: AuditAction, payload: Prisma.InputJsonObject) => db.auditLog.create({ data: { taskId: task.id, projectId: fresh.projectId, actorId: actor.type === "human" ? actor.userId : null, action: action satisfies AuditAction, payload } });
         if (kind !== "patch") await audit(kind === "respec" ? "task.respec" : "task.pr_submitted", { actorType: actor.type, actorId: actor.type === "human" ? actor.userId : actor.tokenId, changes: Object.fromEntries(Object.keys(data).map(key => [key, { from: fresh[key as keyof GroundingTask], to: fields[key as keyof typeof fields] }])) as Prisma.InputJsonObject });
         if ("labels" in data) await audit("task.labels_changed", { from: fresh.labels, to: body.labels!, actorType: actor.type });
         if ("deliverableRepo" in data) await audit("task.deliverable_repo_changed", { from: fresh.deliverableRepo, to: body.deliverableRepo!, actorType: actor.type });
