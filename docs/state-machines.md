@@ -51,7 +51,7 @@ These run on every state-write path (transition, PATCH `{ status }`, `task_finis
 | Tier | Self-review (a move into `done` by someone who worked on the task) | Self-merge (`pull_requests_merge` / `task_merge` / `task_finish` by someone who worked on the task) | Side effect on success |
 |---|---|---|---|
 | `AUTONOMOUS` | allowed | allowed | none |
-| `AWAITS_CONFIRMATION` | allowed | allowed | `self_merge_notice` signal to every human team member |
+| `AWAITS_CONFIRMATION` | allowed | allowed | `self_merge_notice` signal to every human team member except the acting one, when a task ends without a distinct reviewer or its PR is merged through agent-tasks ([rules](signal-payload-design.md#self_merge_notice)); none when a GitHub webhook ends the task |
 | `REQUIRES_DISTINCT_REVIEWER` | rejected with `403 forbidden` (audit `task.review_rejected_self_reviewer`) | rejected with `403 self_merge_blocked` (audit `task.pr_merged.blocked_self_merge`) on a task the legacy handler serves (not enrolled in Grounding and outside the enforced Grounding scope; inside that scope a merge of an unenrolled task answers `409 grounding_enrollment_required`); on a task enrolled in Grounding (any Grounding cohort, including admin-migrated tasks), `403 forbidden` with the message `Self-merge is blocked: a distinct reviewer must merge` (no audit entry) | none |
 
 Under `REQUIRES_DISTINCT_REVIEWER` every unforced move into a terminal state runs the reviewer gate, also from `in_progress`; the edge exists in the workflow, and the gate refuses it without a review lock held by someone who did not work on the task. The `issues.closed` webhook is the one path that ends a task without it. Who counts as having worked on a task: [governance.md](governance.md#who-worked-on-a-task).

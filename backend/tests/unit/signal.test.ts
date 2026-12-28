@@ -316,13 +316,13 @@ describe("acknowledgeSignal", () => {
 });
 
 describe("acknowledgeSignalsForTask", () => {
-  it("acks every unacknowledged signal for the given task", async () => {
+  it("acks every unacknowledged signal for the given task, self_merge_notice excepted", async () => {
     mockSignalUpdateMany.mockResolvedValue({ count: 3 });
 
     const result = await acknowledgeSignalsForTask("task-42");
 
     expect(mockSignalUpdateMany).toHaveBeenCalledWith({
-      where: { taskId: "task-42", acknowledgedAt: null },
+      where: { taskId: "task-42", acknowledgedAt: null, type: { not: "self_merge_notice" } },
       data: { acknowledgedAt: expect.any(Date) },
     });
     expect(result).toEqual({ count: 3 });
@@ -336,7 +336,8 @@ describe("acknowledgeSignalsForTask", () => {
 
     expect(mockSignalUpdateMany).toHaveBeenCalledTimes(2);
     const [firstCall, secondCall] = mockSignalUpdateMany.mock.calls;
-    expect(firstCall[0].where).toEqual({ taskId: "task-42", acknowledgedAt: null });
-    expect(secondCall[0].where).toEqual({ taskId: "task-42", acknowledgedAt: null });
+    for (const [call] of [firstCall, secondCall]) {
+      expect(call.where).toEqual({ taskId: "task-42", acknowledgedAt: null, type: { not: "self_merge_notice" } });
+    }
   });
 });

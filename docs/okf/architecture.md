@@ -3,7 +3,7 @@ type: overview
 title: "agent-tasks system architecture"
 description: "Four independently-deployable components around one PostgreSQL store, with a stdio MCP surface as the agent entry point."
 tags: [architecture, backend, frontend, mcp, monorepo]
-timestamp: 2026-12-28T14:32:11Z
+timestamp: 2026-12-28T16:10:14Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -34,7 +34,7 @@ sources:
 
 npm workspaces monorepo (`package.json` workspaces: `backend`, `frontend`, `mcp-server`, `mcp-bridge`, `cli`). This doc covers the four deployables; `@agent-tasks/cli` is a fifth workspace, a REST CLI client that is not deployed and is described in `cli.md`.
 
-1. **backend** (`@agent-tasks/backend`), a Hono HTTP API (`backend/src/app.ts`, served via `@hono/node-server` in `backend/src/server.ts`), Prisma ORM against PostgreSQL. All API routes mount under `/api`; the Swagger UI page is the one exception, served at `/docs` (`backend/src/app.ts:150`, `backend/src/routes/docs.ts:2154`; see `backend.md`). Owns all state.
+1. **backend** (`@agent-tasks/backend`), a Hono HTTP API (`backend/src/app.ts`, served via `@hono/node-server` in `backend/src/server.ts`), Prisma ORM against PostgreSQL. All API routes mount under `/api`; the Swagger UI page is the one exception, served at `/docs` (`backend/src/app.ts:150`, `backend/src/routes/docs.ts:2171`; see `backend.md`). Owns all state.
 2. **frontend** (`@agent-tasks/frontend`), Next.js 15 app (`frontend/package.json` pins `next@^15`), the human-facing UI. Talks to the backend over HTTP; has a couple of its own `app/api/*` route handlers only for GitHub OAuth redirects (`frontend/src/app/api/auth/github/*`).
 3. **mcp-server** (`@agent-tasks/mcp-server`), stdio MCP server wrapping the backend REST API with a fixed `Authorization: Bearer` token. Published to npm. See `mcp-server.md`.
 4. **mcp-bridge** (`@agent-tasks/mcp-bridge`), a thin CLI wrapper around mcp-server that resolves the bearer token (env var, OS keychain, or file) before handing off to the same stdio runtime. See `mcp-bridge.md`.
@@ -100,7 +100,7 @@ before the GitHub merge call (`services/github-merge.ts:174`, shared by the
 GitHub merge route, task merge and the review, self-approve and work
 finishes; the merge reservation of `workflow-gates.md` is taken right after
 that check), and the legacy PR creator and commenter check the repository (and
-PR) they post to (`routes/github.ts:321`, `routes/github.ts:1046`). The check
+PR) they post to (`routes/github.ts:321`, `routes/github.ts:1049`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (`grounding-scope.ts:60`), an
 enforced repository, or a protected/`EXTERNAL_V1`/bound/held task's PR,
@@ -118,10 +118,10 @@ repository. Everything is read in one statement
 driven by the enrollment and hold tables (`grounding-scope.ts:71`). With
 configuration enabled the three legacy writes are sent with
 `redirect: "manual"` (`backend/src/services/github-merge.ts:206`, `backend/src/routes/github.ts:349`,
-`backend/src/routes/github.ts:1056`), and a GitHub redirect (a renamed or transferred
+`backend/src/routes/github.ts:1059`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
 followed (`grounding-scope.ts:152`, `services/github-merge.ts:239`,
-`routes/github.ts:364`, `routes/github.ts:1069`); the unconfigured app refuses a redirected PR create the same way and keeps
+`routes/github.ts:364`, `routes/github.ts:1072`); the unconfigured app refuses a redirected PR create the same way and keeps
 fetch's default redirect handling for the merge and the comment.
 `createApp` hands the check to every request (`backend/src/app.ts:50`,
 `backend/src/app.ts:62`); the unconfigured app hands none, so its handlers run

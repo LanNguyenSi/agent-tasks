@@ -872,11 +872,14 @@ githubRouter.post(
             return { status: 409, body: written.body };
           }
           await acknowledgeSignalsForTask(body.taskId);
-          void emitSelfMergeNoticeIfApplicable({
+          await emitSelfMergeNoticeIfApplicable({
             taskId: body.taskId,
             projectId: task.project.id,
             actor,
             project: task.project,
+            before: task,
+            to: mergedStatus,
+            definition,
             mergeSha: mergeResult.sha,
             via: "github_pr_merge",
           });

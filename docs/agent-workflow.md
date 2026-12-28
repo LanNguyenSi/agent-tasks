@@ -209,7 +209,7 @@ On projects whose `enforcementMode` is `BLOCK`, an agent claim (`task_start`, or
 Projects set `governanceMode` in the settings modal. Three values:
 
 - `REQUIRES_DISTINCT_REVIEWER` (legacy: `requireDistinctReviewer=true`) — every unforced move into a terminal state is an approval, from `in_progress` or `open` as much as from `review`. It is rejected if the actor worked on the task, if nobody is recorded as having worked on it, if no review lock is held, or if someone who worked on the task holds the lock. The same people cannot take the review claim or merge the PR. Who counts as having worked on a task, and what the mode asks of a workflow, is in [governance.md](governance.md#who-worked-on-a-task).
-- `AWAITS_CONFIRMATION` (legacy: both flags false) — self-approval is allowed, but every human on the team receives a `self_merge_notice` signal when the task reaches `done`. Async HITL.
+- `AWAITS_CONFIRMATION` (legacy: both flags false): self-approval is allowed, but every human on the team receives a `self_merge_notice` signal when a task ends without a distinct reviewer or its PR is merged through agent-tasks ([rules](signal-payload-design.md#self_merge_notice)). Async HITL.
 - `AUTONOMOUS` (legacy: `soloMode=true`) — no gates, no notifications.
 
 The legacy `requireDistinctReviewer` / `soloMode` boolean fields are still readable through the deprecation window; writes from clients that still send the old flags are server-side derived into `governanceMode`.
@@ -289,7 +289,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN_B" \
 
 On a finished task the claims are gone, so the check reads the recorded work actors: someone who worked on it is refused, someone else may merge or repeat the merge. If nobody is recorded, only a merge the task already has on record (`autoMergeSha`) can be repeated; otherwise the answer is the same `403 self_merge_blocked` with a message that names the ways out, and the audit row carries `reason: "no_work_actor"` (`"self_merge_blocked"` in the other case).
 
-`AUTONOMOUS` projects are exempt; `AWAITS_CONFIRMATION` projects permit self-merge and emit a `self_merge_notice` signal to the team's humans instead.
+`AUTONOMOUS` projects are exempt; `AWAITS_CONFIRMATION` projects permit self-approval and self-merge and emit a `self_merge_notice` signal to the team's humans instead.
 
 The self-merge gate also fires on `task_finish { outcome: "approve", autoMerge: true }` and on the legacy `POST /github/pull-requests/:n/merge` endpoint — all three merge paths share the rule via `services/review-gate.ts`.
 

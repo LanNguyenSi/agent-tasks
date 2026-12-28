@@ -65,7 +65,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 | `task.creator_abandoned` | The creating agent retired its own unclaimed `open` or `backlog` task via `POST /tasks/:id/creator-abandon` |
 | `task.unabandoned` | A project admin moved an `abandoned` task back to the workflow's initial state (`PATCH /tasks/:id`) |
 | `task.backlog_promoted` / `task.backlog_discarded` | Human `PATCH /tasks/:id` moved a `backlog` task to `open` (promote) or to `abandoned` (discard) |
-| `task.backlog_demoted` | Human `PATCH /tasks/:id` moved an unclaimed `open` task back to `backlog`; its pending signals are acknowledged |
+| `task.backlog_demoted` | Human `PATCH /tasks/:id` moved an unclaimed `open` task back to `backlog`; its pending signals are acknowledged (a `self_merge_notice` stays unread) |
 | `task.deliverable_repo_set` | Task created (single create or batch import) with a non-null `deliverableRepo`; only a human project admin can create with it |
 | `task.deliverable_repo_changed` | `deliverableRepo` set, changed or cleared via `PATCH /tasks/:id` |
 | `task.foreign_pr_linked` | A write path linked a `prUrl` while the task's effective deliverable repo differs from `project.githubRepo` |
@@ -75,7 +75,7 @@ Rows written before the sign-in route for project-pilot was removed can carry th
 | `task.merge_webhook_first` | Another writer (typically the system's own PR-merge webhook) already moved the task to its terminal status between the GitHub merge and the API's own status write; the write completed against that row (payload carries `via`, `mergeSha`, `status`, `actorType`, plus `priorStatus` and `priorStatusVersion` of the row the write completed against and `resultKept`, true when that row already had a result, which the write then did not overwrite) |
 | `task.merged_status_conflict` | The post-merge write lost (the status changed, or only a claim moved): the PR was merged but the API could not record it; nothing was written and the request answered 409 `merged_but_status_changed`, or `409 conflict` for `pr_changed` (payload carries `via`, `mergeSha`, `expectedFrom`, `targetStatus`, `currentStatus` as read after the last failed write, and `reason`: `status_changed`, `claim_moved`, `merge_in_progress` or `pr_changed`; `claim_moved` and `merge_in_progress` mean the status is as it was read, only a claim moved or another merge holds the task, and retrying the request is safe; `pr_changed` means the task names another pull request than the one the autoMerge recovery of `/finish` read the merge commit for, which answers `409 conflict` (`409 merge_in_progress` while a merge holds the task) instead) |
 | `task.pr_merged.blocked_self_merge` | Self-merge blocked by `REQUIRES_DISTINCT_REVIEWER` gate |
-| `task.self_merge_notice_emitted` | `AWAITS_CONFIRMATION` self-merge succeeded; `self_merge_notice` signal fanned out |
+| `task.self_merge_notice_emitted` | A task of an `AWAITS_CONFIRMATION` project ended and was reported; `self_merge_notice` signal fanned out |
 | `task.imported` | Batch import (`POST /api/projects/:projectId/tasks/import`, used by the CSV/Excel import dialog), one row per created task, backlog included; an item created as `open` can also get the `task.created` signal row above |
 | `task.grounding_gate.bypassed` | A debug-flavored task was finished on a project with `requireGroundingForDebug` off; records that the debug-grounding finish gate would have applied (no block, no override) |
 | `task.artifact.created` / `task.artifact.deleted` | Typed artifact lifecycle |
@@ -114,7 +114,7 @@ See [notification-webhooks.md](notification-webhooks.md#observability) for the p
 
 ## Signal types
 
-`Signal` rows are pull-based. One signal targets exactly one recipient (either `recipientUserId` or `recipientAgentId`). Acking sets `acknowledgedAt`. When a task lands in a terminal status, `acknowledgeSignalsForTask` bulk-acks every pending signal on that task (unconditional, all types) so reviewers do not see stale entries on tasks that already shipped.
+`Signal` rows are pull-based. One signal targets exactly one recipient (either `recipientUserId` or `recipientAgentId`). Acking sets `acknowledgedAt`. When a task lands in a terminal status, `acknowledgeSignalsForTask` bulk-acks every pending signal on that task except `self_merge_notice`, so reviewers do not see stale entries on tasks that already shipped. A `self_merge_notice` reports that the task ended, so it stays until its recipient acknowledges it.
 
 A separate `STALE_WHEN_DONE` constant suppresses two signal types (`review_needed`, `task_available`) from the `task_pickup` feed when the underlying task is already in `done`. This is a read-time filter, not an ack mechanism.
 
@@ -125,7 +125,7 @@ A separate `STALE_WHEN_DONE` constant suppresses two signal types (`review_neede
 | `changes_requested` | Reviewer transitions `review → in_progress` with comment | The task claimant | no | yes |
 | `task_approved` | Reviewer transitions `review → done` | The task claimant | no | yes |
 | `task_force_transitioned` | Admin used `force=true` on a transition and it skipped a gate (on a Grounding-enrolled task: every forced transition) | The claimant + the active reviewer the task had before the transition, not the forcing admin | no | yes |
-| `self_merge_notice` | `AWAITS_CONFIRMATION` self-merge landed on `done` | Every human team member (one signal each) | no | yes |
+| `self_merge_notice` | `AWAITS_CONFIRMATION`: a task reached a final state other than `abandoned` without a distinct reviewer, or its PR was merged through agent-tasks ([rules](signal-payload-design.md#self_merge_notice)). A GitHub webhook that ends a task sends none | Every human team member except the acting one (one signal each) | no | yes |
 
 Every emitted signal event is pushed via outbound webhook when the parent project has `notificationWebhookUrl` configured, as one POST per event: an event that writes one signal per recipient (such as `review_needed`) is still one POST, listing all its recipients. The push is best-effort with one retry; see [notification-webhooks.md](notification-webhooks.md) for the contract, payload shape, and HMAC verification.
 

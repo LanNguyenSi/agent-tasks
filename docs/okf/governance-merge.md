@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-28T15:04:59Z
+timestamp: 2026-12-28T16:10:14Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -49,8 +49,9 @@ who worked on a task from merging or approving it in
 terminal state is an approval, so this mode needs a review state in the workflow.
 With no known worker the review claim and the approval are refused (reason
 `no_work_actor`), and a merge is refused unless the task has an `autoMergeSha`.
-The `issues.closed` webhook below ends a task without these gates. `AWAITS_CONFIRMATION` allows self-merge and emits
-the existing notice; `AUTONOMOUS` allows self-merge. These gates are separate
+The `issues.closed` webhook below ends a task without these gates. `AWAITS_CONFIRMATION` allows self-approval and
+self-merge and sends `self_merge_notice` (see
+[signals](signals-and-notification-delivery.md)); `AUTONOMOUS` allows self-merge. These gates are separate
 from grounding evidence: an assessment or grounding-only override cannot grant
 missing project access, merge scope, delegation consent or workflow authority.
 
@@ -154,7 +155,7 @@ refuses),
 task merge, and the review, self-approve and work finishes (the work finish
 merges the number of the body PR URL when one is given). The legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:321`, `routes/github.ts:1046`). The check
+(`routes/github.ts:321`, `routes/github.ts:1049`). The check
 (`grounding-scope.ts:103`) refuses with `409 grounding_enrollment_required` a
 repository string that is not exactly canonical (surrounding whitespace, dot
 segment, percent-encoded name, owner containing `/`), an enforced repository,
@@ -176,10 +177,10 @@ ids from the enrollment and hold tables (`grounding-scope.ts:71`,
 `grounding-github-merge.ts:40`), and the boundary reads everything in one
 statement. With configuration enabled the three legacy writes go out with
 `redirect: "manual"` (`backend/src/services/github-merge.ts:206`, `backend/src/routes/github.ts:349`,
-`backend/src/routes/github.ts:1056`), and a GitHub redirect (a renamed or transferred
+`backend/src/routes/github.ts:1059`), and a GitHub redirect (a renamed or transferred
 repository) is answered with `409 github_redirect_refused` instead of being
 followed (`services/github-merge.ts:239`, `routes/github.ts:364`,
-`routes/github.ts:1069`). The configured GitHub create and merge
+`routes/github.ts:1072`). The configured GitHub create and merge
 routes check the caller's project access with the legacy rule right after the
 task lookup, before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:131`), so a caller without access gets the legacy

@@ -1799,7 +1799,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect(await rowOf(id)).toMatchObject({ status: "done", autoMergeSha: recorded });
     await vi.waitFor(() =>
       expect(logAuditEvent).toHaveBeenCalledWith(
-        expect.objectContaining({ action: "task.self_merge_notice_emitted", taskId: id, payload: expect.objectContaining({ mergeSha: recorded }) }),
+        expect.objectContaining({ action: "task.self_merge_notice_emitted", taskId: id, payload: expect.objectContaining({ mergeSha: recorded, via: "task_finish_auto_merge" }) }),
       ),
     );
     // The task is finished: a repeated call holds no claim and changes nothing.

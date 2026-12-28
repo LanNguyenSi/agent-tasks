@@ -13,7 +13,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
     task: { findUnique: prismaMocks.taskFindUnique },
     teamMember: { findMany: prismaMocks.teamMemberFindMany },
-    signal: { create: prismaMocks.signalCreate, createMany: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    signal: { create: prismaMocks.signalCreate, createMany: vi.fn(), findMany: vi.fn().mockResolvedValue([]), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     agentToken: { findUnique: prismaMocks.agentTokenFindUnique },
     user: { findUnique: prismaMocks.userFindUnique },
   },
@@ -24,7 +24,15 @@ vi.mock("../../src/services/audit.js", () => ({
 }));
 
 import { emitSelfMergeNoticeIfApplicable } from "../../src/services/self-merge-notice.js";
+import { defaultWorkflowDefinition } from "../../src/services/default-workflow.js";
 import { logger } from "../../src/lib/logger.js";
+
+/** A task in review that the agent holds, as read before the write that ends it. */
+const ENDING = {
+  before: { status: "review", workActors: [], claimedByUserId: null, claimedByAgentId: "agent-1" },
+  to: "done",
+  definition: defaultWorkflowDefinition(),
+};
 
 const agentActor: Actor = {
   type: "agent",
@@ -56,6 +64,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     prismaMocks.teamMemberFindMany.mockResolvedValue([{ userId: "u2" }]);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -71,6 +80,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     prismaMocks.teamMemberFindMany.mockResolvedValue([{ userId: "u2" }]);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -90,6 +100,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     ]);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -120,6 +131,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     );
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: humanActor,
@@ -138,6 +150,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     prismaMocks.teamMemberFindMany.mockResolvedValue([]);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -154,6 +167,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     prismaMocks.teamMemberFindMany.mockResolvedValue([{ userId: "u1" }]);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -171,6 +185,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     // Legacy flags say AUTONOMOUS (soloMode=true) but the enum says
     // AWAITS_CONFIRMATION — the enum must win.
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -190,6 +205,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     prismaMocks.teamMemberFindMany.mockResolvedValue([{ userId: "u1" }]);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -205,6 +221,23 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     expect(prismaMocks.signalCreate).not.toHaveBeenCalled();
   });
 
+  it("does not report a move from one final state to another", async () => {
+    prismaMocks.teamMemberFindMany.mockResolvedValue([{ userId: "u1" }]);
+
+    const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
+      before: { ...ENDING.before, status: "done" },
+      taskId: "task-1",
+      projectId: "proj-1",
+      actor: agentActor,
+      project: { soloMode: false, requireDistinctReviewer: false },
+      via: "task_transition",
+    });
+
+    expect(n).toBe(0);
+    expect(prismaMocks.signalCreate).not.toHaveBeenCalled();
+  });
+
   it("is best-effort: swallows internal errors and returns 0 instead of throwing", async () => {
     prismaMocks.teamMemberFindMany.mockRejectedValue(
       new Error("DB connection refused"),
@@ -212,6 +245,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => logger);
 
     const n = await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,
@@ -232,6 +266,7 @@ describe("emitSelfMergeNoticeIfApplicable", () => {
     prismaMocks.teamMemberFindMany.mockResolvedValue([{ userId: "u1" }]);
 
     await emitSelfMergeNoticeIfApplicable({
+      ...ENDING,
       taskId: "task-1",
       projectId: "proj-1",
       actor: agentActor,

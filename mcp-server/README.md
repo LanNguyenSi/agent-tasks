@@ -263,9 +263,9 @@ the endpoint returns 403. If the project has `requireDistinctReviewer`
 enabled, the merge caller must not be the task's claimant — same rule
 the `/transition` and `/review` endpoints apply. To bypass the gate, a
 human project admin force-transitions the task to `done` in the web UI (or
-with `POST /api/tasks/:id/transition` and `force: true` from a human
-session). The agent then calls this tool, which accepts `done` as an entry
-state. An agent token cannot force a transition: `tasks_transition` with
+with `POST /api/tasks/:id/transition`, `force: true` and a `forceReason`
+from a human session). The agent then calls this tool, which accepts `done`
+as an entry state. An agent token cannot force a transition: `tasks_transition` with
 `force=true` answers 403.
 
 ## Transport

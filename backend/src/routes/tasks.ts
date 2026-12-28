@@ -3722,20 +3722,18 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
     if (outcome === "approve" && isTerminalState(effectiveDefinition, targetStatus)) {
       await acknowledgeSignalsForTask(task.id);
-      if (reviewAutoMergeSha !== null) {
-        void emitSelfMergeNoticeIfApplicable({
-          taskId: task.id,
-          projectId: task.projectId,
-          actor,
-          project: {
-            soloMode: task.project.soloMode,
-            requireDistinctReviewer: task.project.requireDistinctReviewer,
-          },
-          mergeSha: reviewAutoMergeSha,
-          via: "task_finish_auto_merge",
-        });
-      }
     }
+    await emitSelfMergeNoticeIfApplicable({
+      taskId: task.id,
+      projectId: task.projectId,
+      actor,
+      project: task.project,
+      before: task,
+      to: targetStatus,
+      definition: effectiveDefinition,
+      mergeSha: reviewAutoMergeSha,
+      via: reviewAutoMergeSha !== null ? "task_finish_auto_merge" : "task_finish",
+    });
 
     const actorId = actor.type === "human" ? actor.userId : actor.tokenId;
     void logAuditEvent({
@@ -4006,24 +4004,18 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
     if (selfApprOutcome === "approve" && isTerminalState(effectiveDefinition, selfApprTargetStatus)) {
       await acknowledgeSignalsForTask(task.id);
-      if (selfApprAutoMergeSha !== null) {
-        // Mirrors review-finish ~2181-2193: notify team members on AWAITS_CONFIRMATION
-        // projects that a self-merge happened. emitSelfMergeNoticeIfApplicable
-        // is a no-op for AUTONOMOUS projects.
-        void emitSelfMergeNoticeIfApplicable({
-          taskId: task.id,
-          projectId: task.projectId,
-          actor,
-          project: {
-            governanceMode: task.project.governanceMode,
-            soloMode: task.project.soloMode,
-            requireDistinctReviewer: task.project.requireDistinctReviewer,
-          },
-          mergeSha: selfApprAutoMergeSha,
-          via: "task_finish_auto_merge",
-        });
-      }
     }
+    await emitSelfMergeNoticeIfApplicable({
+      taskId: task.id,
+      projectId: task.projectId,
+      actor,
+      project: task.project,
+      before: task,
+      to: selfApprTargetStatus,
+      definition: effectiveDefinition,
+      mergeSha: selfApprAutoMergeSha,
+      via: selfApprAutoMergeSha !== null ? "task_finish_auto_merge" : "task_finish",
+    });
 
     const selfApprActorId = actor.type === "human" ? actor.userId : actor.tokenId;
     void logAuditEvent({
@@ -4182,14 +4174,14 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
         // Mid-flight recovery: the merge happened in a prior request that
         // never got to emit the notice. Emit it now so the human-visibility
         // path isn't skipped on retries.
-        void emitSelfMergeNoticeIfApplicable({
+        await emitSelfMergeNoticeIfApplicable({
           taskId: task.id,
           projectId: task.projectId,
           actor,
-          project: {
-            soloMode: task.project.soloMode,
-            requireDistinctReviewer: task.project.requireDistinctReviewer,
-          },
+          project: task.project,
+          before: task,
+          to: recoveredStatus,
+          definition: effectiveDefinition,
           mergeSha: recovered.autoMergeSha,
           via: "task_finish_auto_merge",
         });
@@ -4443,25 +4435,18 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
   if (isTerminalState(effectiveDefinition, targetStatus)) {
     await acknowledgeSignalsForTask(task.id);
-    if (workAutoMergeSha !== null) {
-      // Currently only reachable from soloMode projects (work-finish
-      // autoMerge is gated on soloMode further up), so the helper will
-      // short-circuit. Kept as a symmetric call site with the other
-      // merge-to-done paths; if the soloMode gate is ever relaxed on the
-      // work-finish branch, the notice will fire automatically.
-      void emitSelfMergeNoticeIfApplicable({
-        taskId: task.id,
-        projectId: task.projectId,
-        actor,
-        project: {
-          soloMode: task.project.soloMode,
-          requireDistinctReviewer: task.project.requireDistinctReviewer,
-        },
-        mergeSha: workAutoMergeSha,
-        via: "task_finish_auto_merge",
-      });
-    }
   }
+  await emitSelfMergeNoticeIfApplicable({
+    taskId: task.id,
+    projectId: task.projectId,
+    actor,
+    project: task.project,
+    before: task,
+    to: targetStatus,
+    definition: effectiveDefinition,
+    mergeSha: workAutoMergeSha,
+    via: workAutoMergeSha !== null ? "task_finish_auto_merge" : "task_finish",
+  });
 
   void logAuditEvent({
     action: "task.transitioned",
@@ -5331,14 +5316,14 @@ taskRouter.post(
     const updated = mergeWrite.task;
 
     await acknowledgeSignalsForTask(task.id);
-    void emitSelfMergeNoticeIfApplicable({
+    await emitSelfMergeNoticeIfApplicable({
       taskId: task.id,
       projectId: task.projectId,
       actor,
-      project: {
-        soloMode: task.project.soloMode,
-        requireDistinctReviewer: task.project.requireDistinctReviewer,
-      },
+      project: task.project,
+      before: task,
+      to: mergedStatus,
+      definition: effectiveDefinition,
       mergeSha: mergeResult.sha,
       via: "task_merge",
     });
@@ -6298,6 +6283,19 @@ taskRouter.patch("/tasks/:id", async (c) => {
 
   if (isTerminalTransition) {
     await acknowledgeSignalsForTask(task.id);
+  }
+  // `statusDefinition` is resolved exactly when this call changes the status.
+  if (statusDefinition && body.status !== undefined) {
+    await emitSelfMergeNoticeIfApplicable({
+      taskId: task.id,
+      projectId: task.projectId,
+      actor,
+      project: task.project,
+      before: task,
+      to: body.status,
+      definition: statusDefinition,
+      via: "task_patch",
+    });
   }
 
   // A demoted task leaves the claimable pool, so every still-pending
@@ -8537,6 +8535,16 @@ taskRouter.post(
     if (isTerminal) {
       await acknowledgeSignalsForTask(task.id);
     }
+    await emitSelfMergeNoticeIfApplicable({
+      taskId: task.id,
+      projectId: task.projectId,
+      actor,
+      project: task.project,
+      before: task,
+      to: status,
+      definition: effectiveDef,
+      via: "task_transition",
+    });
 
     void logAuditEvent({
       action: bypassedGates.length > 0 ? "task.transitioned.forced" : "task.transitioned",
@@ -8736,6 +8744,16 @@ taskRouter.post(
     if (isTerminalState(effectiveDef, newStatus)) {
       await acknowledgeSignalsForTask(task.id);
     }
+    await emitSelfMergeNoticeIfApplicable({
+      taskId: task.id,
+      projectId: task.projectId,
+      actor,
+      project: task.project,
+      before: task,
+      to: newStatus,
+      definition: effectiveDef,
+      via: "task_review",
+    });
 
     void logAuditEvent({
       action: "task.reviewed",

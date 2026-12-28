@@ -5,6 +5,8 @@ import { isoDatetime } from "../lib/zod-formats.js";
 import type { Prisma, Signal } from "@prisma/client";
 import type { Actor } from "../types/auth.js";
 import { GovernanceMode, resolveGovernanceMode } from "../lib/governance-mode.js";
+import { selfMergeNoticeFor, type SelfMergeNoticeVia } from "./self-merge-notice.js";
+import { bulkAcknowledgeWhere } from "./signal.js";
 import { canonicalGroundingJson, GroundingAccessError, groundingWorkflow, mismatch, type GroundingTask } from "./grounding-context.js";
 import type { GroundingDecision } from "./grounding-completion.js";
 import type { OperationRequest } from "./grounding-operations.js";
@@ -20,6 +22,7 @@ const contextSchema = z.object({
   actor: z.object({ type: z.enum(["human", "agent"]), name: text }).strict(),
   reviewComment: text.optional(), assigneeName: text.optional(),
   forceTransition: z.object({ from: text, to: text, forcedRules: z.array(text), forceReason: text.nullable() }).strict().optional(),
+  via: z.string().max(64).optional(),
 }).strict();
 const mergeMethod = z.enum(["merge", "squash", "rebase"]).default("squash");
 const githubMergeBody = z.object({ taskId: z.guid(), owner: z.string().min(1), repo: z.string().min(1), merge_method: mergeMethod, idempotencyKey: z.string().min(1).max(128), prNumber: z.number().int().positive() }).strict();
@@ -128,13 +131,18 @@ export async function buildGroundingRoutePlan(db: Prisma.TransactionClient, task
   if (remote) {
     if (standaloneMerge) audit("task.merged", { via: kind === "github_merge" ? "github_pr_merge" : "task_merge", actorType: actor.type, ...(actor.type === "agent" ? { agentTokenId: actorId } : {}), mergeMethod: request.method });
     else audit("task.auto_merged", { mode: kind === "work_finish" ? "A" : kind === "self_approve_finish" ? "B_self_approve" : "B", mergeMethod: request.method, actorType: actor.type });
-    if (resolveGovernanceMode(task.project) === GovernanceMode.AWAITS_CONFIRMATION) {
-      const humans = await db.teamMember.findMany({ where: { teamId: task.project.teamId, ...(actor.type === "human" ? { userId: { not: actor.userId } } : {}) }, select: { userId: true }, orderBy: { userId: "asc" } });
-      for (const human of humans) plan.signals.push({ type: "self_merge_notice", recipientAgentId: null, recipientUserId: human.userId, context });
-      if (humans.length) audit("task.self_merge_notice_emitted", { via: kind === "task_merge" ? "task_merge" : "task_finish_auto_merge", actorType: actor.type, ...(actor.type === "agent" ? { agentTokenId: actorId } : { userId: actorId }), recipientCount: humans.length });
-    }
   }
+  const via = !remote ? "task_finish" : kind === "github_merge" ? "github_pr_merge" : kind === "task_merge" ? "task_merge" : "task_finish_auto_merge";
+  await planSelfMergeNotice(db, plan, task, actor, def, decision, via, context);
   return readGroundingRoutePlan(plan);
+}
+
+/** The notice to the team's humans, under the same rule as the task router (`selfMergeNoticeFor`). */
+async function planSelfMergeNotice(db: Prisma.TransactionClient, plan: GroundingRoutePlan, task: GroundingTask, actor: Actor, def: Parameters<typeof isTerminalState>[0], decision: GroundingDecision, via: SelfMergeNoticeVia, context: z.infer<typeof contextSchema>) {
+  if (!selfMergeNoticeFor({ before: task, to: decision.to, definition: def, actor, project: task.project, via })) return;
+  const humans = await db.teamMember.findMany({ where: { teamId: task.project.teamId, ...(actor.type === "human" ? { userId: { not: actor.userId } } : {}) }, select: { userId: true }, orderBy: { userId: "asc" } });
+  for (const human of humans) plan.signals.push({ type: "self_merge_notice", recipientAgentId: null, recipientUserId: human.userId, context: { ...context, via } });
+  if (humans.length) plan.audits.push({ action: "task.self_merge_notice_emitted", payload: { via, actorType: actor.type, ...(actor.type === "agent" ? { agentTokenId: actor.tokenId } : { userId: actor.userId }), recipientCount: humans.length } });
 }
 
 async function buildDirectPlan(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, request: OperationRequest, decision: GroundingDecision, remote: boolean): Promise<GroundingRoutePlan> {
@@ -188,6 +196,8 @@ async function buildDirectPlan(db: Prisma.TransactionClient, task: GroundingTask
     if (decision.data.deliverableRepo !== undefined) plan.audits.push({ action: "task.deliverable_repo_changed", payload: { from: task.deliverableRepo, to: decision.data.deliverableRepo, actorType: actor.type } });
   }
   if (decision.skippedRules.length) plan.response.skippedGates = decision.skippedRules;
+  const via = direct.descriptor.endpoint === "review" ? "task_review" : direct.descriptor.endpoint === "patch" ? "task_patch" : "task_transition";
+  await planSelfMergeNotice(db, plan, task, actor, resolved.def, decision, via, context);
   return readGroundingRoutePlan(plan);
 }
 
@@ -202,7 +212,7 @@ export async function applyGroundingRoutePlan(db: Prisma.TransactionClient, task
   const plan = readGroundingRoutePlan(decision.routePlan);
   if (plan.action !== decision.action || canonicalGroundingJson(plan.patch) !== canonicalGroundingJson(decision.data) || plan.remote !== Boolean(mergeCommitSha)) mismatch();
   if ((plan.kind === "task_merge" || plan.kind === "github_merge") && typeof plan.alreadyMerged !== "boolean") mismatch();
-  if (plan.acknowledge) await db.signal.updateMany({ where: { taskId: task.id, acknowledgedAt: null }, data: { acknowledgedAt: new Date() } });
+  if (plan.acknowledge) await db.signal.updateMany({ where: bulkAcknowledgeWhere(task.id), data: { acknowledgedAt: new Date() } });
   const signals: Signal[] = [];
   for (const signal of plan.signals) signals.push(await db.signal.create({ data: { ...signal, taskId: task.id, projectId: task.projectId, context: signal.context } }));
   for (const content of plan.comments) await db.comment.create({ data: { taskId: task.id, content,
@@ -212,7 +222,7 @@ export async function applyGroundingRoutePlan(db: Prisma.TransactionClient, task
     const payload = { ...audit.payload };
     if (audit.action === "task.auto_merged") payload.autoMergeSha = mergeCommitSha!;
     if (audit.action === "task.merged") { payload.sha = mergeCommitSha!; payload.alreadyMerged = plan.alreadyMerged!; }
-    if (audit.action === "task.self_merge_notice_emitted") payload.mergeSha = mergeCommitSha!;
+    if (audit.action === "task.self_merge_notice_emitted") payload.mergeSha = mergeCommitSha ?? null;
     await db.auditLog.create({ data: { taskId: task.id, projectId: task.projectId, actorId: actorType === "human" ? actorId : null, action: audit.action satisfies AuditAction, payload: payload as Prisma.InputJsonObject } });
   }
   const updated = await db.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude });

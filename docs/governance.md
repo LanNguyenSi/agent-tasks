@@ -44,7 +44,7 @@ The reverse move, **demote**, takes a task promoted by mistake from `open` back 
 - it applies to an `open` task with no work or review claim: it answers `409` while anyone holds a claim, and a `task_start` that claims first wins the race and makes the demote answer `409`,
 - from every status other than `open` it answers `400`, also when the project stores an older workflow definition with an edge into `backlog` or an initial state of `backlog`,
 - a grounding-enrolled task follows the same rules (`400` from a status other than `open`, `409` with the same message while a claim is held, including when a claim or status change lands after the request was read), and a successful demote is audited and acknowledges the signals the same way,
-- after a successful demote the task's pending signals are acknowledged, so they stop waking agents.
+- after a successful demote the task's pending signals are acknowledged, so they stop waking agents (a `self_merge_notice` to a human stays unread).
 
 Together with the confidence gate this closes the loop on agent-generated work: agents may propose tasks at any time, but nothing an agent wrote enters the claimable pool without a human decision. Full state chart in [docs/state-machines.md](state-machines.md).
 
@@ -81,7 +81,7 @@ Off by default. With `requireGroundingForDebug: true` on the project, finishing 
 | Mode | Behaviour on PR merge | Self-merge allowed? | Use case |
 |------|-----------------------|---------------------|----------|
 | `AUTONOMOUS` (formerly `soloMode: true`) | Task moves straight to `done`, no review state | Yes | Solo projects, agent demos, low-stakes batches |
-| `AWAITS_CONFIRMATION` (formerly `soloMode: false`, `requireDistinctReviewer: false`) | Task moves to `review`; emits `self_merge_notice` to humans on subsequent self-merge to `done` | Yes, but everyone gets a signal | Default for most teams |
+| `AWAITS_CONFIRMATION` (formerly `soloMode: false`, `requireDistinctReviewer: false`) | A merge moves the task to `review`; `self_merge_notice` goes to humans when a task ends without a distinct reviewer or its PR is merged through agent-tasks | Yes, but everyone gets a signal | Default for most teams |
 | `REQUIRES_DISTINCT_REVIEWER` (formerly `requireDistinctReviewer: true`) | Task moves to `review`; ending or merging a task takes someone who did not work on it, whatever state it is in | No | Regulated / two-person-rule contexts |
 
 See [docs/review-automation-policy.md](review-automation-policy.md) for the full rule set (a webhook merge picks the same target for default and custom workflows), and [docs/signal-payload-design.md](signal-payload-design.md) for the `self_merge_notice` signal schema.

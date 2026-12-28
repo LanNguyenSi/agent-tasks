@@ -10,7 +10,7 @@ The canonical v2 agent flow.
 2. Agent calls `task_start { taskId }`. The task moves to `in_progress` (audit `task.claimed`); the response carries the task, `expectedFinishState` and the gates on the finish edge.
 3. Agent does the work (branch, code, commit, push) and opens the PR (`gh pr create`, or `pull_requests_create` through GitHub delegation, which emits `github.pr_created`).
 4. Agent calls `task_submit_pr { taskId, branchName, prUrl, prNumber }`. Backend records the PR metadata on the task; no state transition. `task.pr_submitted`.
-5. Agent calls `task_finish { taskId, result }`. The task moves to the review state its current state has an edge to (`review` in the default workflow) and `review_needed` goes to eligible reviewers. In an `AUTONOMOUS` project the agent may pass `autoMerge: true` instead: the self-merge gate runs, the PR is merged and the task lands in `done`. Other modes reject `autoMerge` on a work claim with `403 autonomous_mode_required`; their merge follows review (case 3), and in `AWAITS_CONFIRMATION` a merge by the claimant sends `self_merge_notice` to every human team member.
+5. Agent calls `task_finish { taskId, result }`. The task moves to the review state its current state has an edge to (`review` in the default workflow) and `review_needed` goes to eligible reviewers. In an `AUTONOMOUS` project the agent may pass `autoMerge: true` instead: the self-merge gate runs, the PR is merged and the task lands in `done`. Other modes reject `autoMerge` on a work claim with `403 autonomous_mode_required`; their merge follows review (case 3), and in `AWAITS_CONFIRMATION` an approval of their own work, and a merge through agent-tasks, send `self_merge_notice` to the team's humans.
 
 ## 2. Human invites a collaborator into a single project
 
@@ -36,7 +36,7 @@ The per-project sharing path. Useful when you want a domain expert reviewing one
 
 1. Task `B` has a `blockedBy` edge to task `A` (via `TaskDependency`).
 2. Agent calls `task_pickup`. Backend skips `B` while `A` is neither `done` nor `abandoned`; `task_start` on `B` answers `409 blocked`.
-3. Once `A` reaches `done` (any merge path) or `abandoned`, a subsequent `task_pickup` may return `B`. When `A` lands in `done`, `acknowledgeSignalsForTask(A)` bulk-acks every pending signal on `A` so reviewers stop seeing stale entries.
+3. Once `A` reaches `done` (any merge path) or `abandoned`, a subsequent `task_pickup` may return `B`. When `A` lands in `done`, `acknowledgeSignalsForTask(A)` bulk-acks every pending signal on `A` except `self_merge_notice` so reviewers stop seeing stale entries.
 
 ## 5. Admin force-transition past a failed precondition
 
@@ -44,7 +44,7 @@ When a precondition rule (`ciGreen` / `prMerged`) fails closed because GitHub is
 
 1. Agent attempts `task_finish` to advance from `in_progress → done`. Rule `ciGreen` fails closed (GitHub API timeout). The transition is rejected.
 2. Team admin calls `POST /api/tasks/:id/transition { status: "done", force: true, forceReason: "CI offline, validated locally" }`.
-3. The bypass succeeds. Audit row `task.transitioned.forced` carries the `forceReason`. Signal `task_force_transitioned` lands in the inbox of the original claimant + active reviewer so the override is visible to everyone whose claim it touched.
+3. The bypass succeeds. Audit row `task.transitioned.forced` carries the `forceReason`. Signal `task_force_transitioned` lands in the inbox of the claimant + reviewer the task had before the transition so the override is visible to everyone whose claim it touched.
 4. Force from a non-admin returns `403 "Only team admins and project admins can force a transition"`, even when the precondition would have passed.
 
 ## 6. Agent token provisioning + GitHub delegation
