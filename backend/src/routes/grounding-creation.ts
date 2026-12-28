@@ -15,6 +15,7 @@ import { isReviewState, isTerminalState } from "../services/default-workflow.js"
 import { groundingRouteTaskInclude } from "../services/grounding-route-effects.js";
 import { directConfidence } from "../services/grounding-direct-mutations.js";
 import { GroundingReceiptVerificationError } from "../services/grounding-receipt.js";
+import type { AuditAction } from "../services/audit.js";
 
 /** Server-owned, explicit selection. No environment, project flag, metadata or other-task inference. */
 export type GroundingCreationPolicy = readonly { projectId: string; subjectMode: "TASK_SPEC" | "CODE_HEAD" }[];
@@ -93,8 +94,8 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           if (isReviewState(def, task.status) || isTerminalState(def, task.status)) throw new GroundingReceiptVerificationError("grounding_required");
           if (task.status !== "backlog" && !def.states.some(state => state.name === task.status)) throw new GroundingAccessError("bad_state", 409);
           await attempts.provisionInTransaction(tx, { taskId: task.id, projectId: project.id, subjectMode: selection.subjectMode });
-          await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, actorId: actor.type === "human" ? actor.userId : null, action: batch ? "task.imported" : "task.created", payload: { externalRef: body.externalRef ?? null, groundingCreationPolicy: "explicit_external_v1", subjectMode: selection.subjectMode, actorType: actor.type } } });
-          if (body.deliverableRepo) await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, actorId: actor.type === "human" ? actor.userId : null, action: "task.deliverable_repo_set", payload: { deliverableRepo: body.deliverableRepo, actorType: actor.type, via: batch ? "batch_import" : "create" } } });
+          await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, actorId: actor.type === "human" ? actor.userId : null, action: (batch ? "task.imported" : "task.created") satisfies AuditAction, payload: { externalRef: body.externalRef ?? null, groundingCreationPolicy: "explicit_external_v1", subjectMode: selection.subjectMode, actorType: actor.type } } });
+          if (body.deliverableRepo) await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, actorId: actor.type === "human" ? actor.userId : null, action: "task.deliverable_repo_set" satisfies AuditAction, payload: { deliverableRepo: body.deliverableRepo, actorType: actor.type, via: batch ? "batch_import" : "create" } } });
           const signals: Signal[] = [];
           // Claimable start = the workflow's initial state, not the literal `open`; an agent's
           // forced `backlog` never equals it, so an agent create still signals nothing.
@@ -103,7 +104,7 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
             const actorName = actor.type === "agent" ? (await tx.agentToken.findUnique({ where: { id: actor.tokenId }, select: { name: true } }))?.name ?? "Agent" : (await tx.user.findUnique({ where: { id: actor.userId }, select: { name: true } }))?.name ?? "Human";
             const context = { taskTitle: task.title, taskStatus: task.status, projectSlug: project.slug, projectName: project.name, branchName: task.branchName, prUrl: task.prUrl, prNumber: task.prNumber, actor: { type: actor.type, name: actorName } };
             for (const agent of agents) signals.push(await tx.signal.create({ data: { type: "task_available", taskId: task.id, projectId: project.id, recipientAgentId: agent.id, context } }));
-            if (agents.length) await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, action: "task.created", payload: { event: "task_available_signal", recipientCount: agents.length } } });
+            if (agents.length) await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, action: "task.created" satisfies AuditAction, payload: { event: "task_available_signal", recipientCount: agents.length } } });
           }
           return { task: await tx.task.findUniqueOrThrow({ where: { id: task.id }, include: groundingRouteTaskInclude }), confidence: directConfidence(task), signals };
           });

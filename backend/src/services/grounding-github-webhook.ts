@@ -18,6 +18,7 @@ import { createInitialStatus } from "./task-status-input.js";
 import { createTaskAvailableSignalsInTx } from "./task-signal.js";
 import { utcTimestampSql } from "./task-merge-reservation.js";
 import { maybeDeliverSignalWebhooks } from "./signal.js";
+import type { AuditAction } from "./audit.js";
 
 export class GroundingGithubWebhookError extends Error {
   constructor(readonly code: "grounding_webhook_invalid" | "grounding_webhook_conflict", readonly status: 400 | 409) { super(code); }
@@ -177,7 +178,7 @@ export class GroundingGithubWebhookService {
     const fact = await tx.groundingGithubObservation.create({ data: { deliveryId: event.deliveryId, taskId: match.task.id, operationId, repo: event.repo!, prNumber: issue ? null : event.number, issueNumber: issue ? event.number : null, event: event.kind, matchKind: match.strength, state: pending ? "PENDING" : "OBSERVED", reason, observedHeadSha: event.head ?? null } });
     const note = pending ? `; completion pending (${reason})` : reason === "reviewer_not_counted" ? "; not a counted reviewer, task not changed" : "";
     await tx.comment.create({ data: { taskId: match.task.id, content: `[webhook] ${event.kind} observed for ${event.repo} ${issue ? "issue" : "PR"} #${event.number}${note}. Delivery ${event.deliveryId}.` } });
-    await tx.auditLog.create({ data: { taskId: match.task.id, projectId: match.task.projectId, actorId: null, action: pending ? "task.grounding.external_pending" : "task.github.observed", payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, observationId: fact.id, event: event.kind, repo: event.repo, number: event.number, reason, matchKind: match.strength, operationId, ...(event.login ? { githubLogin: event.login } : {}) } } });
+    await tx.auditLog.create({ data: { taskId: match.task.id, projectId: match.task.projectId, actorId: null, action: (pending ? "task.grounding.external_pending" : "task.github.observed") satisfies AuditAction, payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, observationId: fact.id, event: event.kind, repo: event.repo, number: event.number, reason, matchKind: match.strength, operationId, ...(event.login ? { githubLogin: event.login } : {}) } } });
   }
 
   /**
@@ -191,7 +192,7 @@ export class GroundingGithubWebhookService {
   private async unmatchedMerge(tx: Prisma.TransactionClient, event: Event, reason: "no_project" | "no_task", projectIds: string[]) {
     logger.warn({ component: "grounding-github-webhook", event: "pr_merged_unmatched", repo: event.repo, prNumber: event.number, reason, deliveryId: event.deliveryId, ...(projectIds.length ? { projectIds } : {}) }, reason === "no_project" ? "merged pull request matched no project: the repo is not bound to any project" : "merged pull request matched no task of the bound projects");
     for (const projectId of projectIds.length ? projectIds : [null]) {
-      await tx.auditLog.create({ data: { projectId, taskId: null, actorId: null, action: "task.reviewed", payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, event: "pr_merged_unmatched", repo: event.repo, number: event.number, reason } } });
+      await tx.auditLog.create({ data: { projectId, taskId: null, actorId: null, action: "task.reviewed" satisfies AuditAction, payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, event: "pr_merged_unmatched", repo: event.repo, number: event.number, reason } } });
     }
   }
 
@@ -227,7 +228,7 @@ export class GroundingGithubWebhookService {
           if (!def.states.some(state => state.name === task.status)) throw new GroundingAccessError("bad_state", 409);
           await this.attempts!.provisionInTransaction(tx, { taskId: task.id, projectId: project.id, subjectMode: selected[0]!.subjectMode });
         }
-        await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, actorId: null, action: "task.created", payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, issue_number: event.number } } });
+        await tx.auditLog.create({ data: { projectId: project.id, taskId: task.id, actorId: null, action: "task.created" satisfies AuditAction, payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, issue_number: event.number } } });
         signals.push(...await createTaskAvailableSignalsInTx(tx, { task, project, actor: { type: "webhook", name: "GitHub" } }));
         changed++;
       }

@@ -12,7 +12,7 @@ receive and what guarantees you get.
 
 ## When it fires
 
-Every Signal event triggers one delivery. That covers all seven Signal
+Every Signal event triggers one delivery. That covers all six Signal
 types; see [events.md](events.md) and
 [signal-payload-design.md](signal-payload-design.md) for the catalog.
 
@@ -329,7 +329,7 @@ but a `failed`-row count spike is the metric to alert on.
   proxy as the URL if you need this. (A fan-out event is already one POST
   listing all its recipients; the receiver splits it if it wants per-recipient
   messages.)
-- Per-event-type opt-in — all seven types are delivered. Filter on
+- Per-event-type opt-in: all six types are delivered. Filter on
   `X-AgentTasks-Event` at the receiver.
 - Persistent DLQ / multi-attempt backoff — single retry only.
 - Inbound webhook acks (the receiver does NOT call back into agent-tasks
