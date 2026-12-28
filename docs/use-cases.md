@@ -36,7 +36,7 @@ The per-project sharing path. Useful when you want a domain expert reviewing one
 
 1. Task `B` has a `blockedBy` edge to task `A` (via `TaskDependency`).
 2. Agent calls `task_pickup`. Backend skips `B` while `A` is neither `done` nor `abandoned`; `task_start` on `B` answers `409 blocked`.
-3. Once `A` reaches `done` (any merge path) or `abandoned`, a subsequent `task_pickup` may return `B`. When `A` lands in `done`, `acknowledgeSignalsForTask(A)` bulk-acks every pending signal on `A` so reviewers stop seeing stale entries.
+3. Once `A` reaches `done` (any merge path) or `abandoned`, a subsequent `task_pickup` may return `B`. When `A` lands in `done`, `acknowledgeSignalsForTask(A)` bulk-acks every pending signal on `A` except `self_merge_notice` so reviewers stop seeing stale entries.
 
 ## 5. Admin force-transition past a failed precondition
 
