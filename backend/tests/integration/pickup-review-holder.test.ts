@@ -363,6 +363,8 @@ type StartRow = {
   defaults?: unknown[];
   /** The workflow the task is pinned to. */
   pinned?: unknown;
+  /** A workflow of the project that is neither its default nor pinned. */
+  other?: unknown;
   offered: boolean;
   /** What task_start answers on the task; absent where it cannot read the workflow. */
   start?: number;
@@ -370,6 +372,7 @@ type StartRow = {
 
 const START_ROWS: StartRow[] = [
   { name: "built-in workflow", offered: true, start: 200 },
+  { name: "a workflow that ends the task, neither default nor pinned", other: ALL_ENDING, offered: true, start: 200 },
   { name: "project default: every start edge ends the task", defaults: [ALL_ENDING], offered: false, start: 409 },
   { name: "project default: no start edge", defaults: [NO_START_EDGE], offered: false, start: 409 },
   { name: "project default: an ending edge listed before a working one", defaults: [definition("open>cancelled", "open>in_progress")], offered: true, start: 200 },
@@ -390,8 +393,9 @@ async function seedWorkflow(inProject: string, stored: unknown, isDefault: boole
 }
 
 describe("POST /tasks/pickup work pool and the start edges of a task's workflow", () => {
-  it.each(START_ROWS)("$name: offered $offered", async ({ defaults = [], pinned, offered, start: startStatus }) => {
+  it.each(START_ROWS)("$name: offered $offered", async ({ defaults = [], pinned, other: unused, offered, start: startStatus }) => {
     const subjectProject = await seedProject("AUTONOMOUS", false, true);
+    if (unused !== undefined) await seedWorkflow(subjectProject, unused, false);
     for (const [index, stored] of defaults.entries()) await seedWorkflow(subjectProject, stored, true, new Date(Date.UTC(2026, 0, index + 1)));
     const workflowId = pinned === undefined ? null : await seedWorkflow(subjectProject, pinned, false);
     const subject = await seedTask({ workflowId, createdAt: new Date("2026-01-01T00:00:00Z") }, subjectProject);

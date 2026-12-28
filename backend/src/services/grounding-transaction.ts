@@ -37,11 +37,18 @@ export function isConflictRetriesExhausted(error: unknown): boolean {
 }
 
 /**
+ * The longest wait before the first retry of a conflicted transaction; before
+ * the second retry it is twice as long. Writers that collided are likely to
+ * meet again when they all retry at once.
+ */
+const CONFLICT_RETRY_WAIT_MS = 100;
+
+/**
  * Runs `run` in one transaction, serializable unless the caller names another
  * isolation level (a caller that locks every row it decides from may run in
  * read committed and so wait for a competing writer instead of failing
- * against it). A conflict is retried up to three times; when all attempts
- * lose, and for any other database error, it ends as
+ * against it). A conflicted transaction runs at most three times, each repeat
+ * after a short random wait; when all attempts lose, and for any other database error, it ends as
  * `grounding_verification_unavailable` with the database error as its `cause`
  * (`isConflictRetriesExhausted` tells the first from the second).
  */
@@ -54,7 +61,11 @@ export async function groundingTransaction<T>(
     try { return await client.$transaction(run, { isolationLevel, maxWait: 10000, timeout: 20000 }); }
     catch (error) {
       if (error instanceof GroundingAccessError || error instanceof GroundingReceiptVerificationError || error instanceof GroundingDecisionError) throw error;
-      if (isTransactionConflict(error) && retry < 2) continue;
+      if (isTransactionConflict(error) && retry < 2) {
+        // Nothing is locked while waiting: the conflicted transaction was rolled back.
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * CONFLICT_RETRY_WAIT_MS * (retry + 1)));
+        continue;
+      }
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") mismatch();
       throw new GroundingReceiptVerificationError("grounding_verification_unavailable", undefined, { cause: error });
     }

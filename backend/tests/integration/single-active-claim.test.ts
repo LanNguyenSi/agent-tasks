@@ -311,6 +311,14 @@ describe("POST /tasks/:id/claim by a caller that holds a claim", () => {
   });
 });
 
+it("the test database has the index through which the rule reads review claims", async () => {
+  // Without it the rule reads every task in review, and review claims of
+  // different agents conflict. Too rarely with the retries to be shown by claims.
+  const indexes = await db.$queryRaw<{ indexdef: string }[]>`
+    SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'tasks'`;
+  expect(indexes.map((index) => index.indexdef)).toContainEqual(expect.stringContaining('("reviewClaimedByAgentId")'));
+});
+
 /** Gives a task a grounding operation that holds it until it ends. */
 async function reserve(taskId: string) {
   const operation = await db.groundingOperation.create({
