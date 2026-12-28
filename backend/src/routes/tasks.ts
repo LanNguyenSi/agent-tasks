@@ -129,6 +129,7 @@ import {
   reserveTaskForMerge,
   taskStatusCasWhere,
   taskStatusVersionWhere,
+  type LinkedPr,
 } from "../services/task-status-cas.js";
 import {
   isMergeReservationLive,
@@ -242,7 +243,9 @@ const CLAIM_RELEASE_LOST_CONFLICT_MESSAGE =
  * before this write (the merge cannot be undone): a lost race then still
  * completes when the system's own PR-merge webhook already moved the task to
  * the status this write targets, and otherwise answers a distinct 409 that
- * carries the merge sha and leaves an audit event for the operator. Without a
+ * carries the merge sha and leaves an audit event for the operator. A write
+ * bound to a pull request (`merge.linkedPr`) that finds another one on the task
+ * answers the plain 409, since the request sent again reads that one. Without a
  * merge a lost race is the plain "reload and retry" 409 and nothing is written;
  * `extraWhere` is a further condition of that write (a merge cannot be undone,
  * so it does not apply after one).
@@ -254,7 +257,7 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
   data: Prisma.TaskUncheckedUpdateManyInput,
   targetStatus: string,
   include: I,
-  merge: { sha: string | null; via: string } | null,
+  merge: { sha: string | null; via: string; linkedPr?: LinkedPr } | null,
   extraWhere?: Prisma.TaskWhereInput,
 ): Promise<
   | { ok: true; task: Prisma.TaskGetPayload<{ include: I }>; resultKept: boolean }
@@ -279,6 +282,9 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
     held && held.taskId === task.id ? held.reservation : null,
   );
   if (written.ok) return { ok: true, task: written.task, resultKept: written.resultKept };
+  if (written.prChanged) {
+    return { ok: false, response: await conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE) };
+  }
   return { ok: false, response: c.json(written.body, 409) };
 }
 
@@ -4151,7 +4157,12 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           },
           recoveredStatus,
           taskInclude,
-          { sha: mergedAs, via: "task_finish_auto_merge_recovery" },
+          {
+            sha: mergedAs,
+            via: "task_finish_auto_merge_recovery",
+            // The commit was read for this pull request; a relink since then ends in a 409.
+            linkedPr: { prNumber: task.prNumber, storedSha: task.autoMergeSha },
+          },
         );
         if (!recoveredWrite.ok) return recoveredWrite.response;
         const recovered = recoveredWrite.task;

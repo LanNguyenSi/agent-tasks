@@ -8,7 +8,7 @@ import { casUpdateTaskStatusAfterMerge, type TaskStatusCasSnapshot } from "../..
 
 // `result` is optional so a test can hand the function a row whose read
 // carried no result value at all (undefined rather than null).
-type Row = TaskStatusCasSnapshot & { result?: string | null };
+type Row = TaskStatusCasSnapshot & { result?: string | null; prNumber?: number; autoMergeSha?: string };
 
 /** The row as a read that carried no `result` value returns it. */
 function withoutResultValue(row: Row): Row {
@@ -60,6 +60,18 @@ describe("casUpdateTaskStatusAfterMerge", () => {
 
     expect(outcome).toEqual({ kind: "lost", currentStatus: "open", reason: "status_changed" });
     expect(reads()).toBe(2);
+  });
+
+  it("a write bound to a pull request binds every attempt, and a retry without a commit leaves one stored since", async () => {
+    const current = { ...BASE, status: "done", statusVersion: 4, prNumber: 2, autoMergeSha: "stored" };
+    const latest = { ...current, result: "theirs", autoMergeSha: "newer" };
+    const { db, updates, wheres } = fakeDb([current, latest, latest], [false, false, true]);
+
+    await casUpdateTaskStatusAfterMerge(db, BASE, { ...DATA, autoMergeSha: null }, "done", {}, null, { prNumber: 2, storedSha: "stored" });
+
+    expect(wheres.map((where) => where.prNumber)).toEqual([2, 2, 2]);
+    expect(updates[1]).toMatchObject({ autoMergeSha: null });
+    expect(updates[2]).not.toHaveProperty("autoMergeSha");
   });
 
   it("a row that vanished during the re-read is reported as unknown", async () => {

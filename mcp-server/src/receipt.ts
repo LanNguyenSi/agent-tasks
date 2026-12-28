@@ -395,7 +395,7 @@ export interface FinishResponse {
   task: BackendTask;
   targetStatus?: string;
   outcome?: string;
-  autoMergeSha?: string;
+  autoMergeSha?: string | null;
   skippedGates?: string[];
 }
 
@@ -532,9 +532,9 @@ export interface MergeResponse {
   alreadyMerged?: boolean;
 }
 
-// task_merge: no `transition` field. The route admits both `review` and an
-// idempotent `done` retry as valid starting states (tasks.ts ~lines
-// 3697-3700), and `alreadyMerged` does not tell them apart. Outside
+// task_merge: no `transition` field. `POST /tasks/:id/merge` admits both
+// `review` and an idempotent `done` retry as valid starting states, and
+// `alreadyMerged` does not tell them apart. Outside
 // Grounding the answer is always false; with Grounding it is true when the
 // pull request was merged before the dispatch, and such a call can still
 // perform the review→done transition in the DB (a PR merged through the
