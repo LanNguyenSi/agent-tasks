@@ -3,7 +3,7 @@ type: invariant
 title: "Claim model: task_pickup resolution order, backlog filtering, and single-active-claim"
 description: "Signals, then review, then open work, then idle; backlog is invisible to pickup; priority desc/createdAt asc; blockedBy filtering; one active claim per agent enforced in pickup, start, claim and review claim; pickup skips a task that cannot be started; status is an unconstrained free String; backlog tasks require human promotion before agent claim."
 tags: [claim, pickup, status, dependencies, backlog]
-timestamp: 2026-12-28T07:37:52Z
+timestamp: 2026-12-28T12:07:28Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/services/workflow-status-filter.ts
