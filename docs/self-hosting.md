@@ -333,7 +333,14 @@ when less is available than the larger of `BACKUP_MIN_FREE_MB` (default
 old pair, so when that happens free space on that file system first (see
 `docs/ops-backups.md`, "Disk hygiene") and run it again; when only the
 newest complete pair is left and twice it no longer fits, the "Free space"
-bullet of that document says what else helps. The check covers
+bullet of that document says what else helps. Retention removes a pair once it
+is older than `KEEP_DAYS` (default 14 days), and it knows nothing about your
+off-host copies: without them being confirmed, an old pair is deleted even when
+the copy job is broken. A copy job that creates the plain file
+`offhost-YYYY-MM-DD` in `BACKUP_DIR` after a verified copy changes that: from
+the first such file on, a date older than `KEEP_DAYS` is removed only when that
+file names it, the script says on stderr which dates it kept and why, and a new
+dump removes the confirmation of its own date first. The check covers
 this host only: copying the pairs off the host, together with the `.env`,
 stays a separate step. Details, settings and restore:
 [docs/ops-backups.md](ops-backups.md#the-backup-script).

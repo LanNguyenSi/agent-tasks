@@ -10,13 +10,28 @@
 #                         refused when it lies inside the checkout
 #   KEEP_DAYS             a successful run removes pairs older than this many
 #                         days (default 14, at least 1); the newest complete
-#                         pair always stays
+#                         pair always stays; once off-host confirmations are in
+#                         use (see below), only a confirmed date is removed
 #   BACKUP_MIN_FREE_MB    a dump starts only when the file system of BACKUP_DIR
 #                         has at least this many MB available (default 1024,
 #                         at least 0): needed space is the larger of this
 #                         floor and twice the newest complete pair; 0 turns
 #                         the floor off, not the check against that pair
 #   BACKUP_MAX_AGE_HOURS  --check only: maximum age of the newest pair (default 26)
+#
+# Off-host confirmations: retention itself knows nothing about off-host copies.
+# The copy job (docs/ops-backups.md, "Copy both off the host") confirms the
+# pair of a date by creating the plain file offhost-YYYY-MM-DD in BACKUP_DIR
+# once the copy is verified. From the first such file on, retention removes a
+# pair older than KEEP_DAYS only when that file names its date, says on stderr
+# which dates it kept and why, and removes a date's file together with its
+# pair. The fact that confirmations are in use is remembered in the file
+# .offhost-confirmed, which this script writes itself: the file of a date goes
+# with its pair, so it cannot be the only evidence. A new dump removes the file
+# of its own date before the new pair is in place. A name that only resembles
+# offhost-YYYY-MM-DD, and such a name when it is a directory or a symbolic
+# link, is no confirmation. Without any of these files retention removes old
+# pairs exactly as it did before they existed.
 #
 # Exit codes: 0 ok; 1 the backup failed; 2 usage or setup error;
 #             4 (--check only) no complete and recent enough pair.
@@ -72,6 +87,14 @@ pair_dates() {
     name="${name#*-}"
     echo "${name%.*}"
   done | sort -r -u
+}
+
+# Does the copy job confirm the pair of this date? Only the exact name
+# offhost-YYYY-MM-DD, and only as a plain file: a directory or a symbolic link
+# of that name is not a confirmation, nor is any name that only resembles it
+# (the caller's glob and the fixed prefix take care of the name).
+is_confirmed() { # <date>
+  [ -f "$dir/offhost-$1" ] && [ ! -L "$dir/offhost-$1" ]
 }
 
 # day number of a YYYY-MM-DD date: age arithmetic without GNU or BSD `date` options
@@ -278,8 +301,37 @@ docker run --rm --pull never --network none --log-driver none --user 0:0 \
 archive_complete "$lock/uploads.tgz" || fail "the uploads archive fails gzip -t"
 [ "$tar_status" -eq 0 ] || say "files changed while the uploads archive was written"
 
+# Is the retention below governed by off-host confirmations? The file this
+# script writes itself says so once it exists; otherwise the first plain
+# offhost-YYYY-MM-DD file seen here starts the scheme, and the fact is written
+# down at once: a later run has to know it even after that file has gone with
+# its pair. A name that only resembles it is not seen by this glob; a directory
+# or a symbolic link of that name is not a confirmation. When the file cannot
+# be written, no old pair is removed either.
+confirmed_file="$dir/.offhost-confirmed"
+offhost_mode=0
+if [ -e "$confirmed_file" ]; then
+  offhost_mode=1
+else
+  for f in "$dir"/offhost-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      printf '%s\n' 'off-host confirmations are in use: an old pair is removed only once offhost-<date> says its copy is verified' >"$confirmed_file" \
+        || fail "cannot write $confirmed_file, so no old pair can be judged: make $dir writable and run the script again"
+      offhost_mode=1
+      break
+    fi
+  done
+fi
+
 # Publish. A previous pair of the same day is set aside first: at no moment does
-# a new dump stand beside an old archive.
+# a new dump stand beside an old archive. The new pair is on this host only, so
+# the confirmation the copy job left for this date goes before the new pair is
+# in place; the copy job creates it again once it has verified the new copy. A
+# name of that shape which is no confirmation is left where it is.
+if is_confirmed "$today"; then
+  rm -f -- "$dir/offhost-$today" \
+    || fail "cannot remove the confirmation of $today: the new pair of that date must not stand under a confirmation of the old one"
+fi
 swapping=1
 [ ! -e "$db" ] || mv -- "$db" "$lock/previous-db-$today.sql" || fail "cannot set the previous dump aside"
 [ ! -e "$up" ] || mv -- "$up" "$lock/previous-uploads-$today.tgz" || fail "cannot set the previous archive aside"
@@ -291,13 +343,24 @@ say "wrote $db and $up"
 
 # Retention, only now that this run succeeded. The newest complete pair stays
 # whatever its age (a clock that jumped must not remove the last good backup).
+# Once confirmations are in use, a date older than KEEP_DAYS whose copy is not
+# confirmed stays too, and the reason is said on stderr: the copy job is broken
+# or missing, and the pairs pile up until the free space check stops new dumps.
 now_day="$(day_number "$(date +%F)")"
 newest_complete=""
 for day in $(pair_dates); do
   if [ -z "$newest_complete" ] && pair_problem "$day" >/dev/null; then
     newest_complete="$day"
   elif [ $((now_day - $(day_number "$day"))) -gt "$keep_days" ]; then
-    rm -f -- "$dir/db-$day.sql" "$dir/uploads-$day.tgz" \
+    if [ "$offhost_mode" = 1 ] && ! is_confirmed "$day"; then
+      say "kept the pair of $day (older than $keep_days days): its off-host copy is not confirmed; create $dir/offhost-$day once the copy is verified" >&2
+      continue
+    fi
+    old=("$dir/db-$day.sql" "$dir/uploads-$day.tgz")
+    if is_confirmed "$day"; then
+      old+=("$dir/offhost-$day")
+    fi
+    rm -f -- "${old[@]}" \
       || fail "the backup is written, but the old pair of $day was not removed"
     say "removed the pair of $day (older than $keep_days days)"
   fi

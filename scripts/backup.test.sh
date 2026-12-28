@@ -142,9 +142,12 @@ check() { # <name> <command...>: one assertion
 }
 
 # run <dir> [VAR=value ...] [-- argument ...]; sets rc and out. Runs from $RUN_CWD.
+# With RUN_ERR set to a file, stdout and stderr are kept apart as well: $out is
+# both (as always), $out1 is stdout only and $out2 is stderr only.
 RUN_CWD=/
 RUN_SCRIPT="$SCRIPT"
 RUN_PATH="$BIN:/usr/bin:/bin"
+RUN_ERR=""
 run() {
   local dir="$1"
   shift
@@ -163,7 +166,17 @@ run() {
   : >"$WORK/docker.log"
   echo "$TODAY" >"$WORK/clock"
   rc=0
-  out="$(cd "$RUN_CWD" && env -i "${vars[@]}" "$BASH" "$RUN_SCRIPT" "$@" 2>&1)" || rc=$?
+  out2=""
+  if [ -n "$RUN_ERR" ]; then
+    out="$(cd "$RUN_CWD" && env -i "${vars[@]}" "$BASH" "$RUN_SCRIPT" "$@" 2>"$RUN_ERR")" || rc=$?
+    out1="$out"
+    out2="$(cat "$RUN_ERR")"
+    out="$out
+$out2"
+  else
+    out="$(cd "$RUN_CWD" && env -i "${vars[@]}" "$BASH" "$RUN_SCRIPT" "$@" 2>&1)" || rc=$?
+    out1="$out"
+  fi
 }
 
 mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
@@ -186,6 +199,12 @@ age_file() {
   touch -t "$stamp" "$2"
 }
 says() { grep -F -- "$1" <<<"$out" >/dev/null; }
+says_err() { grep -F -- "$1" <<<"${out2:-}" >/dev/null; }
+no_says_out1() { ! grep -F -- "$1" <<<"${out1:-}" >/dev/null; }
+# the words of a listing in one order, so a table can state them in any order
+words_sorted() { tr ' ' '\n' <<<"$1" | grep . | LC_ALL=C sort | tr '\n' ' '; }
+# the file the copy job leaves once the pair of a date is verified off the host
+seed_marker() { : >"$1/offhost-$2"; }
 no_docker() { [ ! -s "$WORK/docker.log" ]; }
 # KiB of the pair of a date, per file rounded up: the same unit the check counts in
 pair_kb_of() { # <dir> <date>
@@ -477,6 +496,159 @@ for keep in abc -1 0 1.5 14d 1000000 ' 3'; do
   check "KEEP_DAYS '$keep': docker not called" no_docker
 done
 
+# ---- retention with off-host confirmations -----------------------------------
+# The copy job confirms the pair of a date by creating the plain file
+# offhost-YYYY-MM-DD in BACKUP_DIR once the copy is verified. From the first one
+# on, a date older than KEEP_DAYS is removed only when that file names it, and
+# the reason a pair stayed is said on stderr. .offhost-confirmed is the record
+# the script writes itself that confirmations are in use: the file of a date
+# goes with its pair, so it cannot be the only evidence.
+
+RUN_ERR="$WORK/err.txt"
+
+# label | today | KEEP_DAYS | old date without a confirmation | old date with
+# one | confirmation of a date that has no pair | the record already there | the
+# date whose removal must be named on stdout | the date named on stderr | the
+# whole listing afterwards
+while IFS='|' read -r label today keep unconfirmed confirmed orphan remembered removed named listing; do
+  d="$WORK/offhost_$label"
+  mkdir "$d"
+  case "$unconfirmed" in
+    '') ;;
+    */dump) seed_dump "$d" "${unconfirmed%/dump}" ;;
+    */archive) seed_archive "$d" "${unconfirmed%/archive}" ;;
+    *) seed_pair "$d" "$unconfirmed" ;;
+  esac
+  if [ -n "$confirmed" ]; then
+    seed_pair "$d" "$confirmed"
+    seed_marker "$d" "$confirmed"
+  fi
+  [ -z "$orphan" ] || seed_marker "$d" "$orphan"
+  [ -z "$remembered" ] || : >"$d/.offhost-confirmed"
+  TODAY="$today" run "$d" KEEP_DAYS="$keep"
+  check "confirmations $label: exit 0" [ "$rc" -eq 0 ]
+  check "confirmations $label: exactly the files that stay" \
+    [ "$(words_sorted "$(names "$d")")" = "$(words_sorted "$listing")" ]
+  if [ -n "$removed" ]; then
+    check "confirmations $label: the confirmed pair goes with its confirmation" \
+      says "removed the pair of $removed"
+  fi
+  if [ -n "$named" ]; then
+    check "confirmations $label: says on stderr which date it kept and why" \
+      says_err "kept the pair of $named (older than $keep days): its off-host copy is not confirmed"
+    check "confirmations $label: that date is not named on stdout" no_says_out1 "kept the pair of $named"
+  else
+    check "confirmations $label: nothing on stderr, the age rules alone decided" [ -z "$out2" ]
+  fi
+done <<'ROWS'
+one_old_pair_not_confirmed|2001-03-15|14|2001-01-01||2001-02-01|||2001-01-01|./db-2001-01-01.sql ./db-2001-03-15.sql ./uploads-2001-01-01.tgz ./uploads-2001-03-15.tgz ./offhost-2001-02-01 ./.offhost-confirmed
+one_old_pair_confirmed|2001-03-15|14||2001-01-01|||2001-01-01||./db-2001-03-15.sql ./uploads-2001-03-15.tgz ./.offhost-confirmed
+recent_pair_confirmed|2001-03-15|14||2001-03-14|||||./db-2001-03-14.sql ./db-2001-03-15.sql ./uploads-2001-03-14.tgz ./uploads-2001-03-15.tgz ./offhost-2001-03-14 ./.offhost-confirmed
+confirmed_goes_unconfirmed_stays|2001-03-15|14|2001-01-01|2001-02-01|||2001-02-01|2001-01-01|./db-2001-01-01.sql ./db-2001-03-15.sql ./uploads-2001-01-01.tgz ./uploads-2001-03-15.tgz ./.offhost-confirmed
+only_the_record_no_confirmation_left|2001-03-15|14|2001-01-01|||yes||2001-01-01|./db-2001-01-01.sql ./db-2001-03-15.sql ./uploads-2001-01-01.tgz ./uploads-2001-03-15.tgz ./.offhost-confirmed
+half_of_a_pair_not_confirmed|2001-03-15|14|2001-01-01/dump||2001-02-01|||2001-01-01|./db-2001-01-01.sql ./db-2001-03-15.sql ./uploads-2001-03-15.tgz ./offhost-2001-02-01 ./.offhost-confirmed
+ROWS
+
+# the record of a date goes with its pair, and the scheme does not end there:
+# the next run has no confirmation left and still keeps an unconfirmed pair
+d="$WORK/offhost_remembered"
+mkdir "$d"
+seed_pair "$d" 2001-01-01
+seed_marker "$d" 2001-01-01
+run "$d"
+check "last confirmation removed with its pair: exit 0" [ "$rc" -eq 0 ]
+check "last confirmation removed with its pair: the record stays, nothing else" \
+  [ "$(names "$d")" = "./.offhost-confirmed ./db-$TODAY.sql ./uploads-$TODAY.tgz " ]
+seed_pair "$d" 2000-12-01 # older still, and nobody ever confirmed it
+run "$d"
+check "run without any confirmation left: exit 0" [ "$rc" -eq 0 ]
+check "run without any confirmation left: the unconfirmed pair stays" \
+  [ "$(words_sorted "$(names "$d")")" = "$(words_sorted "./db-2000-12-01.sql ./db-$TODAY.sql ./uploads-2000-12-01.tgz ./uploads-$TODAY.tgz ./.offhost-confirmed")" ]
+check "run without any confirmation left: says why on stderr" \
+  says_err "kept the pair of 2000-12-01 (older than 14 days): its off-host copy is not confirmed"
+
+# what is not a confirmation: the old pair of 2001-01-01 is unconfirmed and
+# older than KEEP_DAYS, so it goes, and the name that stands here stays as it
+# is; no record of confirmations is written in any of these rows
+# label | the name | what stands under it
+while IFS='|' read -r label name kind; do
+  d="$WORK/offhost_kind_${label}_$kind"
+  mkdir "$d"
+  seed_pair "$d" 2001-01-01
+  case "$kind" in
+    file) : >"$d/$name" ;;
+    dir) mkdir "$d/$name" ;;
+    symlink) : >"$WORK/kind-target" && ln -s "$WORK/kind-target" "$d/$name" ;;
+    dangling) ln -s "$WORK/kind-absent" "$d/$name" ;;
+    symlink_dir) mkdir -p "$WORK/kind-dir" && ln -s "$WORK/kind-dir" "$d/$name" ;;
+  esac
+  run "$d"
+  check "no confirmation ($label, $kind): exit 0" [ "$rc" -eq 0 ]
+  check "no confirmation ($label, $kind): the unconfirmed old pair is removed and the name stays" \
+    [ "$(words_sorted "$(names "$d")")" = "$(words_sorted "./db-$TODAY.sql ./uploads-$TODAY.tgz ./$name")" ]
+  check "no confirmation ($label, $kind): nothing on stderr" [ -z "$out2" ]
+done <<'ROWS'
+exact_name|offhost-2001-01-01|dir
+exact_name|offhost-2001-01-01|symlink
+exact_name|offhost-2001-01-01|dangling
+exact_name|offhost-2001-01-01|symlink_dir
+short_parts|offhost-2001-1-1|file
+three_digit_year|offhost-201-01-01|file
+five_digit_year|offhost-20011-01-01|file
+no_dashes|offhost-20010101|file
+long_date|offhost-2001-01-011|file
+suffix|offhost-2001-01-01.sql|file
+partial|offhost-2001-01-01.partial|file
+prefixed|xoffhost-2001-01-01|file
+hidden|.offhost-2001-01-01|file
+ROWS
+
+# the record cannot be written: the confirmation is seen, so nothing is removed
+d="$WORK/offhost_nowrite"
+mkdir "$d"
+seed_pair "$d" 2001-01-01
+seed_marker "$d" 2001-01-01 # the only confirmation: it turns the scheme on
+ln -s "$WORK/absent-dir/record" "$d/.offhost-confirmed"
+before="$(snapshot "$d")"
+run "$d"
+check "record not writable: exit 1" [ "$rc" -eq 1 ]
+check "record not writable: names the file" says "cannot write $d/.offhost-confirmed"
+check "record not writable: nothing written, and the pair that would have gone stays" \
+  [ "$(snapshot "$d")" = "$before" ]
+
+# a new dump drops the confirmation of its own date before the new pair is in
+# place; a confirmation of another date is left alone
+d="$WORK/offhost_rerun"
+mkdir "$d"
+seed_pair "$d" "$TODAY"
+seed_marker "$d" "$TODAY"
+seed_pair "$d" 2001-01-01
+seed_marker "$d" 2001-01-01
+run "$d"
+check "rerun of a confirmed day: exit 0" [ "$rc" -eq 0 ]
+check "rerun of a confirmed day: only the new pair and the record stay" \
+  [ "$(names "$d")" = "./.offhost-confirmed ./db-$TODAY.sql ./uploads-$TODAY.tgz " ]
+check "rerun of a confirmed day: the new pair is the one just written" \
+  cmp -s "$d/db-$TODAY.sql" "$WORK/dump.sql"
+
+# and a confirmation that cannot be removed stops the publish: the new pair must
+# never stand under a confirmation of the pair it replaces
+d="$WORK/offhost_marker_stuck"
+mkdir "$d"
+: >"$d/.offhost-confirmed"
+seed_pair "$d" "$TODAY"
+seed_marker "$d" "$TODAY"
+seed_pair "$d" 2001-01-01
+seed_marker "$d" 2001-01-01
+before="$(snapshot "$d")"
+run "$d" FAKE_RM_FAIL="offhost-$TODAY"
+check "old confirmation not removable: exit 1" [ "$rc" -eq 1 ]
+check "old confirmation not removable: says which date" says "cannot remove the confirmation of $TODAY"
+check "old confirmation not removable: nothing published, nothing removed, no lock" \
+  [ "$(snapshot "$d")" = "$before" ]
+
+RUN_ERR=""
+
 # ---- free space before the dump --------------------------------------------
 
 # label | BACKUP_MIN_FREE_MB | seed | pk_date (newest complete pair) | available
@@ -610,6 +782,8 @@ make_case() {
     cut_archive) seed_pair "$d" 2001-03-15; head -c 20 "$WORK/uploads.tgz" >"$d/uploads-2001-03-15.tgz" ;;
     newer_broken) seed_pair "$d" 2001-03-14; seed_dump "$d" 2001-03-15 ;;
     newer_good) seed_dump "$d" 2001-03-14; seed_pair "$d" 2001-03-15 ;;
+    with_markers) seed_pair "$d" 2001-03-15; seed_marker "$d" 2001-03-15
+      seed_marker "$d" 2001-01-01; seed_marker "$d" 2001-01-02 ;;
     dated_*) seed_pair "$d" "${1#dated_}" ;;
     *) seed_pair "$d" 2001-03-15 ;;
   esac
@@ -646,6 +820,7 @@ while IFS='|' read -r case_name vars expected reason; do
 done <<'ROWS'
 good||0|is complete and at most 26 hours old
 newer_good||0|the pair of 2001-03-15
+with_markers||0|is complete and at most 26 hours old
 future||0|is complete
 ahead23||0|is complete
 ahead25||4|db-2001-03-15.sql is more than 24 hours in the future
