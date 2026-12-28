@@ -469,7 +469,7 @@ describe("handlePullRequestEvent", () => {
     expect(mockTaskUpdate).not.toHaveBeenCalled();
     // Pending signals for the task are auto-acked so the pickup queue drops them
     expect(mockSignalUpdateMany).toHaveBeenCalledWith({
-      where: { taskId: "task-1", acknowledgedAt: null },
+      where: { taskId: "task-1", acknowledgedAt: null, type: { not: "self_merge_notice" } },
       data: { acknowledgedAt: expect.any(Date) },
     });
   });
@@ -880,7 +880,7 @@ describe("handlePullRequestEvent: merged delivery that matches no project or no 
       data: { status: "done", statusVersion: { increment: 1 }, ...CLEARED_CLAIMS },
     });
     expect(mockCommentCreate).toHaveBeenCalledWith({ data: { taskId: "task-1", content: "[webhook] PR #214 merged by merger" } });
-    expect(mockSignalUpdateMany).toHaveBeenCalledWith({ where: { taskId: "task-1", acknowledgedAt: null }, data: { acknowledgedAt: expect.any(Date) } });
+    expect(mockSignalUpdateMany).toHaveBeenCalledWith({ where: { taskId: "task-1", acknowledgedAt: null, type: { not: "self_merge_notice" } }, data: { acknowledgedAt: expect.any(Date) } });
     expect(warn).not.toHaveBeenCalled();
   });
 });
@@ -991,7 +991,7 @@ describe("handleIssuesEvent", () => {
     });
     expect(mockTaskUpdate).not.toHaveBeenCalled();
     expect(mockSignalUpdateMany).toHaveBeenCalledWith({
-      where: { taskId: "task-1", acknowledgedAt: null },
+      where: { taskId: "task-1", acknowledgedAt: null, type: { not: "self_merge_notice" } },
       data: { acknowledgedAt: expect.any(Date) },
     });
   });
@@ -1298,7 +1298,7 @@ describe("webhook handlers on a custom state vocabulary", () => {
       data: { status: "shipped", statusVersion: { increment: 1 }, ...CLEARED_CLAIMS },
     });
     expect(mockSignalUpdateMany).toHaveBeenCalledWith({
-      where: { taskId: "task-1", acknowledgedAt: null },
+      where: { taskId: "task-1", acknowledgedAt: null, type: { not: "self_merge_notice" } },
       data: { acknowledgedAt: expect.any(Date) },
     });
     expect(mockLogAuditEvent).toHaveBeenCalledWith(

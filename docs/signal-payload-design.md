@@ -33,8 +33,8 @@ for the full contract, headers, and HMAC verification.
 | `changes_requested` | Reviewer requests changes | Original assignee |
 | `task_approved` | Reviewer approves | Original assignee |
 | `task_available` | Single create or batch import of an `open` task, or a `/transition` or human `PATCH` to `open` from another status; not a `backlog` promote, a claim release, `task_abandon` or a task created from a GitHub issue (see [events.md](events.md#signal-types)) | Eligible agents in the team |
-| `task_force_transitioned` | Admin force-transitions past a failed gate | Current claimant + current reviewer (excluding the forcing admin) |
-| `self_merge_notice` | Agent (or human) self-merged on a non-solo project with `requireDistinctReviewer: false` | All human team members, excluding the merging human |
+| `task_force_transitioned` | Admin force-transitions past a failed gate | The claimant + reviewer the task had before the transition (excluding the forcing admin) |
+| `self_merge_notice` | A task of an `AWAITS_CONFIRMATION` project ends without a distinct reviewer, or its PR is merged through agent-tasks | All human team members, excluding the acting human |
 
 Future candidates (not in MVP): `deploy_ready`, `mention`, `dependency_resolved`.
 
@@ -45,8 +45,8 @@ and the move skips a gate: one or more `requires` rules, or the
 distinct-reviewer gate, listed as `distinct_reviewer` (see
 [workflow-preconditions.md](workflow-preconditions.md)). The purpose
 is to make the override visible without reading the audit log — both
-the task's claimant and the current reviewer are notified so the
-decision isn't silent.
+the claimant and the reviewer the task had before the transition are
+notified so the decision isn't silent.
 
 The admin who pressed force is never notified about their own action,
 even if they're also the claimant or reviewer. Agents still receive
@@ -71,17 +71,19 @@ prevent the transition from persisting. The audit log
 
 ### `self_merge_notice`
 
-Fired when a task lands on `done` via a self-merge in the async
-human-in-the-loop governance tier (`governanceMode: AWAITS_CONFIRMATION`).
-The three-tier policy model is:
+Fired when a task of the async human-in-the-loop governance tier
+(`governanceMode: AWAITS_CONFIRMATION`) ends without a distinct reviewer.
+The type keeps its name from the merge case; an approval or a status change
+that ends a task sends it too. The three-tier policy model is:
 
-- `AUTONOMOUS` — single-actor project, no gates, no notifications.
+- `AUTONOMOUS`: single-actor project, no gates, no notifications.
   Replaces the legacy `soloMode: true` flag.
-- `AWAITS_CONFIRMATION` — agent may self-merge, but every human on the
-  team gets a `self_merge_notice` so the merge is visible without
-  gating the flow. Replaces `soloMode=false, requireDistinctReviewer=false`.
-- `REQUIRES_DISTINCT_REVIEWER` — dual-control. The merge is blocked
-  upstream by `checkSelfMergeGate`, so no notice is emitted. Replaces
+- `AWAITS_CONFIRMATION`: agents may approve and merge their own work, but
+  every human on the team gets a `self_merge_notice`, so it is visible
+  without gating the flow. Replaces
+  `soloMode=false, requireDistinctReviewer=false`.
+- `REQUIRES_DISTINCT_REVIEWER`: dual-control. Self-approval and self-merge
+  are blocked upstream, so no notice is emitted. Replaces
   `requireDistinctReviewer: true`.
 
 The legacy `soloMode` / `requireDistinctReviewer` boolean columns are
@@ -90,24 +92,54 @@ through `resolveGovernanceMode` (`backend/src/lib/governance-mode.ts`),
 which prefers the enum column and falls back to the flags when it's
 null.
 
+**When a step is reported.** It brings a task into a state the workflow
+marks terminal, other than `abandoned`, and either:
+
+- it merged the task's pull request through agent-tasks, whoever performed
+  it, or
+- the task had not already ended, and the person or agent taking the step is
+  not shown to be someone who did not work on it: they held the work claim,
+  are recorded as a work actor (see
+  [who worked on a task](governance.md#who-worked-on-a-task)), or nobody is
+  recorded for the task.
+
+The task is judged as it was before the write. An approval by a distinct
+reviewer sends none; only the workers count for this, not the review claim.
+A forced transition is judged the same way. When a merge finds the task
+already ended (an approval, then the merge), a human who has not yet
+acknowledged a notice of the task gets no second one. A task that is
+reopened and ended again is reported again. The bulk acknowledgement that a
+status change runs for the task's signals leaves `self_merge_notice` rows
+unread; the configured Grounding webhook acknowledges all types for a task
+it ends.
+
+**Known gap.** A task ended by a GitHub webhook (a closed issue, or a merge
+performed outside agent-tasks) sends no notice.
+
 Recipients are every `teamMember` of the project's team, excluding the
-merging human (if the actor is human). Agents do not receive this
+acting human (if the actor is human). Agents do not receive this
 signal — it is specifically a human-visibility channel for
 agent-driven or potentially-self-reviewing activity.
 
-Emission sites (one per PR-merge-to-done path):
-- `POST /api/github/pull-requests/:n/merge`
-- `POST /api/tasks/:id/merge` (task_merge verb)
-- `POST /api/tasks/:id/finish` with `autoMerge: true` (review-approve + work-finish branches)
-- `POST /api/tasks/:id/finish` mid-flight autoMerge recovery
+`context.via` names the path, and `context.taskStatus` the final state:
+
+| `via` | Path |
+|---|---|
+| `task_finish` | `POST /api/tasks/:id/finish` without a merge |
+| `task_finish_auto_merge` | `POST /api/tasks/:id/finish` with `autoMerge: true`, including its mid-flight recovery |
+| `task_review` | `POST /api/tasks/:id/review` |
+| `task_transition` | `POST /api/tasks/:id/transition` |
+| `task_patch` | `PATCH /api/tasks/:id` with `status` |
+| `task_merge` | `POST /api/tasks/:id/merge` (task_merge verb) |
+| `github_pr_merge` | `POST /api/github/pull-requests/:n/merge` |
 
 Audit record: `task.self_merge_notice_emitted` with `via`, `actorType`,
-`mergeSha`, and `recipientCount`.
+`mergeSha` (where the path merged), and `recipientCount`.
 
-Signal emission is best-effort: the merge has already succeeded on
-GitHub and on the task row by the time the notice is attempted, so a
-DB blip during emission is swallowed and logged to stderr. The audit
-log remains the authoritative record.
+On a task without a Grounding enrollment, emission is best-effort: the step
+is already written when the notice is attempted, so a DB blip during
+emission is swallowed and logged to stderr. On a Grounding-enrolled task the
+notice rows are written in the same transaction as the status change.
 
 ## Payload schema
 
@@ -144,6 +176,7 @@ interface SignalContext {
   // Type-specific fields
   reviewComment?: string;      // For changes_requested / task_approved
   assigneeName?: string;       // For review_needed (who is the worker)
+  via?: string;                // self_merge_notice only: the path that ended the task
   forceTransition?: {          // task_force_transitioned only
     from: string;
     to: string;

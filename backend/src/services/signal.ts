@@ -38,16 +38,19 @@ export interface SignalContext {
   };
   reviewComment?: string;
   assigneeName?: string;
-  // Populated on `task_force_transitioned` signals. A team admin forced a
-  // transition past one or more failed `requires` rules — recipients (task
-  // claimant + active reviewer) are notified so the override is visible
-  // without reading the audit log.
+  // Populated on `task_force_transitioned` signals. An admin forced a
+  // transition past one or more failed `requires` rules or past the
+  // distinct-reviewer gate; recipients (the claimant and reviewer the task had
+  // before the transition) are notified so the override is visible without
+  // reading the audit log.
   forceTransition?: {
     from: string;
     to: string;
     forcedRules: string[];
     forceReason?: string | null;
   };
+  // Populated on `self_merge_notice` signals: the path that ended the task.
+  via?: string;
 }
 
 export interface CreateSignalInput {
@@ -251,17 +254,26 @@ export async function acknowledgeSignal(signalId: string, recipientAgentId?: str
 }
 
 /**
- * Ack every pending signal targeting a task. Called on the status-transition
- * paths that land a task in `done`, so `review_needed` / `task_available` /
- * etc. don't linger in the pickup queue after their underlying task is
- * terminal.
+ * The rows a bulk acknowledgement of a task covers: every pending signal except
+ * `self_merge_notice`. That one tells a human that the task ended, so only its
+ * recipient acknowledges it.
+ */
+export function bulkAcknowledgeWhere(taskId: string) {
+  return { taskId, acknowledgedAt: null, type: { not: "self_merge_notice" } };
+}
+
+/**
+ * Ack the pending signals targeting a task (see `bulkAcknowledgeWhere`). Called
+ * on the status-transition paths that land a task in `done`, so `review_needed`
+ * / `task_available` / etc. don't linger in the pickup queue after their
+ * underlying task is terminal.
  *
  * Idempotent: `updateMany` with the same task_id is a no-op after the first
  * call.
  */
 export async function acknowledgeSignalsForTask(taskId: string) {
   return prisma.signal.updateMany({
-    where: { taskId, acknowledgedAt: null },
+    where: bulkAcknowledgeWhere(taskId),
     data: { acknowledgedAt: new Date() },
   });
 }

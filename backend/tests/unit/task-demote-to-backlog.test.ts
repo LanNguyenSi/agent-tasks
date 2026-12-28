@@ -315,7 +315,7 @@ describe("PATCH /tasks/:id { status: 'backlog' }: demote an open, unclaimed task
     // Pending signals for exactly this task are acknowledged, once.
     expect(prismaMocks.signalUpdateMany).toHaveBeenCalledTimes(1);
     const ack = prismaMocks.signalUpdateMany.mock.calls[0]![0];
-    expect(ack.where).toEqual({ taskId: "task-1", acknowledgedAt: null });
+    expect(ack.where).toEqual({ taskId: "task-1", acknowledgedAt: null, type: { not: "self_merge_notice" } });
     expect(ack.data.acknowledgedAt).toBeInstanceOf(Date);
 
     // Demote announces nothing: no task_available fan-out, no review signal.

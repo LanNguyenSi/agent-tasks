@@ -89,6 +89,7 @@ it.each(["missing", "wrong", "valid"])("N-07 local review route %s receipt guard
   if (evidence !== "missing") await f.evidence("approve");
   if (evidence === "wrong") f.head = "c".repeat(40);
   const staleSignal = await f.db.signal.create({ data: { type: "review_needed", taskId: f.taskId, projectId: f.projectId, recipientAgentId: ids.agent, context: {} } });
+  const unseenNotice = await f.db.signal.create({ data: { type: "self_merge_notice", taskId: f.taskId, projectId: f.projectId, recipientUserId: ids.user, context: {} } });
   const before = await all(); const request = input("review_finish", "approve", false, "Approved");
   if (evidence !== "valid") {
     await expect(f.service.complete(f.taskId, actor, "review", request)).rejects.toBeInstanceOf(Error);
@@ -98,6 +99,7 @@ it.each(["missing", "wrong", "valid"])("N-07 local review route %s receipt guard
   expect(result).toMatchObject({ route: { kind: "review", outcome: "approve", task: { status: "shipped", claimedByUserId: null, reviewClaimedByAgentId: null } } });
   const after = await all();
   expect(after.signals.find(s => s.id === staleSignal.id)?.acknowledgedAt).toBeInstanceOf(Date);
+  expect(after.signals.find(s => s.id === unseenNotice.id)?.acknowledgedAt).toBeNull();
   expect(after.signals.find(s => s.type === "task_approved")).toMatchObject({ recipientUserId: ids.user, acknowledgedAt: null, context: { reviewComment: "Approved" } });
   expect(after.attempts[0].state).toBe("CONSUMED");
 });
@@ -155,6 +157,8 @@ it.each(["work_finish", "review_finish", "self_approve_finish", "task_merge"] as
   const snapshot = await all();
   expect(snapshot.operations[0].state).toBe("COMPLETED"); expect(f.merge).toHaveBeenCalledOnce();
   expect(snapshot.signals.some(s => s.recipientUserId === afterReservationHuman.id)).toBe(false);
+  expect([...new Set(snapshot.signals.filter(s => s.type === "self_merge_notice").map(s => (s.context as { via: string }).via))])
+    .toEqual(kind === "work_finish" ? [] : [kind === "task_merge" ? "task_merge" : "task_finish_auto_merge"]);
   expect(snapshot.audit.some(a => a.action === (kind === "task_merge" ? "task.merged" : "task.auto_merged"))).toBe(true);
   const deliveries = f.deliverSignal.mock.calls.length;
   expect(await f.make(store.connect()).dispatchMerge(f.taskId, actor, "remote")).toEqual(result);

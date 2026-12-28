@@ -49,7 +49,7 @@ it("GROUP one shared merge applies only seed effects and consumes guard receipt 
   expect(after.signals.find(row => row.taskId === f.peer.taskId)?.acknowledgedAt).toBeNull();
   expect(after.signals.find(row => row.taskId === f.seed.taskId && row.type === "review_needed")?.acknowledgedAt).not.toBeNull();
   expect(after.signals.filter(row => row.taskId === f.peer.taskId)).toEqual(before.signals.filter(row => row.taskId === f.peer.taskId));
-  expect(after.signals.filter(row => row.taskId === f.seed.taskId && row.type === "self_merge_notice")).toHaveLength(1);
+  expect(after.signals.filter(row => row.taskId === f.seed.taskId && row.type === "self_merge_notice").map(row => (row.context as { via: string }).via)).toEqual(["github_pr_merge"]);
   expect(after.fence?.ownerId).toBeNull();
   expect(f.seed.merge).toHaveBeenCalledExactlyOnceWith({ repo: f.repo, prNumber: 42, headSha: f.seed.head, method: "squash" }, "test-only");
   expect(await f.recover()).toEqual(result);

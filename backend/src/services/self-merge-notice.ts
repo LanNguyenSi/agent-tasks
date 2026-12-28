@@ -3,25 +3,37 @@
  *
  * When a project opts out of `requireDistinctReviewer` but is NOT soloMode,
  * the intended governance model is "async human-in-the-loop": agents may
- * self-merge, but every human team member gets a signal so the merge is
+ * end their own work, but every human team member gets a signal so it is
  * visible without blocking the flow. Without this notification, the middle
  * tier `(soloMode: false, requireDistinctReviewer: false)` is behaviorally
  * indistinguishable from `soloMode: true` — which defeats the point of
  * having a flag for it.
  *
- * Guard: only fires when `!soloMode && !requireDistinctReviewer`. soloMode
- * projects emit nothing (by design). requireDistinctReviewer projects never
- * reach this code path — `checkSelfMergeGate` blocks the merge upstream.
+ * The task routes that can move a task into a final state call this module
+ * with the task as it was before the write (the write clears the claims);
+ * whether the step is reported is decided here (`selfMergeNoticeFor`). The
+ * GitHub webhook handlers end tasks without a notice.
+ *
+ *
+ *   - only in `AWAITS_CONFIRMATION` (`soloMode` projects emit nothing by
+ *     design, and `REQUIRES_DISTINCT_REVIEWER` blocks self-approval and
+ *     self-merge upstream),
+ *   - only when the task ends in a final state other than `abandoned`,
+ *   - a merge of the task's pull request is reported whoever ran it,
+ *   - any other step is reported when it moves a task from a non-final state
+ *     and the actor is not shown to be someone who did not work on it.
  *
  * Recipients: every human team member (ADMIN, HUMAN_MEMBER, REVIEWER).
  * We don't narrow to reviewer/admin here because the whole point is broad
  * visibility — anyone on the team should be able to see what their agents
- * are doing. Agents are excluded — they already saw the merge, and this
+ * are doing. Agents are excluded: they already saw the step, and this
  * signal is specifically a human-notification channel.
  */
 import { prisma } from "../lib/prisma.js";
 import { logAuditEvent } from "./audit.js";
 import { createSignals, type SignalContext } from "./signal.js";
+import { isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
+import { isShownDistinctFromWorkers, type WorkActorsTask } from "./review-gate.js";
 import type { Actor } from "../types/auth.js";
 import { logger } from "../lib/logger.js";
 import {
@@ -30,10 +42,33 @@ import {
   type GovernanceFlagsLike,
 } from "../lib/governance-mode.js";
 
-export interface SelfMergeNoticeInput {
-  taskId: string;
-  projectId: string;
-  /** Actor who performed the merge. */
+/** Which code path ended the task. */
+export type SelfMergeNoticeVia =
+  | "task_merge"
+  | "github_pr_merge"
+  | "webhook_pr_merged"
+  | "task_finish_auto_merge"
+  | "task_finish"
+  | "task_review"
+  | "task_transition"
+  | "task_patch";
+
+/** The paths on which the step merged the task's pull request. */
+const MERGE_PATHS: ReadonlySet<SelfMergeNoticeVia> = new Set([
+  "task_merge",
+  "github_pr_merge",
+  "webhook_pr_merged",
+  "task_finish_auto_merge",
+]);
+
+/** One write of a task's status, as far as the notice depends on it. */
+export interface CompletionStep {
+  /** The task as it was read before the write. */
+  before: WorkActorsTask & { status: string };
+  /** The state the write leaves the task in. */
+  to: string;
+  /** The task's effective workflow. */
+  definition: WorkflowDefinitionShape;
   actor: Actor;
   /**
    * Governance mode for the project (new) or the legacy flags (old). Either
@@ -41,26 +76,48 @@ export interface SelfMergeNoticeInput {
    * available and falls back to the legacy flags otherwise.
    */
   project: GovernanceFlagsLike;
+  via: SelfMergeNoticeVia;
+}
+
+/**
+ * Whether a step is reported: `null` when it is not. `followUp` marks a step
+ * on a task that had already ended, where a human who has not yet
+ * acknowledged a notice of the task gets no second one.
+ */
+export function selfMergeNoticeFor(step: CompletionStep): { followUp: boolean } | null {
+  if (resolveGovernanceMode(step.project) !== GovernanceMode.AWAITS_CONFIRMATION) return null;
+  if (step.to === "abandoned" || !isTerminalState(step.definition, step.to)) return null;
+  const followUp = isTerminalState(step.definition, step.before.status);
+  if (MERGE_PATHS.has(step.via)) return { followUp };
+  if (followUp || isShownDistinctFromWorkers(step.before, step.actor)) return null;
+  return { followUp };
+}
+
+/** The humans who have a notice of this task they have not acknowledged. */
+async function unreadNoticeRecipients(taskId: string): Promise<Set<string | null>> {
+  const rows = await prisma.signal.findMany({
+    where: { taskId, type: "self_merge_notice", acknowledgedAt: null },
+    select: { recipientUserId: true },
+  });
+  return new Set(rows.map((row) => row.recipientUserId));
+}
+
+export interface SelfMergeNoticeInput extends CompletionStep {
+  taskId: string;
+  projectId: string;
   /** SHA returned by the merge (for traceability). Omit if unavailable. */
   mergeSha?: string | null;
-  /** Which code path fired: task_merge verb, /github/.../merge REST, webhook, task_finish autoMerge. */
-  via:
-    | "task_merge"
-    | "github_pr_merge"
-    | "webhook_pr_merged"
-    | "task_finish_auto_merge";
 }
 
 /**
  * Emit a `self_merge_notice` signal to every human team member when the
- * merge happened under the "async HITL" tier. Safe to call unconditionally
- * — the guard is inside.
+ * step is one the "async HITL" tier reports. Safe to call after any status
+ * write: the guard is inside.
  *
  * Best-effort: never throws. A DB blip inside recipient lookup or signal
- * creation must NOT roll back a merge that already succeeded on GitHub and
- * on the task row. Callers should `void` this (matches the convention for
- * the other signal emitters in services/*-signal.ts per
- * docs/signal-payload-design.md).
+ * creation must NOT roll back a step that already landed on the task row (or
+ * a merge that already succeeded on GitHub). Callers await it, so that a
+ * following merge of the same task finds the notice this call wrote.
  */
 export async function emitSelfMergeNoticeIfApplicable(
   input: SelfMergeNoticeInput,
@@ -87,13 +144,8 @@ export async function emitSelfMergeNoticeIfApplicable(
 async function emitSelfMergeNoticeInner(
   input: SelfMergeNoticeInput,
 ): Promise<number> {
-  // Only AWAITS_CONFIRMATION emits. AUTONOMOUS has no counterparty to
-  // notify; REQUIRES_DISTINCT_REVIEWER blocks the merge upstream in the
-  // self-merge gate, so this helper never reaches the emission path in
-  // that mode.
-  if (resolveGovernanceMode(input.project) !== GovernanceMode.AWAITS_CONFIRMATION) {
-    return 0;
-  }
+  const notice = selfMergeNoticeFor(input);
+  if (!notice) return 0;
 
   const task = await prisma.task.findUnique({
     where: { id: input.taskId },
@@ -103,31 +155,36 @@ async function emitSelfMergeNoticeInner(
   });
   if (!task) return 0;
 
-  // Notify every human on the team EXCEPT the merging human, if the actor is
+  // Notify every human on the team EXCEPT the acting human, if the actor is
   // human. If the actor is an agent, every human is notified (the agent can't
   // self-notify). This keeps the notice from spamming a human with a message
   // about their own click.
   const excludeUserId = input.actor.type === "human" ? input.actor.userId : null;
-  const humans = await prisma.teamMember.findMany({
+  const team = await prisma.teamMember.findMany({
     where: {
       teamId: task.project.teamId,
       ...(excludeUserId ? { userId: { not: excludeUserId } } : {}),
     },
     select: { userId: true },
   });
+  const unread = notice.followUp
+    ? await unreadNoticeRecipients(input.taskId)
+    : null;
+  const humans = unread ? team.filter((h) => !unread.has(h.userId)) : team;
   if (humans.length === 0) return 0;
 
   const actorName = await resolveActorName(input.actor);
 
   const context: SignalContext = {
     taskTitle: task.title,
-    taskStatus: "done",
+    taskStatus: input.to,
     projectSlug: task.project.slug,
     projectName: task.project.name,
     branchName: task.branchName,
     prUrl: task.prUrl,
     prNumber: task.prNumber,
     actor: { type: input.actor.type, name: actorName },
+    via: input.via,
   };
 
   // One signal row per human, one webhook delivery for the event.

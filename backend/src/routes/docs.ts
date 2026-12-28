@@ -757,6 +757,15 @@ export const openApiSpec = {
         type: "object",
         properties: {
           status: { type: "string", example: "review" },
+          force: {
+            type: "boolean",
+            description: "Skip the `requires` rules and the distinct-reviewer gate, not the workflow's edges or required role. Project admins only.",
+          },
+          forceReason: {
+            type: "string",
+            maxLength: 500,
+            description: "Required, and not blank, when the forced transition skips a gate",
+          },
         },
         required: ["status"],
       },
@@ -1922,6 +1931,14 @@ export const openApiSpec = {
                   properties: { task: { $ref: "#/components/schemas/Task" } },
                   required: ["task"],
                 },
+              },
+            },
+          },
+          "400": {
+            description: "The request body is invalid, the workflow has no such transition, or a forced transition that skips a gate has no forceReason",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
               },
             },
           },

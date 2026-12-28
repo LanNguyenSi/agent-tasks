@@ -71,6 +71,16 @@ function workActorsOf(task: WorkActorsTask): Set<string> {
 }
 
 /**
+ * Whether the actor is shown to be someone who did not work on the task: at
+ * least one worker is known and the actor is none of them. With nobody known,
+ * nothing shows that the actor did not do the work.
+ */
+export function isShownDistinctFromWorkers(task: WorkActorsTask, actor: Actor): boolean {
+  const workers = workActorsOf(task);
+  return workers.size > 0 && !workers.has(workActorEntry(actor));
+}
+
+/**
  * The part of a task write that records workers. Spread it into the `data` of
  * the write that does the work, so both land together. `task` is the row the
  * handler read: an actor already on its list is not added again, and with

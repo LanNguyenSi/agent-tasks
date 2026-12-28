@@ -13,8 +13,11 @@
  * session, which needs no claim, and the edges no verb takes. An admin's forced
  * move has its own table: what it marks as bypassed and whom it tells.
  *
- * Access checks, workflow resolution, the claim transaction and the force
- * signal run for real; only the outer boundaries (audit, the other signals,
+ * The last table holds every route that ends a task, and whether the team's
+ * humans are told where the merge awaits confirmation.
+ *
+ * Access checks, workflow resolution, the claim transaction, the force
+ * signal and the self-merge notice run for real; only the outer boundaries (audit, the other signals,
  * GitHub, the grounding ledger) are replaced.
  */
 import { randomUUID } from "node:crypto";
@@ -58,9 +61,7 @@ vi.mock("../../src/services/force-transition-signal.js", async (importOriginal) 
   const real = await importOriginal<typeof import("../../src/services/force-transition-signal.js")>();
   return { emitForceTransitionedSignal: vi.fn(real.emitForceTransitionedSignal) };
 });
-vi.mock("../../src/services/self-merge-notice.js", () => ({
-  emitSelfMergeNoticeIfApplicable: vi.fn().mockResolvedValue(0),
-}));
+// The notices are not mocked: the last table reads the rows they write.
 vi.mock("../../src/services/github-merge.js", () => ({ performPrMerge: vi.fn() }));
 vi.mock("../../src/services/github-delegation.js", () => ({
   findDelegationUser: async (_teamId: string, _consent: string, { preferUserId }: { preferUserId: string }) =>
@@ -88,6 +89,8 @@ import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-dire
 import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
 import { logAuditEvent } from "../../src/services/audit.js";
 import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
+import { performPrMerge } from "../../src/services/github-merge.js";
+import { githubRouter } from "../../src/routes/github.js";
 import { createGroundingRemoteTargetGuard } from "../../src/services/grounding-scope.js";
 import { GroundingGithubCreateService } from "../../src/services/grounding-github-create.js";
 import { githubCreateCorrelationMarker } from "../../src/services/grounding-github-create-provider.js";
@@ -681,6 +684,9 @@ const FORCED: ForcedRow[] = [
   { name: "a move past a claimant who is also the reviewer", body: DONE,
     project: DISTINCT_REVIEWER, task: inReview, work: "other", review: "other",
     bypassed: ["distinct_reviewer"], told: ["other"], after: ENDED_UNCLAIMED },
+  { name: "a move into review under a distinct reviewer, with no reason", body: { status: "review" },
+    project: DISTINCT_REVIEWER, task: inProgress, work: "other",
+    bypassed: [], told: [], after: { status: "review", work: "other" } },
   { name: "a move the reviewer gate allows, with no reason", body: { status: "done" },
     project: DISTINCT_REVIEWER, task: inReview, work: "other", review: "caller",
     bypassed: [], told: [], after: ENDED_UNCLAIMED },
@@ -797,6 +803,10 @@ describe("a task enrolled in Grounding", () => {
     enrolled = await completionStore();
     shared.db = enrolled.db;
     await enrolled.db.agentToken.create({ data: { id: REVIEWER, teamId: ids.team, createdById: ids.user, name: "Reviewer", tokenHash: REVIEWER, scopes: completionActor.scopes } });
+    // A second human: the acting one is never told.
+    const bystander = randomUUID();
+    await enrolled.db.user.create({ data: { id: bystander, login: `bystander-${bystander}` } });
+    await enrolled.db.teamMember.create({ data: { teamId: ids.team, userId: bystander, role: "HUMAN_MEMBER" } });
   }, 60000);
   afterAll(async () => {
     shared.db = db;
@@ -818,16 +828,26 @@ describe("a task enrolled in Grounding", () => {
     unwritten?: true;
     status: string;
     workers: string[];
+    /** The paths named by the self_merge_notice rows afterwards, one per told human. */
+    notices?: string[];
   }
   const inReviewBy = (token: string) => ({ status: "review", reviewClaimedByAgentId: token, reviewClaimedAt: new Date() });
   const SUBMITTED = { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 };
   const ROWS: EnrolledRow[] = [
     { name: "the work claimant does not end it from a work state", by: worker, path: "/transition", body: { status: "done" }, code: 403, status: "in_progress", workers: [] },
     { name: "the work claimant ends it where the merge awaits confirmation", by: worker, path: "/transition", body: { status: "done" }, mode: "AWAITS_CONFIRMATION",
-      code: 200, status: "done", workers: [WORKER] },
+      code: 200, status: "done", workers: [WORKER], notices: ["task_transition"] },
+    { name: "the work claimant approves its own work on /review", by: worker, path: "/review", body: { action: "approve" }, mode: "AWAITS_CONFIRMATION",
+      task: { status: "review", reviewClaimedByAgentId: ids.agent, reviewClaimedAt: new Date() }, code: 200, status: "done", workers: [], notices: ["task_review"] },
+    { name: "the work claimant approves its own work on /finish", by: worker, path: "/finish", body: { outcome: "approve" }, mode: "AWAITS_CONFIRMATION",
+      task: { status: "review" }, code: 200, status: "done", workers: [], notices: ["task_finish"] },
+    { name: "a human who worked on it patches it to the end", by: human, method: "PATCH", body: { status: "done" }, mode: "AWAITS_CONFIRMATION",
+      task: { status: "review", workActors: [`user:${ids.user}`] }, code: 200, status: "done", workers: [`user:${ids.user}`], notices: ["task_patch"] },
+    { name: "a distinct reviewer approves where the merge awaits confirmation", by: reviewer, path: "/transition", body: { status: "done" }, mode: "AWAITS_CONFIRMATION",
+      task: inReviewBy(REVIEWER), code: 200, status: "done", workers: [] },
     { name: "the finish of a workflow without a review state is refused", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, code: 403, status: "in_progress", workers: [] },
     { name: "the finish of a workflow without a review state lands where the merge awaits confirmation", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, mode: "AWAITS_CONFIRMATION",
-      code: 200, status: "done", workers: [WORKER] },
+      code: 200, status: "done", workers: [WORKER], notices: ["task_finish"] },
     { name: "a move into review records the actor", by: worker, path: "/transition", body: { status: "review" }, code: 200, status: "review", workers: [WORKER] },
     { name: "an agent that moves an open task to a work state is recorded", by: worker, path: "/transition", body: { status: "in_progress" },
       task: { status: "open", claimedByAgentId: null }, code: 200, status: "in_progress", workers: [WORKER] },
@@ -904,6 +924,17 @@ describe("a task enrolled in Grounding", () => {
     const { status, workActors, updatedAt } = await f.task();
     if (row.unwritten) expect(updatedAt).toEqual(before.updatedAt);
     expect({ status, workers: workActors }).toEqual({ status: row.status, workers: row.workers });
+    const notices = await enrolled.db.signal.findMany({ where: { taskId: f.taskId, type: "self_merge_notice" } });
+    // Two humans; an acting one is left out.
+    const humans = row.by.type === "human" ? 1 : 2;
+    expect(notices.map((notice) => (notice.context as { via: string }).via)).toEqual(
+      (row.notices ?? []).flatMap((via) => Array<string>(humans).fill(via)),
+    );
+    // No merge ran, so the audit names no merge commit.
+    const audits = await enrolled.db.auditLog.findMany({ where: { taskId: f.taskId, action: "task.self_merge_notice_emitted" } });
+    expect(audits.map((audit) => audit.payload)).toMatchObject(
+      (row.notices ?? []).map((via) => ({ via, recipientCount: humans, mergeSha: null })),
+    );
   });
 
   // The same request on an enrolled task and on a task without an enrollment:
@@ -1089,5 +1120,188 @@ describe("a task enrolled in Grounding", () => {
 
     expect(result.status, JSON.stringify(result.body)).toBe(201);
     expect(await f.task()).toMatchObject({ prNumber: 7, workActors: [`agent:${creator.tokenId}`] });
+  });
+});
+
+/** A workflow whose end is not named `done`. */
+const SHIPS = {
+  initialState: "open",
+  states: [...states("open", "in_progress", "review"), { name: "shipped", label: "shipped", terminal: true }],
+  transitions: [{ from: "open", to: "in_progress" }, { from: "in_progress", to: "review" }, { from: "review", to: "shipped" }],
+};
+/** A finished task can be sent back to review. */
+const REOPENS = { ...BRANCH_GATED_START, transitions: [...BRANCH_GATED_START.transitions, { from: "done", to: "review" }] };
+const DISCARD_ENDS = {
+  ...NO_REVIEW,
+  states: [...states("backlog", "open", "in_progress", "done"), { name: "abandoned", label: "abandoned", terminal: true }],
+};
+
+type Told = "admin" | "bystander";
+const BOTH: Told[] = ["admin", "bystander"];
+
+/** The team of a seeded world has one human; a second one shows who is left out. */
+async function seedTeam(seed: Seed) {
+  const world = await seedWorld(seed);
+  const adminId = (world.admin as Extract<Actor, { type: "human" }>).userId;
+  const { teamId } = await db.project.findFirstOrThrow({ where: { tasks: { some: { id: world.taskId } } }, select: { teamId: true } });
+  const bystanderId = randomUUID();
+  await db.user.create({ data: { id: bystanderId, login: `bystander-${bystanderId}` } });
+  await db.teamMember.create({ data: { teamId, userId: bystanderId, role: "HUMAN_MEMBER" } });
+  const nameOf = (userId: string | null): Told => (userId === adminId ? "admin" : "bystander");
+  /** Every self_merge_notice row of the task, read or not. */
+  const notices = async () => {
+    const rows = await db.signal.findMany({ where: { taskId: world.taskId, type: "self_merge_notice" }, orderBy: { createdAt: "asc" } });
+    return rows
+      .map((row) => {
+        const context = row.context as { via: string; taskStatus: string };
+        return { to: nameOf(row.recipientUserId), via: context.via, status: context.taskStatus, unread: row.acknowledgedAt === null };
+      })
+      .sort((a, b) => a.to.localeCompare(b.to));
+  };
+  return { ...world, adminId, teamId, notices };
+}
+
+async function write(world: Awaited<ReturnType<typeof seedTeam>>, by: "caller" | "admin", method: "POST" | "PATCH", path: string, body: Record<string, unknown>) {
+  const app = new Hono<{ Variables: AppVariables }>();
+  app.use("*", async (c, next) => {
+    c.set("actor", world[by]);
+    c.set("groundingRemoteTargetGuard", null);
+    await next();
+  });
+  app.route("/", taskRouter);
+  app.route("/github", githubRouter);
+  const res = await app.request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  expect(res.status, await res.clone().text()).toBe(200);
+}
+
+interface NoticeRow extends Seed {
+  name: string;
+  by: "caller" | "admin";
+  method?: "PATCH";
+  /** The route after `/tasks/:id`. */
+  path: string;
+  body: Record<string, unknown>;
+  status: string;
+  /** Who is told, and the path the notice names. */
+  told: Told[];
+  via?: string;
+}
+
+const finishing = { by: "caller" as const, path: "/finish", body: APPROVE, status: "done" };
+const moving = { by: "caller" as const, path: "/transition", body: { status: "done" }, status: "done" };
+const patching = { by: "admin" as const, method: "PATCH" as const, path: "", body: { status: "done" }, status: "done" };
+
+const NOTICES: NoticeRow[] = [
+  { name: "/finish approve by a claimant that holds the review lock", ...finishing,
+    task: inReview, work: "caller", review: "caller", told: BOTH, via: "task_finish" },
+  { name: "/finish self-approve", ...finishing, task: inReview, work: "caller", told: BOTH, via: "task_finish" },
+  { name: "/finish straight to the end", ...finishing, body: {}, workflow: NO_REVIEW, task: inProgress, work: "caller",
+    told: BOTH, via: "task_finish" },
+  { name: "/review approve by the claimant", ...finishing, path: "/review", body: { action: "approve" },
+    task: inReview, work: "caller", review: "caller", told: BOTH, via: "task_review" },
+  { name: "/transition by the claimant", ...moving, task: inReview, work: "caller", told: BOTH, via: "task_transition" },
+  { name: "/transition into an end with another name", ...moving, workflow: SHIPS, body: { status: "shipped" }, status: "shipped",
+    task: inReview, work: "caller", told: BOTH, via: "task_transition" },
+  { name: "PATCH by a human who is recorded as a worker", ...patching, task: inReview, worked: ["admin"],
+    told: ["bystander"], via: "task_patch" },
+  { name: "/transition by a recorded worker who is not the claimant", ...moving, task: inReview, work: "other", review: "caller",
+    worked: ["caller"], told: BOTH, via: "task_transition" },
+  { name: "PATCH of a task nobody is recorded for", ...patching, task: inReview, told: ["bystander"], via: "task_patch" },
+  { name: "/finish autoMerge by a distinct reviewer", ...finishing, body: { ...APPROVE, autoMerge: true },
+    project: { githubRepo: "acme/thing" }, task: inReview, work: "other", review: "caller", told: BOTH, via: "task_finish_auto_merge" },
+  { name: "/finish self-approve with autoMerge", ...finishing, body: { ...APPROVE, autoMerge: true },
+    project: { githubRepo: "acme/thing" }, task: inReview, work: "caller", told: BOTH, via: "task_finish_auto_merge" },
+  { name: "/merge by a distinct reviewer", ...finishing, path: "/merge", body: {},
+    task: inReview, work: "other", review: "caller", told: BOTH, via: "task_merge" },
+
+  { name: "a distinct reviewer's /finish approve", ...finishing, task: inReview, work: "other", review: "caller", told: [] },
+  { name: "a distinct reviewer's /transition", ...moving, task: inReview, work: "other", review: "caller", told: [] },
+  { name: "PATCH by a human who did not work on it", ...patching, task: inReview, work: "other", told: [] },
+  { name: "request changes", ...finishing, body: REQUEST_CHANGES, status: "in_progress", task: inReview, work: "caller", told: [] },
+  { name: "a discard into an abandoned state that ends the workflow", ...patching, body: { status: "abandoned" }, status: "abandoned",
+    workflow: DISCARD_ENDS, task: { status: "backlog" }, worked: ["admin"], told: [] },
+  { name: "the claimant's move in an autonomous project", ...moving, project: { governanceMode: "AUTONOMOUS" },
+    task: inReview, work: "caller", told: [] },
+  { name: "a forced move by a worker under a distinct reviewer", ...moving, by: "admin",
+    body: { status: "done", force: true, forceReason: "closed by hand" },
+    project: DISTINCT_REVIEWER, task: inReview, worked: ["admin"], told: [] },
+];
+
+describe("who is told that a task ended", () => {
+  const merged = { ok: true as const, sha: "a".repeat(40), alreadyMerged: false as const };
+  const github = () => {
+    shared.githubToken = "token";
+    vi.mocked(performPrMerge).mockResolvedValue(merged);
+  };
+
+  it.each(NOTICES)("$name", async ({ name: _name, by, method, path, body, status, told, via, ...seed }) => {
+    const world = await seedTeam(seed);
+    github();
+
+    await write(world, by, method ?? "POST", `/tasks/${world.taskId}${path}`, body);
+
+    expect((await world.read()).status).toBe(status);
+    expect(await world.notices()).toEqual(told.map((to) => ({ to, via, status, unread: true })));
+  });
+
+  const MERGES = [
+    { route: "/tasks/:id/merge", via: "task_merge", merge: (world: Awaited<ReturnType<typeof seedTeam>>) => write(world, "caller", "POST", `/tasks/${world.taskId}/merge`, {}) },
+    { route: "/github/pull-requests/:n/merge", via: "github_pr_merge", merge: (world: Awaited<ReturnType<typeof seedTeam>>) =>
+      write(world, "caller", "POST", "/github/pull-requests/1/merge", { taskId: world.taskId, owner: "acme", repo: "thing" }) },
+  ];
+  const ownWork: Seed = { project: { githubRepo: "acme/thing" }, task: inReview, work: "caller" };
+  const approve = (world: Awaited<ReturnType<typeof seedTeam>>) => write(world, "caller", "POST", `/tasks/${world.taskId}/finish`, APPROVE);
+
+  it.each(MERGES)("an approval and then $route leave each human one unread notice", async ({ merge }) => {
+    const world = await seedTeam(ownWork);
+    github();
+    const ask = await db.signal.create({ data: { type: "review_needed", taskId: world.taskId, projectId: (await db.task.findUniqueOrThrow({ where: { id: world.taskId } })).projectId, recipientUserId: world.adminId, context: {} } });
+
+    await approve(world);
+    await merge(world);
+
+    expect(await world.notices()).toEqual(BOTH.map((to) => ({ to, via: "task_finish", status: "done", unread: true })));
+    expect((await db.signal.findUniqueOrThrow({ where: { id: ask.id } })).acknowledgedAt).toBeInstanceOf(Date);
+  });
+
+  it.each(MERGES)("$route tells a human again who has acknowledged the approval's notice", async ({ merge, via }) => {
+    const world = await seedTeam(ownWork);
+    github();
+
+    await approve(world);
+    await db.signal.updateMany({ where: { taskId: world.taskId, recipientUserId: world.adminId }, data: { acknowledgedAt: new Date() } });
+    await merge(world);
+
+    expect(await world.notices()).toEqual([
+      { to: "admin", via: "task_finish", status: "done", unread: false },
+      { to: "admin", via, status: "done", unread: true },
+      { to: "bystander", via: "task_finish", status: "done", unread: true },
+    ]);
+  });
+
+  it("a task that is reopened and ended again tells the humans again", async () => {
+    const world = await seedTeam({ workflow: REOPENS, task: inReview, worked: ["admin"] });
+
+    for (const status of ["done", "review", "done"]) {
+      await write(world, "admin", "POST", `/tasks/${world.taskId}/transition`, { status });
+    }
+
+    // The admin acts, so only the second human is told, once per ending.
+    expect((await world.notices()).map((notice) => notice.to)).toEqual(["bystander", "bystander"]);
+  });
+
+  it("a notice that cannot be written leaves the step done", async () => {
+    const world = await seedTeam(ownWork);
+    await db.$executeRawUnsafe(`CREATE FUNCTION refuse_notice() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'no notices today'; END $$ LANGUAGE plpgsql`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_notice BEFORE INSERT ON signals FOR EACH ROW WHEN (NEW.type = 'self_merge_notice') EXECUTE FUNCTION refuse_notice()`);
+    try {
+      await approve(world);
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER refuse_notice ON signals`);
+      await db.$executeRawUnsafe(`DROP FUNCTION refuse_notice()`);
+    }
+
+    expect((await world.read()).status).toBe("done");
+    expect(await world.notices()).toEqual([]);
   });
 });

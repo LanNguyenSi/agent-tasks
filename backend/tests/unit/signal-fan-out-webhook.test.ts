@@ -55,6 +55,7 @@ import {
 } from "../../src/services/review-signal.js";
 import { emitTaskAvailableSignal } from "../../src/services/task-signal.js";
 import { emitSelfMergeNoticeIfApplicable } from "../../src/services/self-merge-notice.js";
+import { defaultWorkflowDefinition } from "../../src/services/default-workflow.js";
 import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
 
 const HOOK = "https://hooks.example/inbox";
@@ -248,6 +249,9 @@ describe("self_merge_notice fan-out", () => {
       projectId: "proj-1",
       actor,
       project: { soloMode: false, requireDistinctReviewer: false },
+      before: { status: "review", workActors: [], claimedByUserId: null, claimedByAgentId: "agent-1" },
+      to: "done",
+      definition: defaultWorkflowDefinition(),
       via: "task_merge",
     });
     await flush();
