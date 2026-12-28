@@ -24,14 +24,18 @@
 # pair of a date by creating the plain file offhost-YYYY-MM-DD in BACKUP_DIR
 # once the copy is verified. From the first such file on, retention removes a
 # pair older than KEEP_DAYS only when that file names its date, says on stderr
-# which dates it kept and why, and removes a date's file together with its
-# pair. The fact that confirmations are in use is remembered in the file
+# which dates it kept and why, and removes a date's file once both files of its
+# pair are gone. The fact that confirmations are in use is remembered in the file
 # .offhost-confirmed, which this script writes itself: the file of a date goes
 # with its pair, so it cannot be the only evidence. A new dump removes the file
 # of its own date before the new pair is in place. A name that only resembles
 # offhost-YYYY-MM-DD, and such a name when it is a directory or a symbolic
 # link, is no confirmation. Without any of these files retention removes old
-# pairs exactly as it did before they existed.
+# pairs exactly as it did before they existed. When .offhost-confirmed cannot
+# be written, the new pair is still published, no old pair is removed and the
+# run exits 1; a file of the new date is then renamed to offhost-0000-00-00
+# instead of removed, so that the next run still sees that confirmations are in
+# use.
 #
 # Exit codes: 0 ok; 1 the backup failed; 2 usage or setup error;
 #             4 (--check only) no complete and recent enough pair.
@@ -307,16 +311,18 @@ archive_complete "$lock/uploads.tgz" || fail "the uploads archive fails gzip -t"
 # down at once: a later run has to know it even after that file has gone with
 # its pair. A name that only resembles it is not seen by this glob; a directory
 # or a symbolic link of that name is not a confirmation. When the file cannot
-# be written, no old pair is removed either.
+# be written, the new pair is published all the same, and the run fails after
+# that, before the retention.
 confirmed_file="$dir/.offhost-confirmed"
 offhost_mode=0
+record_failed=0
 if [ -e "$confirmed_file" ]; then
   offhost_mode=1
 else
   for f in "$dir"/offhost-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
     if [ -f "$f" ] && [ ! -L "$f" ]; then
       printf '%s\n' 'off-host confirmations are in use: an old pair is removed only once offhost-<date> says its copy is verified' >"$confirmed_file" \
-        || fail "cannot write $confirmed_file, so no old pair can be judged: make $dir writable and run the script again"
+        || record_failed=1
       offhost_mode=1
       break
     fi
@@ -327,10 +333,15 @@ fi
 # a new dump stand beside an old archive. The new pair is on this host only, so
 # the confirmation the copy job left for this date goes before the new pair is
 # in place; the copy job creates it again once it has verified the new copy. A
-# name of that shape which is no confirmation is left where it is.
+# name of that shape which is no confirmation is left where it is. Without the
+# record that file may be the only sign that confirmations are in use, so it is
+# then renamed to a date no pair has instead of removed.
 if is_confirmed "$today"; then
-  rm -f -- "$dir/offhost-$today" \
-    || fail "cannot remove the confirmation of $today: the new pair of that date must not stand under a confirmation of the old one"
+  if [ "$record_failed" = 1 ]; then
+    mv -f -- "$dir/offhost-$today" "$dir/offhost-0000-00-00"
+  else
+    rm -f -- "$dir/offhost-$today"
+  fi || fail "cannot remove the confirmation of $today: the new pair of that date must not stand under a confirmation of the old one"
 fi
 swapping=1
 [ ! -e "$db" ] || mv -- "$db" "$lock/previous-db-$today.sql" || fail "cannot set the previous dump aside"
@@ -340,6 +351,8 @@ mv -- "$lock/uploads.tgz" "$up" || fail "cannot publish $up"
 swapping=0
 rm -f -- "$lock/previous-db-$today.sql" "$lock/previous-uploads-$today.tgz"
 say "wrote $db and $up"
+[ "$record_failed" = 0 ] \
+  || fail "the backup is written, but cannot write $confirmed_file, so no old pair was removed: make it writable and run the script again"
 
 # Retention, only now that this run succeeded. The newest complete pair stays
 # whatever its age (a clock that jumped must not remove the last good backup).
@@ -356,12 +369,13 @@ for day in $(pair_dates); do
       say "kept the pair of $day (older than $keep_days days): its off-host copy is not confirmed; create $dir/offhost-$day once the copy is verified" >&2
       continue
     fi
-    old=("$dir/db-$day.sql" "$dir/uploads-$day.tgz")
-    if is_confirmed "$day"; then
-      old+=("$dir/offhost-$day")
-    fi
-    rm -f -- "${old[@]}" \
+    rm -f -- "$dir/db-$day.sql" "$dir/uploads-$day.tgz" \
       || fail "the backup is written, but the old pair of $day was not removed"
+    # only after both files: what is left of a pair stays confirmed
+    if is_confirmed "$day"; then
+      rm -f -- "$dir/offhost-$day" \
+        || fail "the backup is written and the old pair of $day is removed, but not its confirmation $dir/offhost-$day"
+    fi
     say "removed the pair of $day (older than $keep_days days)"
   fi
 done

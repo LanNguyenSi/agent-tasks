@@ -117,9 +117,20 @@ printf '%s\n%s\n' \
   '/dev/a-very-long-device-name-for-the-backup-partition-0123456789 999999999 1000 999998999 1% /mnt/agent tasks/backups'
 STUB
 
-# refuses the removal whose arguments contain FAKE_RM_FAIL
+# refuses the removal whose arguments contain FAKE_RM_FAIL. With FAKE_RM_KEEP,
+# like `rm` on a file that cannot be removed: the argument ending in it stays,
+# the others go, and the status is 1
 cat >"$BIN/rm" <<'STUB'
 #!/usr/bin/env bash
+if [ -n "${FAKE_RM_KEEP:-}" ]; then
+  args=()
+  kept=0
+  for a in "$@"; do
+    case "$a" in *"$FAKE_RM_KEEP") kept=1 ;; *) args+=("$a") ;; esac
+  done
+  /bin/rm "${args[@]}" || exit 1
+  exit "$kept"
+fi
 if [ -n "${FAKE_RM_FAIL:-}" ]; then
   case "$*" in *"$FAKE_RM_FAIL"*) echo "stub rm: refused" >&2; exit 1 ;; esac
 fi
@@ -592,6 +603,8 @@ exact_name|offhost-2001-01-01|dir
 exact_name|offhost-2001-01-01|symlink
 exact_name|offhost-2001-01-01|dangling
 exact_name|offhost-2001-01-01|symlink_dir
+todays_name|offhost-2001-03-15|dir
+todays_name|offhost-2001-03-15|symlink
 short_parts|offhost-2001-1-1|file
 three_digit_year|offhost-201-01-01|file
 five_digit_year|offhost-20011-01-01|file
@@ -603,18 +616,75 @@ prefixed|xoffhost-2001-01-01|file
 hidden|.offhost-2001-01-01|file
 ROWS
 
-# the record cannot be written: the confirmation is seen, so nothing is removed
-d="$WORK/offhost_nowrite"
+# the record cannot be written: the new pair is published all the same, no old
+# pair is removed and the run fails; the next run must still know that
+# confirmations are in use, also when the only one was that of today, which the
+# publish takes away
+# label | the date of the only confirmation | its name afterwards
+while IFS='|' read -r label marked left; do
+  d="$WORK/offhost_nowrite_$label"
+  mkdir "$d"
+  seed_pair "$d" "$TODAY"
+  seed_pair "$d" 2001-01-01
+  seed_marker "$d" "$marked"
+  ln -s "$WORK/absent-dir/record" "$d/.offhost-confirmed"
+  listing="./.offhost-confirmed ./db-2001-01-01.sql ./db-$TODAY.sql ./uploads-2001-01-01.tgz ./uploads-$TODAY.tgz ./$left"
+  for nth in first second; do
+    run "$d"
+    check "record not writable, $label, $nth run: exit 1" [ "$rc" -eq 1 ]
+    check "record not writable, $label, $nth run: names the file" says "cannot write $d/.offhost-confirmed"
+    check "record not writable, $label, $nth run: the new pair is published" \
+      cmp -s "$d/db-$TODAY.sql" "$WORK/dump.sql"
+    check "record not writable, $label, $nth run: the old pair stays, no lock" \
+      [ "$(words_sorted "$(names "$d")")" = "$(words_sorted "$listing")" ]
+  done
+done <<'ROWS'
+old_confirmation|2001-01-01|offhost-2001-01-01
+only_todays_confirmation|2001-03-15|offhost-0000-00-00
+ROWS
+
+# and when that confirmation of today cannot be taken away, nothing is published
+d="$WORK/offhost_nowrite_stuck"
 mkdir "$d"
-seed_pair "$d" 2001-01-01
-seed_marker "$d" 2001-01-01 # the only confirmation: it turns the scheme on
+seed_pair "$d" "$TODAY"
+seed_marker "$d" "$TODAY"
 ln -s "$WORK/absent-dir/record" "$d/.offhost-confirmed"
 before="$(snapshot "$d")"
-run "$d"
-check "record not writable: exit 1" [ "$rc" -eq 1 ]
-check "record not writable: names the file" says "cannot write $d/.offhost-confirmed"
-check "record not writable: nothing written, and the pair that would have gone stays" \
+run "$d" FAKE_MV_FAIL=offhost-0000-00-00
+check "record not writable, confirmation stuck: exit 1" [ "$rc" -eq 1 ]
+check "record not writable, confirmation stuck: says which date" says "cannot remove the confirmation of $TODAY"
+check "record not writable, confirmation stuck: nothing published or removed, no lock" \
   [ "$(snapshot "$d")" = "$before" ]
+
+# the first confirmation ever is that of today and the day is dumped again: the
+# record has to be written before the publish takes that confirmation away, or
+# the retention of this run would not know of it
+d="$WORK/offhost_first_is_today"
+mkdir "$d"
+seed_pair "$d" "$TODAY"
+seed_marker "$d" "$TODAY"
+seed_pair "$d" 2001-01-01
+run "$d"
+check "only confirmation is of today, rerun: exit 0" [ "$rc" -eq 0 ]
+check "only confirmation is of today, rerun: the unconfirmed old pair and the record are there" \
+  [ "$(names "$d")" = "./.offhost-confirmed ./db-2001-01-01.sql ./db-$TODAY.sql ./uploads-2001-01-01.tgz ./uploads-$TODAY.tgz " ]
+
+# the confirmation goes only once both files of its pair are gone
+# label | the stub setting | what is said | the whole listing afterwards
+while IFS='|' read -r label knob said listing; do
+  d="$WORK/offhost_stuck_$label"
+  mkdir "$d"
+  seed_pair "$d" 2001-01-01
+  seed_marker "$d" 2001-01-01
+  run "$d" "$knob"
+  check "removal of a confirmed pair, $label stuck: exit 1" [ "$rc" -eq 1 ]
+  check "removal of a confirmed pair, $label stuck: says so" says "$said"
+  check "removal of a confirmed pair, $label stuck: exactly the files that stay" \
+    [ "$(words_sorted "$(names "$d")")" = "$(words_sorted "$listing")" ]
+done <<'ROWS'
+dump|FAKE_RM_KEEP=db-2001-01-01.sql|the old pair of 2001-01-01 was not removed|./.offhost-confirmed ./db-2001-01-01.sql ./db-2001-03-15.sql ./uploads-2001-03-15.tgz ./offhost-2001-01-01
+confirmation|FAKE_RM_FAIL=offhost-2001-01-01|is removed, but not its confirmation|./.offhost-confirmed ./db-2001-03-15.sql ./uploads-2001-03-15.tgz ./offhost-2001-01-01
+ROWS
 
 # a new dump drops the confirmation of its own date before the new pair is in
 # place; a confirmation of another date is left alone

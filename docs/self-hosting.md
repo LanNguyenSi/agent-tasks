@@ -335,8 +335,8 @@ old pair, so when that happens free space on that file system first (see
 newest complete pair is left and twice it no longer fits, the "Free space"
 bullet of that document says what else helps. Retention removes a pair once it
 is older than `KEEP_DAYS` (default 14 days), and it knows nothing about your
-off-host copies: without them being confirmed, an old pair is deleted even when
-the copy job is broken. A copy job that creates the plain file
+off-host copies: as long as no confirmation was ever made, an old pair is
+deleted by age even when the copy job is broken. A copy job that creates the plain file
 `offhost-YYYY-MM-DD` in `BACKUP_DIR` after a verified copy changes that: from
 the first such file on, a date older than `KEEP_DAYS` is removed only when that
 file names it, the script says on stderr which dates it kept and why, and a new
