@@ -170,7 +170,8 @@ answers `already_claimed`.
 Several agents that start work or claim a review at the same moment can still
 get the retryable `409 claim_write_conflict`, at any table size. An index on
 `reviewClaimedByAgentId` and a short random wait before the server runs a
-conflicted transaction again make that rare for review claims.
+conflicted transaction again make that rare for review claims on a filled table;
+on a small one it is more likely when many agents claim at once.
 
 The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish

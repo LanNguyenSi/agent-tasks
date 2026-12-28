@@ -39,17 +39,17 @@ describe("grounding attempts fail-closed service boundary", () => {
     const { service, mock } = setup();
     mock.$transaction.mockRejectedValue(new Prisma.PrismaClientKnownRequestError("conflict", { code: "P2034", clientVersion: "test" }));
     vi.useFakeTimers();
-    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.25).mockReturnValueOnce(0.5);
     onTestFinished(() => { random.mockRestore(); vi.useRealTimers(); });
     const attemptsAfter = async (ms: number) => {
       await vi.advanceTimersByTimeAsync(ms);
       return mock.$transaction.mock.calls.length;
     };
     const refused = expect(service.issue(ids.task, actor, "finish")).rejects.toMatchObject({ code: "grounding_verification_unavailable" });
-    // Half of 100 ms, then half of 200 ms.
+    // Half of 100 ms, then a quarter of 200 ms.
     expect(await attemptsAfter(49)).toBe(1);
     expect(await attemptsAfter(1)).toBe(2);
-    expect(await attemptsAfter(99)).toBe(2);
+    expect(await attemptsAfter(49)).toBe(2);
     expect(await attemptsAfter(1)).toBe(3);
     await refused;
   });
