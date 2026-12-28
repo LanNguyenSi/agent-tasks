@@ -1835,6 +1835,15 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       status: 200,
       row: { status: "done", prNumber: 2, autoMergeSha: null },
     },
+    {
+      writer: "approves it by an admin PATCH, which drops the old commit,",
+      during: async (id: string) => {
+        expect((await send(admin, "PATCH", `/tasks/${id}`, { status: "done" })).status).toBe(200);
+        expect((await rowOf(id)).autoMergeSha).toBeNull();
+      },
+      status: 200,
+      row: { status: "done", prNumber: 2, autoMergeSha: NEW_COMMIT },
+    },
   ])("/finish recording an earlier autoMerge, when another writer $writer during the read", async ({ during, status, row }) => {
     await noLockProject();
     merged = new Set([2, 3]);
@@ -1850,11 +1859,23 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       prNumber: 2,
     });
     duringHeadRead = () => during(id);
+    const notice = await vi.importActual<typeof import("../../src/services/self-merge-notice.js")>("../../src/services/self-merge-notice.js");
+    vi.mocked(emitSelfMergeNoticeIfApplicable).mockImplementation(notice.emitSelfMergeNoticeIfApplicable);
 
     const res = await post(author, `/tasks/${id}/finish`, { autoMerge: true });
 
     expect([res.status, await errorOf(res)]).toEqual([status, status === 409 ? "conflict" : undefined]);
     expect(await rowOf(id)).toMatchObject(row);
+    // The answer and the notice name the commit the written row holds.
+    if (status === 200) {
+      const reported = row.autoMergeSha;
+      expect(await res.json()).toMatchObject({ autoMergeSha: reported, task: { autoMergeSha: reported } });
+      await vi.waitFor(() =>
+        expect(logAuditEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ action: "task.self_merge_notice_emitted", taskId: id, payload: expect.objectContaining({ mergeSha: reported }) }),
+        ),
+      );
+    }
     // A refused call that left the task in work records the new link when sent again.
     if (row.status === "in_progress") {
       expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(200);

@@ -4165,7 +4165,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           },
         );
         if (!recoveredWrite.ok) return recoveredWrite.response;
-        const recovered = recoveredWrite.task;
+        const recovered = recoveredWrite.task; // its commit is reported: a retry may keep another writer's
         await acknowledgeSignalsForTask(task.id);
         // Mid-flight recovery: the merge happened in a prior request that
         // never got to emit the notice. Emit it now so the human-visibility
@@ -4178,7 +4178,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
             soloMode: task.project.soloMode,
             requireDistinctReviewer: task.project.requireDistinctReviewer,
           },
-          mergeSha: mergedAs,
+          mergeSha: recovered.autoMergeSha,
           via: "task_finish_auto_merge",
         });
         void logAuditEvent({
@@ -4188,7 +4188,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           taskId: task.id,
           payload: { from: task.status, to: recoveredStatus, actorType: actor.type, via: "task_finish", recovery: true },
         });
-        return c.json({ kind: "work", task: recovered, targetStatus: recoveredStatus, autoMergeSha: mergedAs });
+        return c.json({ kind: "work", task: recovered, targetStatus: recoveredStatus, autoMergeSha: recovered.autoMergeSha });
       }
       // PR not yet merged despite having autoMergeSha — fall through to
       // the normal merge path (GitHub answers a repeated merge with its commit).
