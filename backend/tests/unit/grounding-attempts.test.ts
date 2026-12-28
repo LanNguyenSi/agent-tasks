@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 vi.mock("../../src/services/team-access.js", () => ({ requireProjectWrite: vi.fn(), hasProjectRole: vi.fn() }));
 vi.mock("../../src/services/github-delegation.js", () => ({ findDelegationUser: vi.fn() }));
 import { GroundingAttemptsService } from "../../src/services/grounding-attempts.js";
@@ -34,6 +34,24 @@ describe("grounding attempts fail-closed service boundary", () => {
     mock.$transaction.mockRejectedValue(new Prisma.PrismaClientKnownRequestError("conflict", { code: "P2034", clientVersion: "test" }));
     await expect(service.issue(ids.task, actor, "finish")).rejects.toMatchObject({ code: "grounding_verification_unavailable" });
     expect(mock.$transaction).toHaveBeenCalledTimes(3);
+  });
+  it("waits a random while before each retry of a conflict, up to twice as long before the second", async () => {
+    const { service, mock } = setup();
+    mock.$transaction.mockRejectedValue(new Prisma.PrismaClientKnownRequestError("conflict", { code: "P2034", clientVersion: "test" }));
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.25).mockReturnValueOnce(0.5);
+    onTestFinished(() => { random.mockRestore(); vi.useRealTimers(); });
+    const attemptsAfter = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return mock.$transaction.mock.calls.length;
+    };
+    const refused = expect(service.issue(ids.task, actor, "finish")).rejects.toMatchObject({ code: "grounding_verification_unavailable" });
+    // Half of 100 ms, then a quarter of 200 ms.
+    expect(await attemptsAfter(49)).toBe(1);
+    expect(await attemptsAfter(1)).toBe(2);
+    expect(await attemptsAfter(49)).toBe(2);
+    expect(await attemptsAfter(1)).toBe(3);
+    await refused;
   });
   it.each(["40001", "40P01", "42501"])("retries only recognized raw SQL conflict %s", async sqlstate => {
     const { service, mock } = setup();

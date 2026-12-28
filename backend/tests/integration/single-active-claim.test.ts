@@ -1,7 +1,7 @@
 /**
- * DB-backed: an agent holds at most one active work claim, whichever of
- * POST /tasks/:id/start, /transition and /claim takes it and however close
- * together two requests arrive.
+ * DB-backed: an agent holds at most one active claim, work or review,
+ * whichever of POST /tasks/:id/start, /transition, /claim and /review/claim
+ * takes it and however close together two requests arrive.
  *
  * A file of its own: the parity table sends one request at a time over one
  * connection and never /claim, the race needs several connections and repeated
@@ -59,7 +59,9 @@ const ROUNDS = 8;
 const OTHER_TASKS = 5000;
 const SCOPES = ["tasks:read", "tasks:claim", "tasks:transition"];
 
-type Route = "start" | "transition" | "claim";
+/** `start-review` is POST /start on a task in review, which takes the review lock. */
+type Route = "start" | "transition" | "claim" | "review/claim" | "start-review";
+const takesReview = (route: Route) => route === "review/claim" || route === "start-review";
 type Agent = Extract<Actor, { type: "agent" }>;
 type Answer = { status: number; body: { error?: string; message?: string; activeClaim?: unknown } };
 
@@ -99,13 +101,16 @@ async function newAgent(): Promise<Agent> {
   return { type: "agent", tokenId, teamId, userId, scopes: SCOPES };
 }
 
-async function newTask(projectId: string) {
+async function newTask(projectId: string, status = "open") {
   const id = randomUUID();
   await db.task.create({
-    data: { id, projectId, title: "Add the export button", description: "d", status: "open", createdByUserId: userId },
+    data: { id, projectId, title: "Add the export button", description: "d", status, createdByUserId: userId },
   });
   return id;
 }
+
+/** A task the route can claim: in review for the two review routes, open otherwise. */
+const newTaskFor = (route: Route, projectId: string) => newTask(projectId, takesReview(route) ? "review" : "open");
 
 const readTask = (id: string) => db.task.findUniqueOrThrow({ where: { id } });
 
@@ -144,7 +149,7 @@ async function send(actor: Actor, route: Route, taskId: string): Promise<Answer>
     await next();
   });
   app.route("/", taskRouter);
-  const res = await app.request(`/tasks/${taskId}/${route}`, {
+  const res = await app.request(`/tasks/${taskId}/${route === "start-review" ? "start" : route}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(route === "transition" ? { status: "in_progress" } : {}),
@@ -152,12 +157,12 @@ async function send(actor: Actor, route: Route, taskId: string): Promise<Answer>
   return { status: res.status, body: (await res.json()) as Answer["body"] };
 }
 
-const alreadyClaimed = (taskId: string) => ({
+const alreadyClaimed = (taskId: string, role: "author" | "reviewer" = "author") => ({
   status: 409,
   body: {
     error: "already_claimed",
     message: "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
-    activeClaim: { taskId, title: "Add the export button", role: "author" },
+    activeClaim: { taskId, title: "Add the export button", role },
   },
 });
 
@@ -168,13 +173,18 @@ const PAIRS: [Route, Route][] = [
   ["start", "transition"],
   ["start", "claim"],
   ["claim", "transition"],
+  ["review/claim", "review/claim"],
+  ["start-review", "start-review"],
+  ["review/claim", "start-review"],
+  ["review/claim", "start"],
+  ["start-review", "start"],
 ];
 const RACES = PAIRS.flatMap(([first, second]) => [
   { first, second, apart: false, where: "one project" },
   { first, second, apart: true, where: "two projects" },
 ]);
 
-describe("two work starts of one agent at the same moment", () => {
+describe("two claims of one agent at the same moment", () => {
   let otherProject = "";
 
   beforeAll(async () => {
@@ -201,27 +211,30 @@ describe("two work starts of one agent at the same moment", () => {
     const broken: unknown[] = [];
     for (let round = 0; round < ROUNDS; round++) {
       const agent = await newAgent();
-      const tasks = [await newTask(projects[0]), await newTask(projects[apart ? 1 : 0])] as const;
+      const tasks = [await newTaskFor(first, projects[0]), await newTaskFor(second, projects[apart ? 1 : 0])] as const;
       if (!apart) for (const task of tasks) await enroll(task, projects[0]);
       const before = [await readTask(tasks[0]), await readTask(tasks[1])] as const;
       const contextBefore = [await contextAndAudit(tasks[0]), await contextAndAudit(tasks[1])] as const;
       const answers = await Promise.all([send(agent, first, tasks[0]), send(agent, second, tasks[1])]);
 
-      const claims = await db.task.count({ where: { claimedByAgentId: agent.tokenId } });
+      const claims = await db.task.count({
+        where: { OR: [{ claimedByAgentId: agent.tokenId }, { reviewClaimedByAgentId: agent.tokenId }] },
+      });
       const winner = answers[0].status === 200 ? 0 : 1;
       const loser = winner === 0 ? 1 : 0;
       if (claims !== 1 || answers[winner].status !== 200 || answers[loser].status !== 409) {
         broken.push({ round, claims, answers: answers.map((answer) => [answer.status, answer.body.error]) });
         continue;
       }
+      const refusal = alreadyClaimed(tasks[winner], takesReview(winner === 0 ? first : second) ? "reviewer" : "author");
       // The database may report a conflict before the recheck can see the
       // winner; a repeat then answers with the rule.
       if (answers[loser].body.error !== "claim_write_conflict") {
-        expect(answers[loser]).toEqual(alreadyClaimed(tasks[winner]));
+        expect(answers[loser]).toEqual(refusal);
       }
       expect(await readTask(tasks[loser])).toEqual(before[loser]);
       expect(await contextAndAudit(tasks[loser])).toEqual(contextBefore[loser]);
-      expect(await send(agent, loser === 0 ? first : second, tasks[loser])).toEqual(alreadyClaimed(tasks[winner]));
+      expect(await send(agent, loser === 0 ? first : second, tasks[loser])).toEqual(refusal);
       expect(await readTask(tasks[loser])).toEqual(before[loser]);
       expect(await contextAndAudit(tasks[loser])).toEqual(contextBefore[loser]);
     }
@@ -229,12 +242,12 @@ describe("two work starts of one agent at the same moment", () => {
   }, 30000);
 });
 
-describe("two work starts of two agents at the same moment", () => {
+describe("two claims of two agents at the same moment", () => {
   it.each(RACES)("/$first and /$second in $where both succeed", async ({ first, second, apart }) => {
     const refused: unknown[] = [];
     for (let round = 0; round < ROUNDS; round++) {
       const agents = [await newAgent(), await newAgent()] as const;
-      const tasks = [await newTask(projects[0]), await newTask(projects[apart ? 1 : 0])] as const;
+      const tasks = [await newTaskFor(first, projects[0]), await newTaskFor(second, projects[apart ? 1 : 0])] as const;
       const answers = await Promise.all([send(agents[0], first, tasks[0]), send(agents[1], second, tasks[1])]);
       if (answers.some((answer) => answer.status !== 200)) {
         refused.push({ round, answers: answers.map((answer) => [answer.status, answer.body.error]) });
@@ -295,5 +308,77 @@ describe("POST /tasks/:id/claim by a caller that holds a claim", () => {
       expect({ status: answer.status, error: answer.body.error }).toEqual({ error: undefined, ...claim });
     }
     if (claim === "rule" || claim.status !== 200) expect(await readTask(taskId)).toEqual(before);
+  });
+});
+
+it("the test database has the index through which the rule reads review claims", async () => {
+  // Without it the rule reads every task in review, and review claims of
+  // different agents conflict. Too rarely with the retries to be shown by claims.
+  const indexes = await db.$queryRaw<{ indexdef: string }[]>`
+    SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'tasks'`;
+  expect(indexes.map((index) => index.indexdef)).toContainEqual(expect.stringContaining('("reviewClaimedByAgentId")'));
+});
+
+/** Gives a task a grounding operation that holds it until it ends. */
+async function reserve(taskId: string) {
+  const operation = await db.groundingOperation.create({
+    data: {
+      id: randomUUID(), taskId, key: randomUUID(), actorType: "human", actorId: userId,
+      fingerprint: "a".repeat(64), request: { intent: "merge" }, decision: {}, state: "RESERVED",
+    },
+  });
+  await db.groundingCohort.update({ where: { taskId }, data: { reservationId: operation.id } });
+}
+
+interface ReviewAsk {
+  name: string;
+  /** A claim on another task: its work, or its review. */
+  other: "work" | "review";
+  /** The review claim on the task asked for. */
+  own?: boolean;
+  /** A grounding operation holds the task asked for. */
+  reserved?: boolean;
+  human?: boolean;
+  claim: "rule" | 200;
+}
+
+const REVIEW_ASKS: ReviewAsk[] = [
+  { name: "a work claim on another task", other: "work", claim: "rule" },
+  { name: "a review claim on another task", other: "review", claim: "rule" },
+  { name: "another claim, asking for a task held by a grounding operation", other: "work", reserved: true, claim: "rule" },
+  { name: "another claim and the review claim on the task itself, from before the rule", other: "work", own: true, claim: 200 },
+  { name: "a work claim on another task, as a human", other: "work", human: true, claim: 200 },
+];
+
+describe("POST /tasks/:id/review/claim by a caller that holds a claim", () => {
+  it.each(REVIEW_ASKS)("$name", async ({ other, own, reserved, human, claim }) => {
+    const agent = await newAgent();
+    const actor: Actor = human ? { type: "human", userId, teamId } : agent;
+    const otherTask = await newTask(projects[1]);
+    await db.task.update({
+      where: { id: otherTask },
+      data: other === "review"
+        ? { status: "review", reviewClaimedByAgentId: agent.tokenId }
+        : { status: "in_progress", ...(human ? { claimedByUserId: userId } : { claimedByAgentId: agent.tokenId }) },
+    });
+    const taskId = await newTask(projects[0], "review");
+    if (own) await db.task.update({ where: { id: taskId }, data: { reviewClaimedByAgentId: agent.tokenId } });
+    if (reserved) {
+      await enroll(taskId, projects[0]);
+      await reserve(taskId);
+    }
+    const before = await readTask(taskId);
+
+    const answer = await send(actor, "review/claim", taskId);
+
+    if (claim === "rule") {
+      const refusal = alreadyClaimed(otherTask, other === "review" ? "reviewer" : "author");
+      expect(answer).toEqual(refusal);
+      expect(await send(actor, "start-review", taskId)).toEqual(refusal);
+      expect(await readTask(taskId)).toEqual(before);
+    } else {
+      expect(answer.status).toBe(claim);
+      expect((await readTask(taskId)).reviewClaimedByAgentId).toBe(human ? null : agent.tokenId);
+    }
   });
 });

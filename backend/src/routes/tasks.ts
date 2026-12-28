@@ -99,6 +99,7 @@ import { advanceResponseFields, advanceTaskSchema, decideAdvance, GroundingAdvan
   gatesForTransitionOrNull, workStagePreview, advanceIdempotencyKeySchema as sharedAdvanceIdempotencyKeySchema } from "../services/task-advance.js";
 import {
   buildTaskStatusFilter,
+  buildWorkStartableFilter,
   findActiveAgentClaim,
   isStatusOfKind,
   loadWorkflowRows,
@@ -2108,7 +2109,8 @@ async function deriveDebugFlavor<T extends {
 //   2. Tasks in a review state with a free review-claim, whoever created them
 //   3. Claimable tasks in status `open`, not blocked, in authorized projects,
 //      skipping one whose review lock the caller holds when the project's
-//      distinct-reviewer rule bars the holder from the work claim
+//      distinct-reviewer rule bars the holder from the work claim, and one
+//      whose workflow has no start edge that leaves the task unfinished
 //   4. Nothing → idle
 //
 // Hard-limit: agents with an active author-claim OR review-claim are rejected
@@ -2276,7 +2278,9 @@ taskRouter.post("/tasks/pickup", async (c) => {
   // answers 409 on them, so offering one would loop pickup -> 409. The shape
   // (review lock left behind on an open task) is rare, so the candidates are
   // few; the shared predicate decides per project, then the pool query below
-  // excludes the ids.
+  // excludes the ids. A task whose own workflow gives a work start nowhere to
+  // go (`workStartTarget`) is left out too: task_start refuses it, and offering
+  // it would hide every later task behind it.
   const ownReviewLocked = await prisma.task.findMany({
     where: {
       status: "open",
@@ -2314,6 +2318,7 @@ taskRouter.post("/tasks/pickup", async (c) => {
       claimedByUserId: null,
       ...teamFilter,
       ...noUnresolvedBlocker,
+      AND: [buildWorkStartableFilter(workflowRows)],
     },
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
     include: {
@@ -2379,8 +2384,10 @@ taskRouter.post("/tasks/pickup", async (c) => {
 //     deprecated /claim calls `refuseAgentStart` and `decideWorkStart` and
 //     keeps its own claim write.
 //   - an agent's single active claim: asked by `refuseAgentStart` ahead of
-//     every other decision, and again by `activeClaimElsewhere` inside the
-//     serializable transaction of both claim writes, which decides.
+//     every other decision (/review/claim asks `activeClaimElsewhere` once the
+//     holder's repeat is answered), and again by `activeClaimElsewhere` inside
+//     the serializable transaction of every write of a work claim by these
+//     routes and of the review lock by /start and /review/claim, which decides.
 //   - finish: `finishClaimRefusal`, `reviewExitRefusal` and
 //     `groundingFinishRefusal`, called by /finish and, for agents, /transition.
 
@@ -2400,8 +2407,8 @@ async function activeClaimElsewhere(db: Parameters<typeof findActiveAgentClaim>[
 /** An agent's active claim on a task other than the one it asks for. */
 type ClaimElsewhere = NonNullable<Awaited<ReturnType<typeof activeClaimElsewhere>>>;
 
-/** What a work-claim write did: the rows it claimed, or the claim that refused it. */
-type WorkClaimWrite = { count: number; claimed: ClaimElsewhere | null };
+/** What a claim or review-lock write did: the rows it claimed, or the claim that refused it. */
+type ClaimWrite = { count: number; claimed: ClaimElsewhere | null };
 
 function alreadyClaimedResponse(c: Context, { existing, agentId }: ClaimElsewhere): Response {
   const role = existing.reviewClaimedByAgentId === agentId ? "reviewer" : "author";
@@ -2633,7 +2640,7 @@ async function claimAndStart(
       if (reviewHolderBlockedFromWorkClaim(lockedTask, actor, lockedTask.project))
         throw new GroundingAccessError("bad_state", 409);
     },
-    mutate: async (db, lockedTask): Promise<{ value: WorkClaimWrite; changed: boolean }> => {
+    mutate: async (db, lockedTask): Promise<{ value: ClaimWrite; changed: boolean }> => {
       const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
       if (claimed) return { value: { count: 0, claimed }, changed: false };
       const value = await db.task.updateMany({
@@ -3105,15 +3112,18 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
           // against the locked row; otherwise one actor ends up holding both claims.
           if (!checkDistinctReviewerGate(lockedTask, actor, lockedTask.project).allowed) throw new GroundingAccessError("bad_state", 409);
         },
-        mutate: async (db, lockedTask) => {
+        mutate: async (db, lockedTask): Promise<{ value: ClaimWrite; changed: boolean }> => {
+          const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
+          if (claimed) return { value: { count: 0, claimed }, changed: false };
           const value = await db.task.updateMany({
             where: withNoLiveMergeReservation({ id: lockedTask.id, prNumber: task.prNumber, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
             data: { reviewClaimedByUserId: actor.type === "human" ? actor.userId : null, reviewClaimedByAgentId: actor.type === "agent" ? actor.tokenId : null, reviewClaimedAt: new Date(), ...pin },
           });
-          return { value, changed: value.count === 1 };
+          return { value: { count: value.count, claimed: null }, changed: value.count === 1 };
         },
       });
       const claimResult = reviewMutation.value;
+      if (claimResult.claimed) return alreadyClaimedResponse(c, claimResult.claimed);
       if (claimResult.count === 0) {
         return conflictOrMergeInProgress(c, task.id, REVIEW_LOCK_LOST_CONFLICT_MESSAGE);
       }
@@ -7637,7 +7647,7 @@ taskRouter.post("/tasks/:id/claim", answerClaimWriteConflict(async (c) => {
       // Identity rule, repeated for a review claim that landed since the read.
       if (reviewHolderBlockedFromWorkClaim(lockedTask, actor, lockedTask.project)) throw new GroundingAccessError("bad_state", 409);
     },
-    mutate: async (db, lockedTask): Promise<{ value: WorkClaimWrite; changed: boolean }> => {
+    mutate: async (db, lockedTask): Promise<{ value: ClaimWrite; changed: boolean }> => {
       const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
       if (claimed) return { value: { count: 0, claimed }, changed: false };
       const value = await db.task.updateMany({
@@ -8792,6 +8802,11 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
     return c.json({ task }, 200);
   }
 
+  // Single active claim, as on /start. Asked after the holder's repeat, which
+  // takes nothing new; the locked write below asks again and decides.
+  const claimedElsewhere = await activeClaimElsewhere(prisma, actor, task.id);
+  if (claimedElsewhere) return alreadyClaimedResponse(c, claimedElsewhere);
+
   // Atomic compare-and-swap: only acquire the lock if it is still free. The
   // null-check above is a fast path; two reviewers can both pass it before
   // either writes (TOCTOU). Guarding on `reviewClaimedBy* IS NULL` makes
@@ -8810,15 +8825,18 @@ taskRouter.post("/tasks/:id/review/claim", answerClaimWriteConflict(async (c) =>
       // the locked row; otherwise one actor ends up holding both claims.
       if (!checkDistinctReviewerGate(lockedTask, actor, lockedTask.project).allowed) throw new GroundingAccessError("bad_state", 409);
     },
-    mutate: async (db, lockedTask) => {
+    mutate: async (db, lockedTask): Promise<{ value: ClaimWrite; changed: boolean }> => {
+      const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
+      if (claimed) return { value: { count: 0, claimed }, changed: false };
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, prNumber: task.prNumber, reviewClaimedByUserId: null, reviewClaimedByAgentId: null }),
         data: { reviewClaimedByUserId: actor.type === "human" ? actor.userId : null, reviewClaimedByAgentId: actor.type === "agent" ? actor.tokenId : null, reviewClaimedAt: new Date(), ...pin },
       });
-      return { value, changed: value.count === 1 };
+      return { value: { count: value.count, claimed: null }, changed: value.count === 1 };
     },
   });
   const claimResult = reviewMutation.value;
+  if (claimResult.claimed) return alreadyClaimedResponse(c, claimResult.claimed);
   if (claimResult.count === 0) {
     return conflictOrMergeInProgress(c, task.id, REVIEW_LOCK_LOST_CONFLICT_MESSAGE);
   }

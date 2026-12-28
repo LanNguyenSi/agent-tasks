@@ -412,11 +412,11 @@ function notClaimedError(message: string): TeachingError {
   });
 }
 
-// 2. Claim wall / solo multi-task. task_pickup and task_start both return
-// 409 `already_claimed` when the caller already holds an active claim
-// (backend/src/routes/tasks.ts: POST /tasks/pickup, POST
-// /tasks/:id/start). The backend's own code is already specific, so it is
-// kept verbatim as this entry's code.
+// 2. Claim wall / solo multi-task. task_pickup, task_start, tasks_claim and
+// review_claim return 409 `already_claimed` when the caller already holds an
+// active claim (backend/src/routes/tasks.ts: pickup, start, claim and
+// review/claim). The backend's own code is already specific, so it is kept
+// verbatim as this entry's code.
 //
 // Review-retention case (rc-v1-C008 Cold-Start-Eval, 2026-08-12 live
 // finding; generalized on the rc-v1-already-claimed-review-recipe review

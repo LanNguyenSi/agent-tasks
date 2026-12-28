@@ -146,17 +146,32 @@ answer `409 bad_state`, write nothing and take no claim. The way out is an
 explicit transition (`POST /api/tasks/:id/transition`) with its own rules. On a
 task enrolled in Grounding a human makes that transition.
 
-A work start keeps an agent to one active claim. `task_start`, an agent's work start on
-`/transition` and the deprecated `POST /api/tasks/:id/claim` answer `409
-already_claimed`, naming the held claim in `activeClaim`, while the agent has an
-active work or review claim on another task; humans are exempt. The rule is
-asked again inside the transaction that writes the work claim, so of two work
-starts of one agent sent at the same moment, for any two tasks, at most one
-takes a claim. The other answers `409 already_claimed`, or `409
-claim_write_conflict` when the database kept refusing its transaction before the
-rule could be asked; it wrote nothing, and a repeat answers `already_claimed`.
-On a small, fresh installation agents that start at the same moment can get the
-retryable `409 claim_write_conflict`.
+The work pool of `task_pickup` leaves such a task out, and one whose initial
+state has no edge at all, and offers the next candidate. It asks the same
+question as the work start (`workStartTarget`) of the task's own workflow: the
+pinned one, else the project default, else the built-in one. A stored definition
+that cannot be read excludes nothing.
+
+A work start and a review claim keep an agent to one active claim.
+`task_start` (work start and review claim), an agent's work start on
+`/transition`, the deprecated `POST /api/tasks/:id/claim` and `POST
+/api/tasks/:id/review/claim` answer `409 already_claimed`, naming the held claim
+in `activeClaim`, while the agent has an active work or review claim on another
+task; humans are exempt. `/review/claim` gives its own refusals on the task
+first (`403` without write access or under the distinct-reviewer rule, `400
+bad_request` when the task is not in review, `409 conflict` when another
+reviewer holds it), and a repeat by the agent that already holds the review
+claim of the task is answered before the rule is asked. The rule is asked again inside the transaction that writes the work claim or the
+review lock of these routes, so of two claims of one agent sent at the same
+moment, for any two tasks, at most one takes. The other answers `409
+already_claimed`, or `409 claim_write_conflict` when the database kept refusing
+its transaction before the rule could be asked; it wrote nothing, and a repeat
+answers `already_claimed`.
+Several agents that start work or claim a review at the same moment can still
+get the retryable `409 claim_write_conflict`, at any table size. An index on
+`reviewClaimedByAgentId` and a short random wait before the server runs a
+conflicted transaction again make that rare for review claims on a filled table;
+on a small one it is more likely when many agents claim at once.
 
 The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish

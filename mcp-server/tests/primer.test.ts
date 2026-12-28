@@ -100,6 +100,8 @@ const NON_VERB_TOKENS = new Set([
   "cross_repo_pr_rejected", // 400 error code (task_submit_pr)
   "no_effective_repo", // 400 error code (pull_requests_create / pull_requests_comment with no effective repo)
   "already_claimed", // 409 error code example (rc-v1-C004 review round 2)
+  "tasks_claim", // deprecated claim tool (legacy mode), a source of already_claimed
+  "review_claim", // deprecated claim tool (legacy mode), a source of already_claimed
   "not_claimed", // 403 error code (rc-v1-C005: acting without a claim)
   "pr_author_mismatch", // 403 error code (rc-v1-C005: task_submit_pr)
   "force_admin_only", // 403 error code (rc-v1-C005: tasks_transition force=true)

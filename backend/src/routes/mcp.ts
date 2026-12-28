@@ -703,7 +703,7 @@ function buildServer(token: string): McpServer {
     "review_claim",
     {
       description:
-        "Acquire the single-reviewer lock on a task in review. A task can have at most one active reviewer at a time; call review_release or review_approve/review_request_changes to free the lock. Fails if the caller is the task's claimant (no self-review) or if another reviewer already holds the lock.",
+        "Acquire the single-reviewer lock on a task in review. A task can have at most one active reviewer at a time; call review_release or review_approve/review_request_changes to free the lock. Fails if the caller is the task's claimant (no self-review) or if another reviewer already holds the lock, and with already_claimed if an agent holds an active claim on another task.",
       inputSchema: { taskId: uuid() },
     },
     async ({ taskId }) => {
