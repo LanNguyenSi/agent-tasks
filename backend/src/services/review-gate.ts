@@ -184,7 +184,7 @@ export function checkReviewApprovalGate(
 }
 
 const NO_WORK_ACTOR_MESSAGE =
-  "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
+  "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true and a forceReason), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
 
 /** Message of a refused approval of a task in a review state. */
 export function distinctReviewerRejectionMessage(reason?: DistinctReviewerRejection): string {
@@ -194,7 +194,7 @@ export function distinctReviewerRejectionMessage(reason?: DistinctReviewerReject
 
 /** Message of a refused move into a terminal state from a state that is not a review state. */
 export function terminalWithoutReviewMessage(): string {
-  return "This project requires a distinct reviewer, so a task ends only through a review: move it to a review state and have a different account or agent claim the review and approve it. Without a review state in the workflow, a project admin can force the move (POST /tasks/:id/transition with force: true) or add a review state to the workflow.";
+  return "This project requires a distinct reviewer, so a task ends only through a review: move it to a review state and have a different account or agent claim the review and approve it. Without a review state in the workflow, a project admin can force the move (POST /tasks/:id/transition with force: true and a forceReason) or add a review state to the workflow.";
 }
 
 /** Message of a refused review claim. */
