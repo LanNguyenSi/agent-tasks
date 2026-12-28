@@ -998,6 +998,9 @@ describe.each(WEBHOOK_WRITERS)(
 
     it("POST /tasks/:id/finish autoMerge recovery (merged earlier, PR event lands before the write): completes (200, claim cleared)", async () => {
       github.prMergedPostCheckPasses = true;
+      // What the mocked merge check needs and reads: a delegation and a merged pull request.
+      vi.mocked(findDelegationUser).mockResolvedValueOnce({ userId, login: "delegate", githubAccessToken: `ghp_${randomUUID()}` });
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ head: { sha: "a".repeat(40) }, state: "closed", merged: true, merge_commit_sha: "feedface" }), { status: 200 }));
       const taskId = await seedTask({
         status: "in_progress",
         claimedByUserId: userId,
@@ -1013,8 +1016,13 @@ describe.each(WEBHOOK_WRITERS)(
       const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
       expect(row.status).toBe("done");
       expect(row.claimedByUserId).toBeNull();
-      expect(row.autoMergeSha).toBe("cafebabe");
+      // The stored commit was of another pull request: the retry writes and reports GitHub's.
+      expect(row.autoMergeSha).toBe("feedface");
       expect(row.result).toBe("shipped");
+      expect(logAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "task.merge_webhook_first", taskId, payload: expect.objectContaining({ mergeSha: "feedface" }) }),
+      );
+      vi.unstubAllGlobals();
     });
   },
 );

@@ -142,8 +142,21 @@ export async function casUpdateTaskStatus<I extends Prisma.TaskInclude>(
  *     and ANOTHER handler holds a live merge reservation (this handler's own
  *     lease had lapsed); the same request sent again passes once that merge
  *     has finished.
+ *   - `pr_changed`: the write is bound to a pull request (`LinkedPr`) and the
+ *     task names another one now.
  */
-export type MergedLossReason = "status_changed" | "claim_moved" | "merge_in_progress";
+export type MergedLossReason = "status_changed" | "claim_moved" | "merge_in_progress" | "pr_changed";
+
+/**
+ * Binds a post-merge write whose merge commit was read for the task's pull
+ * request: it lands only while the task still has that PR number.
+ * `storedSha` is the commit the request found on the task. A retry that has no
+ * commit to write keeps another one, which a writer stored since for this PR.
+ */
+export interface LinkedPr {
+  prNumber: number | null;
+  storedSha: string | null;
+}
 
 /** The outcome of a status write that follows an irreversible merge. */
 export type MergedStatusWrite<T> =
@@ -161,6 +174,7 @@ export type MergedStatusWrite<T> =
   | { kind: "lost"; currentStatus: string | null; reason: MergedLossReason };
 
 type LossRow = TaskStatusCasSnapshot & {
+  prNumber?: number | null;
   mergeReservedAt?: Date | null;
   mergeReservedByUserId?: string | null;
   mergeReservedByAgentId?: string | null;
@@ -170,7 +184,9 @@ function lossReason(
   snapshot: TaskStatusCasSnapshot,
   row: LossRow | null,
   reservation?: MergeReservation | null,
+  linkedPr?: LinkedPr,
 ): MergedLossReason {
+  if (row && linkedPr && row.prNumber !== linkedPr.prNumber) return "pr_changed";
   if (row && row.status === snapshot.status && row.statusVersion === snapshot.statusVersion) {
     const live = row.mergeReservedAt != null && isMergeReservationLive({ mergeReservedAt: row.mergeReservedAt });
     const own =
@@ -210,21 +226,27 @@ export async function casUpdateTaskStatusAfterMerge<I extends Prisma.TaskInclude
   targetStatus: string,
   include: I,
   reservation?: MergeReservation | null,
+  linkedPr?: LinkedPr,
 ): Promise<MergedStatusWrite<Prisma.TaskGetPayload<{ include: I }>>> {
   // The write that records the merge also releases the handler's reservation,
   // so the task never shows a finished merge together with a live reservation.
   data = { ...data, ...MERGE_RESERVATION_CLEAR };
-  const written = await casUpdateTaskStatus(db, snapshot, data, include, undefined, reservation);
+  const samePr = linkedPr ? { prNumber: linkedPr.prNumber } : undefined;
+  const written = await casUpdateTaskStatus(db, snapshot, data, include, samePr, reservation);
   if (written) return { kind: "written", task: written, webhookFirst: false };
 
   const current = await db.task.findUnique({ where: { id: snapshot.id } });
   if (!current) return { kind: "lost", currentStatus: null, reason: "status_changed" };
   if (current.status !== targetStatus) {
-    return { kind: "lost", currentStatus: current.status, reason: lossReason(snapshot, current, reservation) };
+    return { kind: "lost", currentStatus: current.status, reason: lossReason(snapshot, current, reservation, linkedPr) };
   }
 
   const resultKept = current.result !== null && current.result !== undefined;
+  const keepNewerCommit = (retry: Prisma.TaskUncheckedUpdateManyInput, row: { autoMergeSha?: string | null }) => {
+    if (linkedPr && retry.autoMergeSha === null && row.autoMergeSha !== linkedPr.storedSha) delete retry.autoMergeSha;
+  };
   const retryData: Prisma.TaskUncheckedUpdateManyInput = { ...data };
+  keepNewerCommit(retryData, current);
   if (resultKept) delete retryData.result;
   // Writing `result` is conditional on it still being null: a result stored
   // between the fresh-row read and this write must not be overwritten.
@@ -234,7 +256,7 @@ export async function casUpdateTaskStatusAfterMerge<I extends Prisma.TaskInclude
     current,
     retryData,
     include,
-    writesResult ? { result: null } : undefined,
+    writesResult ? { ...samePr, result: null } : samePr,
     reservation,
   );
   let kept = resultKept;
@@ -248,7 +270,8 @@ export async function casUpdateTaskStatusAfterMerge<I extends Prisma.TaskInclude
     if (latest && latest.status === targetStatus && latest.result !== null && latest.result !== undefined) {
       const withoutResult = { ...retryData };
       delete withoutResult.result;
-      retried = await casUpdateTaskStatus(db, latest, withoutResult, include, undefined, reservation);
+      keepNewerCommit(withoutResult, latest);
+      retried = await casUpdateTaskStatus(db, latest, withoutResult, include, samePr, reservation);
       kept = true;
       prior = latest;
       latest = undefined;
@@ -266,7 +289,7 @@ export async function casUpdateTaskStatusAfterMerge<I extends Prisma.TaskInclude
   // read), so read it again before reporting a status.
   if (latest === undefined) latest = await db.task.findUnique({ where: { id: snapshot.id } });
   if (!latest) return { kind: "lost", currentStatus: null, reason: "status_changed" };
-  return { kind: "lost", currentStatus: latest.status, reason: lossReason(snapshot, latest, reservation) };
+  return { kind: "lost", currentStatus: latest.status, reason: lossReason(snapshot, latest, reservation, linkedPr) };
 }
 
 /** Answer text of `409 grounding_github_fence_conflict` for a reservation write the repository fence refused. */

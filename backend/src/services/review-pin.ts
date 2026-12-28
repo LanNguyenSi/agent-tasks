@@ -9,8 +9,7 @@
  *
  * `autoMergeSha`, the recorded merge, belongs to the pull request of the record.
  * A new record therefore drops the one on the task, also when it has no number or
- * no head; a write that merges in the same request puts its merge commit after
- * the record.
+ * no head; a write that records a merge puts its merge commit after the record.
  *
  * `reviewPinnedAt` tells the cases apart that the two other columns cannot:
  *
@@ -32,6 +31,7 @@
 import type { Actor } from "../types/auth.js";
 import { isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
 import { isForeignDeliverable } from "./gates/pr-repo-matches-project.js";
+import { fetchPullRequest } from "./github-checks.js";
 import { fetchOwnTaskHead, fetchTaskMergeHead } from "./grounding-context.js";
 import { parseOwnerRepo } from "./transition-rules.js";
 
@@ -73,17 +73,13 @@ export interface PinnableTask {
  * Never throws: a head that cannot be read is stored as missing. Call it before
  * the transaction that writes the record, and make that write conditional on
  * `prNumber` still being the one read here.
- *
- * `mergedAs` is the merge commit of a pull request that is merged already, for
- * the write that records that merge later. Without it the record drops the
- * recorded merge of the task.
  */
-export async function readReviewPin(task: PinnableTask, actor: Actor, mergedAs: string | null = null): Promise<ReviewRecord> {
+export async function readReviewPin(task: PinnableTask, actor: Actor): Promise<ReviewRecord> {
   return {
     reviewedPrNumber: task.prNumber,
     reviewedHeadSha: await readHead(task, actor),
     reviewPinnedAt: new Date(),
-    autoMergeSha: mergedAs,
+    autoMergeSha: null,
   };
 }
 
@@ -101,6 +97,18 @@ async function readHead(task: PinnableTask, actor: Actor): Promise<string | null
 }
 
 /**
+ * The merge commit GitHub names for the task's pull request, read with `token`,
+ * or null when there is none to name: the pull request is not merged, it cannot
+ * be read, or it is a foreign deliverable. Never throws.
+ */
+export async function readMergeCommit(task: PinnableTask, token: string | null): Promise<string | null> {
+  const parsed = parseOwnerRepo(task.project.githubRepo);
+  if (!token || !parsed || task.prNumber == null || isForeignDeliverable(task, task.project)) return null;
+  const pull = await fetchPullRequest(parsed.owner, parsed.repo, task.prNumber, token, { afterMerge: true }).catch(() => null);
+  return pull?.merged ? (pull.merge_commit_sha ?? null) : null;
+}
+
+/**
  * The pin an approval stores, or null when a review lock is held: then the pin
  * written with the lock says what was reviewed, and the approval keeps it.
  * Without a lock a pin left on the task belongs to an earlier review and is
@@ -109,10 +117,9 @@ async function readHead(task: PinnableTask, actor: Actor): Promise<string | null
 export async function readApprovalPin(
   task: PinnableTask & { reviewClaimedByUserId: string | null; reviewClaimedByAgentId: string | null },
   actor: Actor,
-  mergedAs: string | null = null,
 ): Promise<ReviewRecord | null> {
   if (task.reviewClaimedByUserId || task.reviewClaimedByAgentId) return null;
-  return readReviewPin(task, actor, mergedAs);
+  return readReviewPin(task, actor);
 }
 
 export interface ReviewPinRefusal {

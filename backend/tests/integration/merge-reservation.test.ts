@@ -102,6 +102,8 @@ vi.mock("../../src/services/grounding-client.js", () => ({
 // handlers take it) and lets a test run code "inside the GitHub call".
 const github = vi.hoisted(() => ({
   performPrMerge: vi.fn(),
+  /** When set, the `prMerged` check is the real one instead of the passing stand-in. */
+  realMergeCheck: false,
   /** How many times the stand-in reached the point of calling GitHub. */
   githubCalls: 0,
   /** Runs inside the GitHub call, after the reservation was taken. */
@@ -129,7 +131,7 @@ vi.mock("../../src/services/transition-rules.js", async (importOriginal) => {
     evaluateTransitionRules: (...args: Parameters<typeof original.evaluateTransitionRules>) => {
       const [rules] = args;
       // The prMerged post-check after the merge passes.
-      if (rules?.length === 1 && rules[0] === "prMerged") {
+      if (rules?.length === 1 && rules[0] === "prMerged" && !github.realMergeCheck) {
         return Promise.resolve({ failed: [], unknown: [], errors: {} });
       }
       return original.evaluateTransitionRules(...args);
@@ -158,6 +160,8 @@ import { projectInviteAdminRouter } from "../../src/routes/invites.js";
 import { workflowRouter } from "../../src/routes/workflows.js";
 import { logAuditEvent } from "../../src/services/audit.js";
 import { findDelegationUser } from "../../src/services/github-delegation.js";
+import { fetchPullRequest } from "../../src/services/github-checks.js";
+import { emitSelfMergeNoticeIfApplicable } from "../../src/services/self-merge-notice.js";
 import { reserveTaskForMerge } from "../../src/services/task-status-cas.js";
 import { findWorkflowTemplate } from "../../src/services/workflow-templates.js";
 import { MERGE_RESERVATION_TTL_MS, noLiveMergeReservation, releaseMergeReservation } from "../../src/services/task-merge-reservation.js";
@@ -271,6 +275,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   shared.afterTaskRead = null;
   releases.found = [];
+  github.realMergeCheck = false;
   github.githubCalls = 0;
   github.insideMerge = null;
   github.answer = { ok: true, sha: "deadbeef", alreadyMerged: false };
@@ -995,12 +1000,19 @@ describe("work finish with autoMerge and the link of the task", () => {
 
   it("still records a merge that was already made, whatever the stored link names", async () => {
     const taskId = await seedCrossLinked({ autoMergeSha: "merged-before" });
+    // What the merge check, mocked in this file, needs and reads: a delegation and a merged pull request.
+    vi.mocked(findDelegationUser).mockResolvedValueOnce({ userId: authorId, login: "delegate", githubAccessToken: `ghp_${randomUUID()}` } as never);
+    vi.stubGlobal("fetch", async (input: unknown) => {
+      if (String(input) !== "https://api.github.com/repos/acme/thing/pulls/1") throw new Error(`unexpected request: ${String(input)}`);
+      return new Response(JSON.stringify({ head: { sha: "a".repeat(40) }, state: "closed", merged: true, merge_commit_sha: "merged-before" }), { status: 200 });
+    });
 
     const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true });
 
     expect(res.status).toBe(200);
     expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", autoMergeSha: "merged-before" });
     expect(github.githubCalls).toBe(0);
+    vi.unstubAllGlobals();
   });
 });
 
@@ -1471,6 +1483,10 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   /** The heads GitHub reports, by PR number. */
   let heads: Record<number, string>;
   let merged: Set<number>;
+  /** The merge commit GitHub names for each merged PR; null or no field for none. */
+  let commits: Record<number, string | null | undefined>;
+  /** The delegated token of the test: its own, so no cached PR answer crosses tests. */
+  let delegated: string;
   /** The merge calls GitHub received. */
   let puts: Array<{ prNumber: number; sha?: string }>;
   let reads: number;
@@ -1497,6 +1513,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   beforeEach(async () => {
     heads = { 1: HEAD, 2: HEAD };
     merged = new Set();
+    commits = { 1: MERGE_COMMIT, 2: MERGE_COMMIT };
+    delegated = `ghp_${randomUUID()}`;
     puts = [];
     reads = 0;
     readAs = [];
@@ -1509,7 +1527,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     agent = await seedAgent(MERGE_SCOPES);
     vi.mocked(findDelegationUser).mockImplementation(async (_teamId, _permission, options) =>
       options?.preferUserId && connected.has(options.preferUserId)
-        ? { userId: options.preferUserId, login: "delegate", githubAccessToken: "ghp_x" }
+        ? { userId: options.preferUserId, login: "delegate", githubAccessToken: delegated }
         : null,
     );
     const real = await vi.importActual<typeof import("../../src/services/github-merge.js")>("../../src/services/github-merge.js");
@@ -1531,6 +1549,10 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
           html_url: `https://github.com/acme/thing/pull/${prNumber}`,
           base: { repo: { full_name: "acme/thing" } },
           head: { sha },
+          state: merged.has(prNumber) ? "closed" : "open",
+          merged: merged.has(prNumber),
+          // Before the merge GitHub names a test merge here.
+          merge_commit_sha: merged.has(prNumber) ? commits[prNumber] : "e".repeat(40),
         });
       }
       const { sha } = JSON.parse(String(init?.body)) as { sha?: string };
@@ -1547,6 +1569,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.mocked(findDelegationUser).mockReset().mockResolvedValue(null);
+    vi.mocked(emitSelfMergeNoticeIfApplicable).mockReset().mockResolvedValue(0);
   });
 
   const rowOf = (taskId: string) => db.task.findUniqueOrThrow({ where: { id: taskId } });
@@ -1721,9 +1744,146 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   it("the /finish that records an earlier autoMerge pins what was merged", async () => {
     await autonomousProject();
     const id = await seedTask({ status: "in_progress", claimedByUserId: authorId, claimedAt: new Date(), autoMergeSha: "cafebabe", ...PR_FIELDS });
+    merged = new Set([1]);
+    commits[1] = "cafebabe";
     expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(200);
     expect(puts).toEqual([]);
     expect(await rowOf(id)).toMatchObject({ status: "done", reviewedPrNumber: 1, reviewedHeadSha: HEAD, autoMergeSha: "cafebabe" });
+  });
+  const OLD_COMMIT = "1".repeat(40);
+  const NEW_COMMIT = "2".repeat(40);
+  it.each([
+    { when: "GitHub names it", recorded: NEW_COMMIT, realCheck: true },
+    { when: "GitHub names it, under a review lock", recorded: NEW_COMMIT, locked: true },
+    // With the real `prMerged` check a cached open answer ends the recovery before
+    // the commit is read, so this row and the other mocked ones are defence in depth.
+    {
+      when: "an answer from before the merge is cached",
+      recorded: NEW_COMMIT,
+      arrange: async () => {
+        merged.delete(2);
+        await fetchPullRequest("acme", "thing", 2, delegated);
+        merged.add(2);
+      },
+    },
+    { when: "GitHub says merged and names no commit", recorded: null, arrange: async () => { commits[2] = null; } },
+    { when: "GitHub says merged and names no commit, under a review lock", recorded: null, locked: true, arrange: async () => { commits[2] = null; } },
+    { when: "GitHub says merged and leaves the commit out", recorded: null, arrange: async () => { commits[2] = undefined; } },
+    { when: "GitHub does not say merged and names a test merge", recorded: null, arrange: async () => { merged.delete(2); } },
+    { when: "the pull request cannot be read", recorded: null, arrange: async () => { delete heads[2]; } },
+    { when: "the deliverable is in another repository", recorded: null, task: { deliverableRepo: "other/repo" } },
+  ])("/finish after an autoMerge of another pull request records the commit of the linked one, or none: $when", async ({ recorded, locked, task, arrange, realCheck }) => {
+    await noLockProject();
+    github.realMergeCheck = realCheck ?? false;
+    merged = new Set([1, 2]);
+    commits = { 1: OLD_COMMIT, 2: NEW_COMMIT };
+    const id = await seedTask({
+      status: "in_progress",
+      claimedByUserId: authorId,
+      claimedAt: new Date(),
+      autoMergeSha: OLD_COMMIT,
+      ...PR_FIELDS,
+      prUrl: "https://github.com/acme/thing/pull/2",
+      prNumber: 2,
+      ...(locked ? { reviewClaimedByUserId: reviewerId, reviewClaimedAt: new Date() } : {}),
+      ...task,
+    });
+    await arrange?.();
+    const notice = await vi.importActual<typeof import("../../src/services/self-merge-notice.js")>("../../src/services/self-merge-notice.js");
+    vi.mocked(emitSelfMergeNoticeIfApplicable).mockImplementation(notice.emitSelfMergeNoticeIfApplicable);
+
+    const res = await post(author, `/tasks/${id}/finish`, { autoMerge: true });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ autoMergeSha: recorded, task: { autoMergeSha: recorded } });
+    expect(await rowOf(id)).toMatchObject({ status: "done", autoMergeSha: recorded });
+    await vi.waitFor(() =>
+      expect(logAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "task.self_merge_notice_emitted", taskId: id, payload: expect.objectContaining({ mergeSha: recorded }) }),
+      ),
+    );
+    // The task is finished: a repeated call holds no claim and changes nothing.
+    expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(403);
+    expect((await rowOf(id)).autoMergeSha).toBe(recorded);
+    expect(puts).toEqual([]);
+    // The check and the commit read share one answer from GitHub.
+    if (realCheck) expect(readAs.filter((header) => header === `Bearer ${delegated}`)).toHaveLength(1);
+  });
+  /** Another writer finished the task and left the stored commit, or stored another. */
+  const finishElsewhere = (id: string, autoMergeSha?: string) =>
+    db.task.update({ where: { id }, data: { status: "done", statusVersion: { increment: 1 }, claimedByUserId: null, claimedAt: null, autoMergeSha } });
+  const relink = async (id: string) => {
+    expect((await send(author, "PATCH", `/tasks/${id}`, { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 })).status).toBe(200);
+  };
+  it.each([
+    { writer: "relinks the task", during: relink, status: 409, row: { status: "in_progress", prNumber: 3, autoMergeSha: OLD_COMMIT } },
+    {
+      writer: "finishes and relinks the task",
+      during: async (id: string) => { await relink(id); await finishElsewhere(id); },
+      status: 409,
+      row: { status: "done", prNumber: 3, autoMergeSha: OLD_COMMIT },
+    },
+    {
+      writer: "finishes the task with the linked commit while the read fails",
+      during: async (id: string) => { delete heads[2]; await finishElsewhere(id, NEW_COMMIT); },
+      status: 200,
+      row: { status: "done", prNumber: 2, autoMergeSha: NEW_COMMIT },
+    },
+    {
+      writer: "finishes the task with the old commit still on it while the read fails",
+      during: async (id: string) => { delete heads[2]; await finishElsewhere(id); },
+      status: 200,
+      row: { status: "done", prNumber: 2, autoMergeSha: null },
+    },
+    {
+      writer: "approves it by an admin PATCH, which drops the old commit,",
+      during: async (id: string) => {
+        expect((await send(admin, "PATCH", `/tasks/${id}`, { status: "done" })).status).toBe(200);
+        expect((await rowOf(id)).autoMergeSha).toBeNull();
+      },
+      status: 200,
+      row: { status: "done", prNumber: 2, autoMergeSha: NEW_COMMIT },
+    },
+  ])("/finish recording an earlier autoMerge, when another writer $writer during the read", async ({ during, status, row }) => {
+    await noLockProject();
+    merged = new Set([2, 3]);
+    commits = { 2: NEW_COMMIT, 3: MERGE_COMMIT };
+    heads[3] = HEAD;
+    const id = await seedTask({
+      status: "in_progress",
+      claimedByUserId: authorId,
+      claimedAt: new Date(),
+      autoMergeSha: OLD_COMMIT,
+      ...PR_FIELDS,
+      prUrl: "https://github.com/acme/thing/pull/2",
+      prNumber: 2,
+    });
+    duringHeadRead = () => during(id);
+    const notice = await vi.importActual<typeof import("../../src/services/self-merge-notice.js")>("../../src/services/self-merge-notice.js");
+    vi.mocked(emitSelfMergeNoticeIfApplicable).mockImplementation(notice.emitSelfMergeNoticeIfApplicable);
+
+    const res = await post(author, `/tasks/${id}/finish`, { autoMerge: true });
+
+    expect([res.status, await errorOf(res)]).toEqual([status, status === 409 ? "conflict" : undefined]);
+    expect(await rowOf(id)).toMatchObject(row);
+    // The answer, the notice and the audit event name the commit the written row holds.
+    if (status === 200) {
+      const reported = row.autoMergeSha;
+      expect(await res.json()).toMatchObject({ autoMergeSha: reported, task: { autoMergeSha: reported } });
+      await vi.waitFor(() =>
+        expect(logAuditEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ action: "task.self_merge_notice_emitted", taskId: id, payload: expect.objectContaining({ mergeSha: reported }) }),
+        ),
+      );
+      expect(logAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "task.merge_webhook_first", taskId: id, payload: expect.objectContaining({ mergeSha: reported }) }),
+      );
+    }
+    // A refused call that left the task in work records the new link when sent again.
+    if (row.status === "in_progress") {
+      expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(200);
+      expect(await rowOf(id)).toMatchObject({ status: "done", prNumber: 3, autoMergeSha: MERGE_COMMIT });
+    }
   });
   it("the PR number of a foreign deliverable is not looked up in the project's repository", async () => {
     const id = await seedReviewTask({ ...unlocked, workActors: [`user:${authorId}`], deliverableRepo: "other/repo" });
@@ -2134,8 +2294,13 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     { ...ONE_STEP[1]!, form: "work finish that records an earlier autoMerge", earlier: { autoMergeSha: "cafebabe" }, sent: [] },
   ])("/finish with autoMerge ($form) keeps the pull request number when the head cannot be read after the merge", async ({ seed, body, earlier, sent }) => {
     const id = await seed({ reviewedPrNumber: 2, reviewedHeadSha: PUSHED, reviewPinnedAt: new Date(0), ...earlier });
-    delete heads[1];
     merged = new Set(sent.length ? [] : [1]);
+    if (!sent.length) {
+      // The merge check, mocked in this file, has just read the merged pull request.
+      commits[1] = "cafebabe";
+      await fetchPullRequest("acme", "thing", 1, delegated);
+    }
+    delete heads[1];
     expect((await post(author, `/tasks/${id}/finish`, body)).status).toBe(200);
     expect(puts).toEqual(sent);
     const recorded = (earlier as { autoMergeSha?: string }).autoMergeSha ?? MERGE_COMMIT;

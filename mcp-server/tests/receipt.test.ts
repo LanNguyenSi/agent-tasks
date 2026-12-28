@@ -571,10 +571,9 @@ describe("receiptForMerge", () => {
   // Regression coverage for the fabricated-transition bug: `transition` must
   // never appear, in either alreadyMerged direction. The route admits both
   // `review` and an idempotent `done` retry as valid starting states, and
-  // `alreadyMerged` describes the GitHub PR's own merge state, not whether a
-  // DB transition happened on this call: task.status alone reports the
-  // outcome (see receipt.ts's receiptForMerge doc comment for the full
-  // out-of-band-merge scenario that made keying off alreadyMerged wrong).
+  // `alreadyMerged` does not say whether a DB transition happened on this
+  // call: task.status alone reports the outcome (see receipt.ts's
+  // receiptForMerge doc comment).
 
   it("a fresh merge (alreadyMerged: false) carries task status but no transition field, within the tier-1 budget", () => {
     const receipt = receiptForMerge({ task: { id: "t1", status: "done" }, merged: true, sha: "abc", alreadyMerged: false });

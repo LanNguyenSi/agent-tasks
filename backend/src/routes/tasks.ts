@@ -129,6 +129,7 @@ import {
   reserveTaskForMerge,
   taskStatusCasWhere,
   taskStatusVersionWhere,
+  type LinkedPr,
 } from "../services/task-status-cas.js";
 import {
   isMergeReservationLive,
@@ -138,7 +139,7 @@ import {
   type MergeReservation,
 } from "../services/task-merge-reservation.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
-import { clearPinOnReopen, clearReviewPin, readApprovalPin, readReviewPin } from "../services/review-pin.js";
+import { clearPinOnReopen, clearReviewPin, readApprovalPin, readMergeCommit, readReviewPin } from "../services/review-pin.js";
 import { emitForceTransitionedSignal } from "../services/force-transition-signal.js";
 import {
   recordWorkActors,
@@ -242,7 +243,9 @@ const CLAIM_RELEASE_LOST_CONFLICT_MESSAGE =
  * before this write (the merge cannot be undone): a lost race then still
  * completes when the system's own PR-merge webhook already moved the task to
  * the status this write targets, and otherwise answers a distinct 409 that
- * carries the merge sha and leaves an audit event for the operator. Without a
+ * carries the merge sha and leaves an audit event for the operator. A write
+ * bound to a pull request (`merge.linkedPr`) that finds another one on the task
+ * answers the plain 409, since the request sent again reads that one. Without a
  * merge a lost race is the plain "reload and retry" 409 and nothing is written;
  * `extraWhere` is a further condition of that write (a merge cannot be undone,
  * so it does not apply after one).
@@ -254,7 +257,7 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
   data: Prisma.TaskUncheckedUpdateManyInput,
   targetStatus: string,
   include: I,
-  merge: { sha: string | null; via: string } | null,
+  merge: { sha: string | null; via: string; linkedPr?: LinkedPr } | null,
   extraWhere?: Prisma.TaskWhereInput,
 ): Promise<
   | { ok: true; task: Prisma.TaskGetPayload<{ include: I }>; resultKept: boolean }
@@ -279,6 +282,9 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
     held && held.taskId === task.id ? held.reservation : null,
   );
   if (written.ok) return { ok: true, task: written.task, resultKept: written.resultKept };
+  if (written.prChanged) {
+    return { ok: false, response: await conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE) };
+  }
   return { ok: false, response: c.json(written.body, 409) };
 }
 
@@ -4131,6 +4137,9 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       });
       if (postCheck.failed.length === 0) {
         // PR is merged on GitHub — complete the transition without re-calling merge.
+        // The stored commit may be of a pull request the task had before, so
+        // only the one GitHub names for the linked one is recorded.
+        const mergedAs = await readMergeCommit(task, delegate?.githubAccessToken ?? null);
         // Compare-and-swap, same as the review-finish write above.
         // The PR is already merged, so a lost race completes against the
         // webhook-moved row or answers the merged-but-changed 409.
@@ -4141,15 +4150,22 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           {
             status: recoveredStatus,
             ...clearAllClaims,
-            ...(await readApprovalPin(task, actor, task.autoMergeSha)),
+            ...(await readApprovalPin(task, actor)),
+            // Set here: under a review lock there is no record that carries it.
+            autoMergeSha: mergedAs,
             ...(result !== undefined ? { result } : {}),
           },
           recoveredStatus,
           taskInclude,
-          { sha: task.autoMergeSha, via: "task_finish_auto_merge_recovery" },
+          {
+            sha: mergedAs,
+            via: "task_finish_auto_merge_recovery",
+            // The commit was read for this pull request; a relink since then ends in a 409.
+            linkedPr: { prNumber: task.prNumber, storedSha: task.autoMergeSha },
+          },
         );
         if (!recoveredWrite.ok) return recoveredWrite.response;
-        const recovered = recoveredWrite.task;
+        const recovered = recoveredWrite.task; // its commit is reported: a retry may keep another writer's
         await acknowledgeSignalsForTask(task.id);
         // Mid-flight recovery: the merge happened in a prior request that
         // never got to emit the notice. Emit it now so the human-visibility
@@ -4162,7 +4178,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
             soloMode: task.project.soloMode,
             requireDistinctReviewer: task.project.requireDistinctReviewer,
           },
-          mergeSha: task.autoMergeSha,
+          mergeSha: recovered.autoMergeSha,
           via: "task_finish_auto_merge",
         });
         void logAuditEvent({
@@ -4172,7 +4188,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           taskId: task.id,
           payload: { from: task.status, to: recoveredStatus, actorType: actor.type, via: "task_finish", recovery: true },
         });
-        return c.json({ kind: "work", task: recovered, targetStatus: recoveredStatus, autoMergeSha: task.autoMergeSha });
+        return c.json({ kind: "work", task: recovered, targetStatus: recoveredStatus, autoMergeSha: recovered.autoMergeSha });
       }
       // PR not yet merged despite having autoMergeSha — fall through to
       // the normal merge path (GitHub answers a repeated merge with its commit).

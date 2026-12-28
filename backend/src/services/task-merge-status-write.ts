@@ -15,6 +15,7 @@ import type { Prisma } from "@prisma/client";
 import { logAuditEvent } from "./audit.js";
 import {
   casUpdateTaskStatusAfterMerge,
+  type LinkedPr,
   type TaskStatusCasSnapshot,
 } from "./task-status-cas.js";
 import type { MergeReservation } from "./task-merge-reservation.js";
@@ -34,13 +35,13 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
   data: Prisma.TaskUncheckedUpdateManyInput,
   targetStatus: string,
   include: I,
-  merge: { sha: string | null; via: string },
+  merge: { sha: string | null; via: string; linkedPr?: LinkedPr },
   reservation?: MergeReservation | null,
 ): Promise<
   | { ok: true; task: Prisma.TaskGetPayload<{ include: I }>; resultKept: boolean }
-  | { ok: false; body: MergedButStatusChangedBody }
+  | { ok: false; prChanged: boolean; body: MergedButStatusChangedBody }
 > {
-  const outcome = await casUpdateTaskStatusAfterMerge(db, task, data, targetStatus, include, reservation);
+  const outcome = await casUpdateTaskStatusAfterMerge(db, task, data, targetStatus, include, reservation, merge.linkedPr);
   const actorId = actor.type === "human" ? actor.userId : undefined;
   if (outcome.kind === "written") {
     if (outcome.webhookFirst) {
@@ -51,7 +52,7 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
         taskId: task.id,
         payload: {
           via: merge.via,
-          mergeSha: merge.sha,
+          mergeSha: merge.sha ?? outcome.task.autoMergeSha, // without one, the retry may keep another writer's
           status: targetStatus,
           actorType: actor.type,
           // The state the retry completed against: the other writer's status
@@ -91,6 +92,8 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
         "request could record it. The task was not updated; reconcile it by hand.";
   return {
     ok: false,
+    // The caller that bound the write answers this as a plain conflict.
+    prChanged: outcome.reason === "pr_changed",
     body: {
       error: "merged_but_status_changed",
       message,
