@@ -13,6 +13,7 @@ import { groundingSettings } from "./grounding-verification.js";
 import type { GroundingAttemptsConfig } from "./grounding-attempts.js";
 import { getGroundingClient, type GroundingClient } from "./grounding-client.js";
 import { evaluateGroundingGate } from "./gates/grounding-gate.js";
+import type { AuditAction } from "./audit.js";
 
 const token = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 const common = { reason: z.string().min(1).max(2000).refine(value => value.trim().length > 0), expectedRevision: z.number().int().min(0).max(2147483646), key: token };
@@ -104,7 +105,7 @@ export class GroundingMigrationService {
       const after = json({ state: afterState, cohort: await db.groundingCohort.findUnique({ where: { taskId } }), binding: await db.groundingBinding.findUnique({ where: { taskId } }) });
       const result = { taskId, action: request.action, held: afterState.held, revision: afterState.revision };
       await db.groundingMigrationCommand.create({ data: { taskId, key: request.key, actorId: actor.userId, fingerprint, request: json(request), before, after, result } });
-      await db.auditLog.create({ data: { taskId, projectId: task.projectId, actorId: actor.userId, action: "task.grounding.migration", payload: { actorType: "human", reason: request.reason, key: request.key, request: json(request), before, after } } });
+      await db.auditLog.create({ data: { taskId, projectId: task.projectId, actorId: actor.userId, action: "task.grounding.migration" satisfies AuditAction, payload: { actorType: "human", reason: request.reason, key: request.key, request: json(request), before, after } } });
       return result;
     });
   }

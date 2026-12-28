@@ -244,7 +244,26 @@ export type AuditAction =
   // routes/tasks.ts for why this is the one door back in. Distinct from
   // "task.transitioned" so the audit trail can tell a workflow-engine move
   // apart from this out-of-band recovery write.
-  | "task.unabandoned";
+  | "task.unabandoned"
+  // Shared grounding decisions and the configured-GitHub observation events.
+  // Every one of them is written with `db.auditLog.create` inside the
+  // transaction of the effect it describes, where a failed audit write aborts
+  // that transaction, never through `logAuditEvent` (which swallows errors).
+  // See docs/events.md, "Shared grounding decisions".
+  | "task.grounding.completed"
+  | "task.grounding.overridden"
+  | "task.grounding.disposed"
+  | "task.grounding.cancelled"
+  | "task.grounding.merge_guard_consumed"
+  | "task.grounding.migration"
+  | "task.grounding.context_observed"
+  | "task.grounding.external_pending"
+  | "task.github.observed"
+  | "project.grounding.context_mutated"
+  // One configured GitHub PR-create operation whose remote proof disagrees with
+  // the proof already stored for it. The operation keeps its stored proof and
+  // its state (pending or already COMPLETED); see docs/events.md for the payload.
+  | "github.pr_create_conflict";
 
 export interface AuditPayload {
   [key: string]: unknown;
@@ -283,7 +302,7 @@ export async function logAuditEvent(opts: {
   try {
     await prisma.auditLog.create({
       data: {
-        action: opts.action,
+        action: opts.action satisfies AuditAction,
         actorId: opts.actorId ?? null,
         projectId: opts.projectId ?? null,
         taskId: opts.taskId ?? null,
@@ -331,12 +350,12 @@ export async function getAuditLogs(opts: {
 /** Mandatory decision audit: failure aborts the caller's transaction. */
 export async function logGroundingDecision(db: Prisma.TransactionClient, input: {
   taskId: string; projectId: string; actorType: string; actorId: string; operationId: string;
-  action: "task.grounding.completed" | "task.grounding.overridden" | "task.grounding.disposed" | "task.grounding.cancelled" | "task.grounding.merge_guard_consumed";
+  action: Extract<AuditAction, "task.grounding.completed" | "task.grounding.overridden" | "task.grounding.disposed" | "task.grounding.cancelled" | "task.grounding.merge_guard_consumed">;
   decision: Prisma.InputJsonValue;
 }) {
   await db.auditLog.create({ data: {
     taskId: input.taskId, projectId: input.projectId,
-    actorId: input.actorType === "human" ? input.actorId : null, action: input.action,
+    actorId: input.actorType === "human" ? input.actorId : null, action: input.action satisfies AuditAction,
     payload: { operationId: input.operationId, actorType: input.actorType, actorId: input.actorId, decision: input.decision },
   } });
 }
@@ -346,6 +365,6 @@ export async function logGroundingContextMutation(db: Prisma.TransactionClient, 
   projectId: string; actorType: string; actorId: string; taskIds: string[]; reason: string;
 }) {
   await db.auditLog.create({ data: { projectId: input.projectId, actorId: input.actorType === "human" ? input.actorId : null,
-    action: "project.grounding.context_mutated", payload: { actorType: input.actorType, actorId: input.actorId, taskIds: input.taskIds, reason: input.reason },
+    action: "project.grounding.context_mutated" satisfies AuditAction, payload: { actorType: input.actorType, actorId: input.actorId, taskIds: input.taskIds, reason: input.reason },
   } });
 }
