@@ -52,7 +52,7 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
         taskId: task.id,
         payload: {
           via: merge.via,
-          mergeSha: merge.sha,
+          mergeSha: merge.sha ?? outcome.task.autoMergeSha, // without one, the retry may keep another writer's
           status: targetStatus,
           actorType: actor.type,
           // The state the retry completed against: the other writer's status

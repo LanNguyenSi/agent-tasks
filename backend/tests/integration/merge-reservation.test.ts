@@ -1866,7 +1866,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
 
     expect([res.status, await errorOf(res)]).toEqual([status, status === 409 ? "conflict" : undefined]);
     expect(await rowOf(id)).toMatchObject(row);
-    // The answer and the notice name the commit the written row holds.
+    // The answer, the notice and the audit event name the commit the written row holds.
     if (status === 200) {
       const reported = row.autoMergeSha;
       expect(await res.json()).toMatchObject({ autoMergeSha: reported, task: { autoMergeSha: reported } });
@@ -1874,6 +1874,9 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
         expect(logAuditEvent).toHaveBeenCalledWith(
           expect.objectContaining({ action: "task.self_merge_notice_emitted", taskId: id, payload: expect.objectContaining({ mergeSha: reported }) }),
         ),
+      );
+      expect(logAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "task.merge_webhook_first", taskId: id, payload: expect.objectContaining({ mergeSha: reported }) }),
       );
     }
     // A refused call that left the task in work records the new link when sent again.
