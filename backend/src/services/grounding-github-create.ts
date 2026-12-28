@@ -8,7 +8,7 @@ import { acquireGithubFence, assertGithubFenceOwned, releaseGithubFence, withGit
 import { findDelegationUser } from "./github-delegation.js";
 import { decryptGithubToken } from "./github-token-crypto.js";
 import { NO_EFFECTIVE_REPO_ERROR, noEffectiveRepoMessage, requireEffectiveRepo, type EffectiveRepoRequirementResult } from "./gates/pr-repo-matches-project.js";
-import { logGroundingContextMutation } from "./audit.js";
+import { logGroundingContextMutation, type AuditAction } from "./audit.js";
 import { recordWorkActors } from "./review-gate.js";
 import { GroundingPrLinkRefused, prClaimStateRefusal, prLinkReposWhere } from "./pr-fields.js";
 import { taskStatusCasWhere } from "./task-status-cas.js";
@@ -120,7 +120,7 @@ export class GroundingGithubCreateService {
     if (operation.proofConflict) return operation;
     const diagnostic = { source, priorState: operation.state, original: operation.observed, conflicting: observed, observedAt: new Date().toISOString() };
     const changed = await db.groundingGithubCreateOperation.update({ where: { id: operation.id }, data: { proofConflict: diagnostic as unknown as Prisma.InputJsonObject } });
-    await db.auditLog.create({ data: { taskId: operation.taskId, projectId: operation.projectId, actorId: null, action: "github.pr_create_conflict", payload: { actorType: "system_observation", operationId: operation.id, ...diagnostic } as unknown as Prisma.InputJsonObject } });
+    await db.auditLog.create({ data: { taskId: operation.taskId, projectId: operation.projectId, actorId: null, action: "github.pr_create_conflict" satisfies AuditAction, payload: { actorType: "system_observation", operationId: operation.id, ...diagnostic } as unknown as Prisma.InputJsonObject } });
     await db.comment.create({ data: { taskId: operation.taskId, content: `[github] PR creation ${operation.id} has conflicting remote proof; reconciliation remains pending.` } });
     return changed;
   }
@@ -231,9 +231,9 @@ export class GroundingGithubCreateService {
           if (written.count !== 1) conflict();
           await invalidateGroundingContext(tx, taskId);
           await logGroundingContextMutation(tx, { projectId: task.projectId, actorType: actor.type, actorId: actor.tokenId, taskIds: [taskId], reason: "github_pr_create_binding" });
-          await tx.auditLog.create({ data: { action: "github.pr_created", actorId: operation.delegateUserId, projectId: task.projectId, taskId,
+          await tx.auditLog.create({ data: { action: "github.pr_created" satisfies AuditAction, actorId: operation.delegateUserId, projectId: task.projectId, taskId,
             payload: { operationId: operation.id, agentTokenId: actor.tokenId, delegatedUserId: operation.delegateUserId, owner: request.owner, repo: request.repo, prNumber: frozen.number, prUrl: frozen.url, sourceRepo: frozen.sourceRepo, headRef: frozen.headRef, observedHeadSha: frozen.headSha, baseRef: frozen.baseRef } } });
-          if (task.deliverableRepo && (!task.project.githubRepo || canonicalGithubRepo(task.deliverableRepo) !== canonicalGithubRepo(task.project.githubRepo))) await tx.auditLog.create({ data: { action: "task.foreign_pr_linked", actorId: operation.delegateUserId, projectId: task.projectId, taskId, payload: { operationId: operation.id, prUrl: frozen.url, deliverableRepo: task.deliverableRepo, projectRepo: task.project.githubRepo, via: "github_pr_create" } } });
+          if (task.deliverableRepo && (!task.project.githubRepo || canonicalGithubRepo(task.deliverableRepo) !== canonicalGithubRepo(task.project.githubRepo))) await tx.auditLog.create({ data: { action: "task.foreign_pr_linked" satisfies AuditAction, actorId: operation.delegateUserId, projectId: task.projectId, taskId, payload: { operationId: operation.id, prUrl: frozen.url, deliverableRepo: task.deliverableRepo, projectRepo: task.project.githubRepo, via: "github_pr_create" } } });
           await tx.groundingGithubCreateOperation.update({ where: { id: operation.id }, data: { state: "COMPLETED", result: body, completedAt: new Date() } });
           await releaseGithubFence(tx, owner);
         });

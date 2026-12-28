@@ -6,7 +6,7 @@
 import type { Prisma, Signal } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { createSignals, type SignalContext } from "./signal.js";
-import { logAuditEvent } from "./audit.js";
+import { logAuditEvent, type AuditAction } from "./audit.js";
 
 /**
  * The agent tokens eligible to receive task_available signals: active
@@ -89,7 +89,7 @@ export async function createTaskAvailableSignalsInTx(
     );
   }
   await db.auditLog.create({
-    data: { projectId: task.projectId, taskId: task.id, action: "task.created", payload: { event: "task_available_signal", recipientCount: agents.length } },
+    data: { projectId: task.projectId, taskId: task.id, action: "task.created" satisfies AuditAction, payload: { event: "task_available_signal", recipientCount: agents.length } },
   });
   return signals;
 }

@@ -4,6 +4,7 @@ import { STATUS_VERSION_BUMP } from "./task-status-cas.js";
 import { clearAllClaims, clearReview } from "./task-claim-fields.js";
 import { clearOnReopen, clearReviewPin } from "./review-pin.js";
 import { assertNoGroundingReservation, invalidateGroundingContext } from "./grounding-transaction.js";
+import type { AuditAction } from "./audit.js";
 
 export type GithubObservedContextChange = {
   task: GroundingTask;
@@ -27,7 +28,7 @@ export async function applyGithubObservedContext(tx: Prisma.TransactionClient, c
       if (updated.count !== 1) mismatch();
     }
     await invalidateGroundingContext(tx, task.id);
-    await tx.auditLog.create({ data: { taskId: task.id, projectId: task.projectId, actorId: null, action: "task.grounding.context_observed", payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, reason: event.reason, changedFields: Object.keys(patch) } } });
+    await tx.auditLog.create({ data: { taskId: task.id, projectId: task.projectId, actorId: null, action: "task.grounding.context_observed" satisfies AuditAction, payload: { source: "github_webhook", actorType: "system_observation", deliveryId: event.deliveryId, reason: event.reason, changedFields: Object.keys(patch) } } });
   }
   return actual.length;
 }

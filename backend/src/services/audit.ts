@@ -244,7 +244,40 @@ export type AuditAction =
   // routes/tasks.ts for why this is the one door back in. Distinct from
   // "task.transitioned" so the audit trail can tell a workflow-engine move
   // apart from this out-of-band recovery write.
-  | "task.unabandoned";
+  | "task.unabandoned"
+  // Shared grounding decisions and the configured-GitHub observation events.
+  // Every one of them is written with `db.auditLog.create` inside the
+  // transaction of the effect it describes, where a failed audit write aborts
+  // that transaction, never through `logAuditEvent` (which swallows errors).
+  // See docs/events.md, "Shared grounding decisions".
+  | "task.grounding.completed"
+  | "task.grounding.overridden"
+  | "task.grounding.disposed"
+  | "task.grounding.cancelled"
+  | "task.grounding.merge_guard_consumed"
+  | "task.grounding.migration"
+  | "task.grounding.context_observed"
+  | "task.grounding.external_pending"
+  | "task.github.observed"
+  | "project.grounding.context_mutated"
+  // One configured GitHub PR-create operation whose remote proof disagrees with
+  // the proof already stored for it (`POST` or a later `READ` saw another pull
+  // request). The operation keeps its stored proof and its pending state; the
+  // row records the disagreement and the caller answers 202
+  // `grounding_github_create_conflict`. Payload `{ actorType:
+  // "system_observation", operationId, source, priorState, original, conflicting,
+  // observedAt }` on the operation's task and project, with no `actorId`.
+  | "github.pr_create_conflict";
+
+/**
+ * Compile-time membership check for an action literal handed to a direct
+ * `auditLog.create` (a write inside another service's transaction, where the
+ * row cannot go through `logAuditEvent`'s error swallowing): the literal must
+ * be an `AuditAction`, so the catalog of docs/events.md cannot drift from an
+ * action the backend actually writes. Use it as
+ * `action: AuditActionMember<"a.b" | "c.d">` or `action: "a.b" satisfies AuditAction`.
+ */
+export type AuditActionMember<A extends AuditAction> = A;
 
 export interface AuditPayload {
   [key: string]: unknown;
@@ -331,7 +364,7 @@ export async function getAuditLogs(opts: {
 /** Mandatory decision audit: failure aborts the caller's transaction. */
 export async function logGroundingDecision(db: Prisma.TransactionClient, input: {
   taskId: string; projectId: string; actorType: string; actorId: string; operationId: string;
-  action: "task.grounding.completed" | "task.grounding.overridden" | "task.grounding.disposed" | "task.grounding.cancelled" | "task.grounding.merge_guard_consumed";
+  action: AuditActionMember<"task.grounding.completed" | "task.grounding.overridden" | "task.grounding.disposed" | "task.grounding.cancelled" | "task.grounding.merge_guard_consumed">;
   decision: Prisma.InputJsonValue;
 }) {
   await db.auditLog.create({ data: {
@@ -346,6 +379,6 @@ export async function logGroundingContextMutation(db: Prisma.TransactionClient, 
   projectId: string; actorType: string; actorId: string; taskIds: string[]; reason: string;
 }) {
   await db.auditLog.create({ data: { projectId: input.projectId, actorId: input.actorType === "human" ? input.actorId : null,
-    action: "project.grounding.context_mutated", payload: { actorType: input.actorType, actorId: input.actorId, taskIds: input.taskIds, reason: input.reason },
+    action: "project.grounding.context_mutated" satisfies AuditAction, payload: { actorType: input.actorType, actorId: input.actorId, taskIds: input.taskIds, reason: input.reason },
   } });
 }
