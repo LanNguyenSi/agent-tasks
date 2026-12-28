@@ -338,7 +338,9 @@ fi
 # then renamed to a date no pair has instead of removed.
 if is_confirmed "$today"; then
   if [ "$record_failed" = 1 ]; then
-    mv -f -- "$dir/offhost-$today" "$dir/offhost-0000-00-00"
+    # mv would put the file into a directory of that name, where no run finds it
+    [ ! -d "$dir/offhost-0000-00-00" ] \
+      && mv -f -- "$dir/offhost-$today" "$dir/offhost-0000-00-00"
   else
     rm -f -- "$dir/offhost-$today"
   fi || fail "cannot remove the confirmation of $today: the new pair of that date must not stand under a confirmation of the old one"

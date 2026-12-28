@@ -108,7 +108,9 @@ file from its own path, so it can be started from any directory.
   script cannot write `.offhost-confirmed`, it still writes the new pair,
   removes no old pair and exits 1; a confirmation of the new date is then
   renamed to `offhost-0000-00-00` instead of removed, so that the next run
-  still knows that confirmations are in use. A new dump removes the confirmation of its own date before the
+  still knows that confirmations are in use. `--check` does not report this
+  state, because the new pair is there: watch the exit code or the log of the
+  backup run. A new dump removes the confirmation of its own date before the
   new pair is in place, so a pair is never confirmed for a copy of files it no
   longer holds; the copy job creates the file again once it has verified the
   new copy. Only that exact name as a plain file confirms anything: a name
@@ -338,8 +340,9 @@ finished and never at the same time as `backup.sh`:
     || { echo "$(date '+%F %T') copy FAILED: scp exited non-zero, no offhost- file was created" >&2; exit 1; }
   remote="$(ssh ops@<backup-host> "cd /backups && sha256sum ${P}db-$D.sql ${P}uploads-$D.tgz")" \
     || { echo "$(date '+%F %T') copy NOT VERIFIED: no checksums from the backup host, no offhost- file was created" >&2; exit 1; }
-  [ "$remote" = "$(cd "$BACKUP_DIR" && sha256sum "${P}db-$D.sql" "${P}uploads-$D.tgz")" ] \
-    || { echo "$(date '+%F %T') copy NOT VERIFIED: the checksums differ, no offhost- file was created" >&2; exit 1; }
+  [ -n "$remote" ] \
+    && [ "$remote" = "$(cd "$BACKUP_DIR" && sha256sum "${P}db-$D.sql" "${P}uploads-$D.tgz")" ] \
+    || { echo "$(date '+%F %T') copy NOT VERIFIED: the checksums differ or are missing, no offhost- file was created" >&2; exit 1; }
   if [ -z "$P" ]; then : >"$BACKUP_DIR/offhost-$D"; fi
 )
 ```

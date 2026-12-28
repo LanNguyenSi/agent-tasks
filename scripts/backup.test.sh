@@ -644,17 +644,28 @@ only_todays_confirmation|2001-03-15|offhost-0000-00-00
 ROWS
 
 # and when that confirmation of today cannot be taken away, nothing is published
-d="$WORK/offhost_nowrite_stuck"
-mkdir "$d"
-seed_pair "$d" "$TODAY"
-seed_marker "$d" "$TODAY"
-ln -s "$WORK/absent-dir/record" "$d/.offhost-confirmed"
-before="$(snapshot "$d")"
-run "$d" FAKE_MV_FAIL=offhost-0000-00-00
-check "record not writable, confirmation stuck: exit 1" [ "$rc" -eq 1 ]
-check "record not writable, confirmation stuck: says which date" says "cannot remove the confirmation of $TODAY"
-check "record not writable, confirmation stuck: nothing published or removed, no lock" \
-  [ "$(snapshot "$d")" = "$before" ]
+# label | the stub setting | what stands under the other name
+while IFS='|' read -r label knob kind; do
+  d="$WORK/offhost_nowrite_stuck_$label"
+  mkdir "$d"
+  seed_pair "$d" "$TODAY"
+  seed_marker "$d" "$TODAY"
+  ln -s "$WORK/absent-dir/record" "$d/.offhost-confirmed"
+  case "$kind" in
+    dir) mkdir "$d/offhost-0000-00-00" ;;
+    symlink_dir) mkdir "$WORK/spare-dir" && ln -s "$WORK/spare-dir" "$d/offhost-0000-00-00" ;;
+  esac
+  before="$(snapshot "$d")"
+  run "$d" ${knob:+"$knob"}
+  check "record not writable, confirmation stuck ($label): exit 1" [ "$rc" -eq 1 ]
+  check "record not writable, confirmation stuck ($label): says which date" says "cannot remove the confirmation of $TODAY"
+  check "record not writable, confirmation stuck ($label): nothing published or removed, no lock" \
+    [ "$(snapshot "$d")" = "$before" ]
+done <<'ROWS'
+rename_fails|FAKE_MV_FAIL=offhost-0000-00-00|none
+directory_there||dir
+link_to_directory_there||symlink_dir
+ROWS
 
 # the first confirmation ever is that of today and the day is dumped again: the
 # record has to be written before the publish takes that confirmation away, or
