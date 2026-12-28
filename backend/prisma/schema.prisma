@@ -512,6 +512,7 @@ model Task {
   @@index([status])
   @@index([claimedByUserId])
   @@index([claimedByAgentId])
+  @@index([reviewClaimedByAgentId])
   @@index([projectId, status])
   @@index([labels], type: Gin)
   groundingBinding GroundingBinding?

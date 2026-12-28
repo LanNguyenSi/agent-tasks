@@ -8,6 +8,10 @@
  * that holder; otherwise the agent loops pickup -> start -> 409. Other
  * callers, other governance modes and the holder's other tasks are unaffected.
  *
+ * The work pool also leaves out a task whose own workflow gives a work start
+ * nowhere to go: task_start refuses it, and offering it would hide every later
+ * task.
+ *
  * Review pool: the pool offers a task in review when task_start would let the
  * caller claim the review. Who created the task is not part of that rule: the
  * distinct-reviewer gate looks at the work claimant only. A live merge
@@ -337,5 +341,85 @@ describe("POST /tasks/pickup review pool against Postgres", () => {
     const body = await (await pickup(holder)).json();
     expect(body.kind).toBe("review");
     expect(body.task.id).toBe(ownHigh);
+  });
+});
+
+/** A workflow definition from "from>to" edges out of its states; `done` and `cancelled` are terminal. */
+const definition = (...edges: string[]) => ({
+  initialState: "open",
+  states: ["open", "in_progress", "done", "cancelled"].map((name) => ({ name, label: name, terminal: name === "done" || name === "cancelled" })),
+  transitions: edges.map((edge) => {
+    const [from, to] = edge.split(">");
+    return { from, to };
+  }),
+});
+const ORDINARY = definition("open>in_progress", "in_progress>done");
+const ALL_ENDING = definition("open>done", "open>cancelled", "in_progress>done");
+const NO_START_EDGE = definition("in_progress>done");
+
+type StartRow = {
+  name: string;
+  /** The project's default rows, oldest first. */
+  defaults?: unknown[];
+  /** The workflow the task is pinned to. */
+  pinned?: unknown;
+  offered: boolean;
+  /** What task_start answers on the task; absent where it cannot read the workflow. */
+  start?: number;
+};
+
+const START_ROWS: StartRow[] = [
+  { name: "built-in workflow", offered: true, start: 200 },
+  { name: "project default: every start edge ends the task", defaults: [ALL_ENDING], offered: false, start: 409 },
+  { name: "project default: no start edge", defaults: [NO_START_EDGE], offered: false, start: 409 },
+  { name: "project default: an ending edge listed before a working one", defaults: [definition("open>cancelled", "open>in_progress")], offered: true, start: 200 },
+  { name: "pinned: every start edge ends the task", pinned: ALL_ENDING, offered: false, start: 409 },
+  { name: "pinned: no start edge", pinned: NO_START_EDGE, offered: false, start: 409 },
+  { name: "pinned that ends the task over an ordinary default", defaults: [ORDINARY], pinned: ALL_ENDING, offered: false, start: 409 },
+  { name: "ordinary pinned over a default that ends the task", defaults: [ALL_ENDING], pinned: ORDINARY, offered: true, start: 200 },
+  { name: "two default rows, the older one is ordinary", defaults: [ORDINARY, ALL_ENDING], offered: true, start: 200 },
+  { name: "two default rows, the older one ends the task", defaults: [ALL_ENDING, ORDINARY], offered: false, start: 409 },
+  { name: "stored start edge into backlog, which is dropped on read", defaults: [definition("open>backlog", "open>done")], offered: false, start: 409 },
+  { name: "a definition that cannot be read", pinned: {}, offered: true },
+];
+
+async function seedWorkflow(inProject: string, stored: unknown, isDefault: boolean, createdAt = new Date()) {
+  const id = randomUUID();
+  await db.workflow.create({ data: { id, projectId: inProject, name: "w", isDefault, definition: stored as object, createdAt } });
+  return id;
+}
+
+describe("POST /tasks/pickup work pool and the start edges of a task's workflow", () => {
+  it.each(START_ROWS)("$name: offered $offered", async ({ defaults = [], pinned, offered, start: startStatus }) => {
+    const subjectProject = await seedProject("AUTONOMOUS", false, true);
+    for (const [index, stored] of defaults.entries()) await seedWorkflow(subjectProject, stored, true, new Date(Date.UTC(2026, 0, index + 1)));
+    const workflowId = pinned === undefined ? null : await seedWorkflow(subjectProject, pinned, false);
+    const subject = await seedTask({ workflowId, createdAt: new Date("2026-01-01T00:00:00Z") }, subjectProject);
+    // An ordinary task in another project, behind the subject in the pool.
+    const next = await seedTask({ createdAt: new Date("2026-01-02T00:00:00Z") });
+
+    const res = await pickup(holder);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.kind).toBe("work");
+    expect(body.task.id).toBe(offered ? subject : next);
+    if (startStatus !== undefined) expect((await start(holder, subject)).status).toBe(startStatus);
+  });
+
+  it("skips every unstartable task of a mixed pool, pinned and by project default", async () => {
+    const byDefault = await seedProject("AUTONOMOUS", false, true);
+    await seedWorkflow(byDefault, ALL_ENDING, true);
+    const pinnedId = await seedWorkflow(projectId, NO_START_EDGE, false);
+    const at = (day: number) => ({ createdAt: new Date(Date.UTC(2026, 0, day)) });
+    await seedTask(at(1), byDefault);
+    await seedTask({ ...at(2), workflowId: pinnedId });
+    const rescued = await seedTask({ ...at(3), workflowId: await seedWorkflow(byDefault, ORDINARY, false) }, byDefault);
+
+    const body = await (await pickup(holder)).json();
+    expect(body.kind).toBe("work");
+    expect(body.task.id).toBe(rescued);
+
+    await db.task.delete({ where: { id: rescued } });
+    expect(await (await pickup(holder)).json()).toEqual({ kind: "idle" });
   });
 });

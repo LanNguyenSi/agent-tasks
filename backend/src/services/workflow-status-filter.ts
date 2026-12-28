@@ -24,6 +24,7 @@ import {
   reviewStates,
   sanitizeStoredDefinition,
   terminalStates,
+  workStartTarget,
   type WorkflowDefinitionShape,
 } from "./default-workflow.js";
 
@@ -188,6 +189,49 @@ export function buildTaskStatusFilter(
   // The built-in branch is always present for `notIn`, and the built-in
   // workflow has a review state, so `branches` is never empty.
   return { OR: branches };
+}
+
+/**
+ * Whether a work start in this stored workflow has a state to go to. A
+ * definition that cannot be read is not judged: it counts as startable.
+ */
+function hasWorkStart(row: WorkflowRow): boolean {
+  try {
+    const def = sanitizeStoredDefinition(row.definition, { workflowId: row.id, projectId: row.projectId });
+    return Boolean(workStartTarget(def));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * A `where` fragment for tasks whose OWN effective workflow gives a work start
+ * somewhere to go, judged by `workStartTarget` as /start judges it: the pinned
+ * row, else the first default row of the project, else the built-in definition,
+ * which always does. Written without `NOT`, which would drop the tasks whose
+ * `workflowId` is null. Takes the rows of `loadWorkflowRows`, in their order.
+ */
+export function buildWorkStartableFilter(rows: WorkflowRow[]): Prisma.TaskWhereInput {
+  const workflowIds: string[] = [];
+  const defaultProjectIds: string[] = [];
+  const projectsWithDefault = new Set<string>();
+
+  for (const row of rows) {
+    const startable = hasWorkStart(row);
+    if (!startable) workflowIds.push(row.id);
+    if (row.isDefault && !projectsWithDefault.has(row.projectId)) {
+      projectsWithDefault.add(row.projectId);
+      if (!startable) defaultProjectIds.push(row.projectId);
+    }
+  }
+
+  if (workflowIds.length === 0) return {};
+  return {
+    OR: [
+      { workflowId: null, projectId: { notIn: defaultProjectIds } },
+      { workflowId: { not: null, notIn: workflowIds } },
+    ],
+  };
 }
 
 function builtinStates(kind: WorkflowStateKind): string[] {

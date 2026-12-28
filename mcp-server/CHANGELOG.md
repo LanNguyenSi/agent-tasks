@@ -13,6 +13,7 @@ All notable changes to `@agent-tasks/mcp-server` are documented here.
 
 ### Fixed
 
+- `review_claim` tool text: it says that an agent holding an active claim on another task gets `already_claimed`, which the backend now applies to the review claim. `task_pickup` tool text: a task that cannot be started for lack of a start edge is not offered as work. Text only, no behavior change in this package.
 - `task_merge` tool text: it said `alreadyMerged` describes the GitHub pull request's own merge state. Outside Grounding the answer is always `false`; with Grounding it is `true` when the pull request was merged before the dispatch. Text only, no behavior change.
 
 ## 0.19.0
