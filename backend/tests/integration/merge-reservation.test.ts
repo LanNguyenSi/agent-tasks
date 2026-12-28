@@ -1480,8 +1480,8 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
   /** The heads GitHub reports, by PR number. */
   let heads: Record<number, string>;
   let merged: Set<number>;
-  /** The merge commit GitHub names for each merged PR, or null for none. */
-  let commits: Record<number, string | null>;
+  /** The merge commit GitHub names for each merged PR; null or no field for none. */
+  let commits: Record<number, string | null | undefined>;
   /** The delegated token of the test: its own, so no cached PR answer crosses tests. */
   let delegated: string;
   /** The merge calls GitHub received. */
@@ -1762,6 +1762,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       },
     },
     { when: "GitHub says merged and names no commit", recorded: null, arrange: async () => { commits[2] = null; } },
+    { when: "GitHub says merged and leaves the commit out", recorded: null, arrange: async () => { commits[2] = undefined; } },
     { when: "GitHub does not say merged and names a test merge", recorded: null, arrange: async () => { merged.delete(2); } },
     { when: "the pull request cannot be read", recorded: null, arrange: async () => { delete heads[2]; } },
     { when: "the deliverable is in another repository", recorded: null, task: { deliverableRepo: "other/repo" } },
