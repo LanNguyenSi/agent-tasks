@@ -1175,7 +1175,7 @@ describe("a task enrolled in Grounding", () => {
     });
   });
 
-  it("records the creator of a pull request", async () => {
+  it("records the creator of a pull request and drops the recorded merge of the former one", async () => {
     shared.githubToken = "token";
     const f = await completionFixture(enrolled, "OFF");
     const creator = { ...completionActor, tokenId: randomUUID(), scopes: ["tasks:update", "github:pr_create"] };
@@ -1186,7 +1186,7 @@ describe("a task enrolled in Grounding", () => {
       head: { label: "acme:work/feature", ref: "work/feature", sha: "a".repeat(40), repo }, base: { ref: "main", repo },
     });
     // Another token of the team takes the work claim over, then creates.
-    await enrolled.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: creator.tokenId } });
+    await enrolled.db.task.update({ where: { id: f.taskId }, data: { claimedByAgentId: creator.tokenId, prUrl: "https://github.com/acme/repo/pull/5", prNumber: 5, autoMergeSha: "a".repeat(40) } });
     const service = new GroundingGithubCreateService({
       db: enrolled.db,
       provider: {
@@ -1198,7 +1198,7 @@ describe("a task enrolled in Grounding", () => {
     const result = await service.createOrResume(f.taskId, creator, "create", { owner: "acme", repo: "repo", head: "work/feature", base: "main", title: "Create PR" });
 
     expect(result.status, JSON.stringify(result.body)).toBe(201);
-    expect(await f.task()).toMatchObject({ prNumber: 7, workActors: [`agent:${creator.tokenId}`] });
+    expect(await f.task()).toMatchObject({ prNumber: 7, autoMergeSha: null, workActors: [`agent:${creator.tokenId}`] });
   });
 });
 

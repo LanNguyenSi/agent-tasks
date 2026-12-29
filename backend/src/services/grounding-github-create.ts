@@ -10,7 +10,7 @@ import { decryptGithubToken } from "./github-token-crypto.js";
 import { NO_EFFECTIVE_REPO_ERROR, noEffectiveRepoMessage, requireEffectiveRepo, type EffectiveRepoRequirementResult } from "./gates/pr-repo-matches-project.js";
 import { logGroundingContextMutation, type AuditAction } from "./audit.js";
 import { recordWorkActors } from "./review-gate.js";
-import { GroundingPrLinkRefused, prClaimStateRefusal, prLinkReposWhere } from "./pr-fields.js";
+import { GroundingPrLinkRefused, judgePrLink, prClaimStateRefusal, prLinkReposWhere } from "./pr-fields.js";
 import { taskStatusCasWhere } from "./task-status-cas.js";
 import { isMergeReservationLive, mergeReservationRetryAfterSeconds } from "./task-merge-reservation.js";
 import { mergeInProgressBody } from "../middleware/error.js";
@@ -226,8 +226,11 @@ export class GroundingGithubCreateService {
           // that got past it leaves this call pending, without a second POST. A
           // resume compares with its own fresh read, not with that of the POST.
           const read = dispatch.task;
+          // The link rule says whether a recorded merge is of the pull request the task named before.
+          const link = judgePrLink(read, { prUrl: frozen.url, prNumber: frozen.number }, { repeated: "derive" });
+          const merge = link.ok && link.fields.autoMergeSha === null ? { autoMergeSha: null } : {};
           const written = await tx.task.updateMany({ where: taskStatusCasWhere(read, { branchName: read.branchName, prUrl: read.prUrl, prNumber: read.prNumber, ...prLinkReposWhere(read) }),
-            data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...recordWorkActors(task, actor) } });
+            data: { branchName: request.head, prUrl: frozen.url, prNumber: frozen.number, ...merge, ...recordWorkActors(task, actor) } });
           if (written.count !== 1) conflict();
           await invalidateGroundingContext(tx, taskId);
           await logGroundingContextMutation(tx, { projectId: task.projectId, actorType: actor.type, actorId: actor.tokenId, taskIds: [taskId], reason: "github_pr_create_binding" });
