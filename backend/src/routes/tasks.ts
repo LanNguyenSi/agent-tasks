@@ -8546,6 +8546,7 @@ taskRouter.post(
       before: task,
       to: status,
       definition: effectiveDef,
+      forced: force,
       via: "task_transition",
     });
 

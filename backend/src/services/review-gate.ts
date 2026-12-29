@@ -73,7 +73,8 @@ function workActorsOf(task: WorkActorsTask): Set<string> {
 /**
  * Whether the actor is shown to be someone who did not work on the task: at
  * least one worker is known and the actor is none of them. With nobody known,
- * nothing shows that the actor did not do the work.
+ * nothing shows that the actor did not do the work. It judges the row as it was
+ * read: the worker a pending write records does not show in it.
  */
 export function isShownDistinctFromWorkers(task: WorkActorsTask, actor: Actor): boolean {
   const workers = workActorsOf(task);

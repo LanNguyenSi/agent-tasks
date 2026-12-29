@@ -289,7 +289,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN_B" \
 
 On a finished task the claims are gone, so the check reads the recorded work actors: someone who worked on it is refused, someone else may merge or repeat the merge. If nobody is recorded, only a merge the task already has on record (`autoMergeSha`) can be repeated; otherwise the answer is the same `403 self_merge_blocked` with a message that names the ways out, and the audit row carries `reason: "no_work_actor"` (`"self_merge_blocked"` in the other case).
 
-`AUTONOMOUS` projects are exempt; `AWAITS_CONFIRMATION` projects permit self-approval and self-merge and emit a `self_merge_notice` signal to the team's humans instead.
+`AUTONOMOUS` projects are exempt; `AWAITS_CONFIRMATION` projects permit self-approval and self-merge and emit a `self_merge_notice` signal to the team's humans instead, when a task ends without a distinct reviewer or its PR is merged through agent-tasks ([rules](signal-payload-design.md#self_merge_notice)). Only its recipient acknowledges that signal.
 
 The self-merge gate also fires on `task_finish { outcome: "approve", autoMerge: true }` and on the legacy `POST /github/pull-requests/:n/merge` endpoint — all three merge paths share the rule via `services/review-gate.ts`.
 
