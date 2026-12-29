@@ -3706,6 +3706,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     prNumber: 7,
   };
   const submitBody = { branchName: "feat/x", prUrl: URL_8, prNumber: 8 };
+  const SHA = { autoMergeSha: "cafebabe" };
 
   const patch = (body: Record<string, unknown>) =>
     makeApp(PATCHER).request("/tasks/task-1", {
@@ -3798,6 +3799,21 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["leaves a stored non pull GitHub URL alone for a branch", { prUrl: "https://github.com/acme/thing/issues/3" }, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["refuses a number next to a stored text that is not a URL", { prUrl: "not a url" }, { prNumber: 9 }, null],
     ["takes a number as sent for a host that only ends in github.com", { project: UNBOUND }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }],
+    // A recorded merge commit belongs to the pull request the task names.
+    ["drops the recorded merge with another link", SHA, { prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8, autoMergeSha: null }],
+    ["drops the recorded merge with the cleared link", SHA, { prUrl: null }, { prUrl: null, prNumber: null, autoMergeSha: null }],
+    ["drops the recorded merge when a repeated URL sets another number", { ...SHA, prNumber: 9 }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7, autoMergeSha: null }],
+    ["drops the recorded merge with another number and no stored URL", { ...SHA, prUrl: null }, { prNumber: 9 }, { prNumber: 9, autoMergeSha: null }],
+    ["drops the recorded merge with the same number of another repository", { ...SHA, project: UNBOUND }, { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7", prNumber: 7, autoMergeSha: null }],
+    ["drops the recorded merge with a link on a task that names none", { ...SHA, prUrl: null, prNumber: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7, autoMergeSha: null }],
+    ["drops the recorded merge with the cleared link of a task without a number", { ...SHA, prNumber: null }, { prUrl: null }, { prUrl: null, prNumber: null, autoMergeSha: null }],
+    ["drops the recorded merge with the cleared number of a task without a URL", { ...SHA, prUrl: null }, { prNumber: null }, { prNumber: null, autoMergeSha: null }],
+    ["keeps the recorded merge for a branch on a task that names no pull request", { ...SHA, prUrl: null, prNumber: null }, { branchName: "feat/y" }, { branchName: "feat/y" }],
+    ["keeps the recorded merge with the repeated link", SHA, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
+    ["keeps the recorded merge when another spelling of the stored link is rewritten", { ...SHA, prUrl: `${URL_7}/` }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
+    ["keeps the recorded merge when the URL of the stored number is filled in", { ...SHA, prUrl: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
+    ["keeps the recorded merge when the number of the stored URL is filled in", { ...SHA, prNumber: null }, { prNumber: 7 }, { prNumber: 7 }],
+    ["keeps the recorded merge when a number is filled in next to a stored non pull URL", { ...SHA, project: UNBOUND, prUrl: OTHER_URL, prNumber: null }, { prNumber: 9 }, { prNumber: 9 }],
   ])("agent PATCH %s", async (_name, stored, body, written) => {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...stored });
 
@@ -3978,7 +3994,7 @@ describe("PR link: every writer reads it alike", () => {
     makeApp(actor).request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const WRITERS: Array<[string, (prUrl: string) => ReturnType<typeof send>]> = [
     ["finish", (prUrl) => send(PATCHER, "POST", "/tasks/task-1/finish", { prUrl })],
-    ["submit-pr", (prUrl) => send(PATCHER, "POST", "/tasks/task-1/submit-pr", { branchName: "feat/x", prUrl, prNumber: 8 })],
+    ["submit-pr", (prUrl) => send(PATCHER, "POST", "/tasks/task-1/submit-pr", { branchName: "feat/x", prUrl, prNumber: prUrl === URL_7 ? 7 : 8 })],
     ["agent PATCH", (prUrl) => send(PATCHER, "PATCH", "/tasks/task-1", { prUrl })],
     ["human PATCH", (prUrl) => send(HUMAN, "PATCH", "/tasks/task-1", { prUrl })],
   ];
@@ -4022,6 +4038,19 @@ describe("PR link: every writer reads it alike", () => {
         expect({ writer, status: res.status }).toEqual({ writer, status: 200 });
         expect(writes()[0]!.data).toMatchObject({ prUrl: outcome, prNumber: 8 });
       }
+    }
+  });
+
+  it.each(WRITERS)("%s drops the recorded merge with a link to another pull request, not with the same link", async (_writer, write) => {
+    for (const { prUrl, written } of [{ prUrl: URL_8, written: null }, { prUrl: URL_7, written: undefined }]) {
+      prismaMocks.taskUpdate.mockClear();
+      prismaMocks.taskUpdateMany.mockClear();
+      prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, autoMergeSha: "cafebabe" });
+
+      const res = await write(prUrl);
+
+      expect({ prUrl, status: res.status }).toEqual({ prUrl, status: 200 });
+      expect({ prUrl, autoMergeSha: writes()[0]!.data.autoMergeSha }).toEqual({ prUrl, autoMergeSha: written });
     }
   });
 

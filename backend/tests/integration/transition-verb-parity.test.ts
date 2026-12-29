@@ -939,6 +939,22 @@ describe("a task enrolled in Grounding", () => {
     );
   });
 
+  // The writers of the PR link an enrolled task has of its own.
+  it.each<[string, Actor, "PATCH" | undefined, string, Record<string, unknown>]>([
+    ["a submission", worker, undefined, "/submit-pr", { ...SUBMITTED }],
+    ["an agent's PATCH", worker, "PATCH", "", { prUrl: SUBMITTED.prUrl }],
+    ["a human's PATCH", human, "PATCH", "", { prUrl: SUBMITTED.prUrl }],
+    ["a human's PATCH that also moves the task", human, "PATCH", "", { status: "open", prUrl: SUBMITTED.prUrl }],
+  ])("%s with another pull request drops the recorded merge of an enrolled task", async (_name, by, method, path, body) => {
+    const f = await completionFixture(enrolled, "OFF");
+    await enrolled.db.task.update({ where: { id: f.taskId }, data: { prUrl: "https://github.com/acme/repo/pull/7", prNumber: 7, autoMergeSha: "a".repeat(40) } });
+
+    const res = await send(f, { by, method, path, body });
+
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await f.task()).toMatchObject({ prUrl: SUBMITTED.prUrl, prNumber: 42, autoMergeSha: null });
+  });
+
   // With nobody recorded as having worked on the task, no caller can be shown to
   // be distinct from its author: every route that refuses for that says so.
   describe("refuses while nobody is recorded as having worked on the task", () => {

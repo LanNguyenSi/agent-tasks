@@ -62,6 +62,9 @@ export interface RuleContext {
   // delegation user; async rules that need them should fail closed.
   projectGithubRepo?: string | null; // "owner/repo"
   githubToken?: string | null;
+  // Set where the pull request may have been merged a moment ago: a cached
+  // "not merged" answer is then not trusted by `prMerged`.
+  afterMerge?: boolean;
 }
 
 type SyncEvaluator = (ctx: RuleContext) => boolean;
@@ -114,6 +117,7 @@ export const RULE_EVALUATORS: Record<TransitionRule, Evaluator> = {
       parsed.repo,
       ctx.prNumber,
       ctx.githubToken,
+      { afterMerge: ctx.afterMerge },
     );
     return status.state === "merged";
   },

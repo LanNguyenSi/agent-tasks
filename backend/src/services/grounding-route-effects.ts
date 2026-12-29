@@ -34,6 +34,7 @@ const patchSchema = z.object({
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]).optional(), dueAt: isoDatetime().nullable().optional(), externalRef: text.nullable().optional(),
   claimedByUserId: z.null().optional(), claimedByAgentId: z.null().optional(), claimedAt: z.null().optional(),
   reviewClaimedByUserId: z.null().optional(), reviewClaimedByAgentId: z.null().optional(), reviewClaimedAt: z.null().optional(),
+  autoMergeSha: z.null().optional(),
 }).strict();
 const planSchema = z.object({
   version: z.literal(1),
