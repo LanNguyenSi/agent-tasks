@@ -97,21 +97,25 @@ marks terminal, other than `abandoned`, and either:
 
 - it merged the task's pull request through agent-tasks, whoever performed
   it, or
-- the task had not already ended, and the person or agent taking the step is
-  not shown to be someone who did not work on it: they held the work claim,
-  are recorded as a work actor (see
+- the task had not already ended, and either the step is an unforced move out
+  of the initial state or a work state, which is work on the task and records
+  its actor as a work actor, or the person or agent taking the step is not
+  shown to be someone who did not work on it: they held the work claim, are
+  recorded as a work actor (see
   [who worked on a task](governance.md#who-worked-on-a-task)), or nobody is
   recorded for the task.
 
-The task is judged as it was before the write. An approval by a distinct
-reviewer sends none; only the workers count for this, not the review claim.
-A forced transition is judged the same way. When a merge finds the task
+The task is judged as it was before the write. So a person without a claim who
+ends a task out of its initial or a work state is reported also when someone
+else is recorded as having worked on it. An approval by a distinct reviewer, a
+move out of a review state, sends none; only the workers count for this, not
+the review claim. A forced transition records nobody, so only the recorded
+workers and the work claim decide for it. When a merge finds the task
 already ended (an approval, then the merge), a human who has not yet
 acknowledged a notice of the task gets no second one. A task that is
 reopened and ended again is reported again. The bulk acknowledgement that a
 status change runs for the task's signals leaves `self_merge_notice` rows
-unread; the configured Grounding webhook acknowledges all types for a task
-it ends.
+unread, and so do the GitHub webhooks for the tasks they end.
 
 **Known gap.** A task ended by a GitHub webhook (a closed issue, or a merge
 performed outside agent-tasks) sends no notice.

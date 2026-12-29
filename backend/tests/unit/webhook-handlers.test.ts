@@ -343,7 +343,7 @@ describe("webhook handlers bind by branch name only for a head in the delivery's
 
     await handlePullRequestEvent(delivery(repo, "opened"));
 
-    expect(mockTaskUpdateMany.mock.calls).toEqual(own ? [[{ where: stillUnset("fix/bug"), data: { prNumber: 42, prUrl: url } }]] : []);
+    expect(mockTaskUpdateMany.mock.calls).toEqual(own ? [[{ where: stillUnset("fix/bug"), data: { prNumber: 42, prUrl: url, autoMergeSha: null } }]] : []);
     expect(submittedAudits()).toEqual(
       own
         ? [
@@ -375,7 +375,7 @@ describe("webhook handlers bind by branch name only for a head in the delivery's
     await handlePullRequestEvent(delivery(repo, "opened"));
 
     expect(mockTaskUpdateMany.mock.calls).toEqual([
-      [{ where: stillUnset(null), data: { prNumber: 42, prUrl: url, ...(own ? { branchName: "fix/bug" } : {}) } }],
+      [{ where: stillUnset(null), data: { prNumber: 42, prUrl: url, autoMergeSha: null, ...(own ? { branchName: "fix/bug" } : {}) } }],
     ]);
     expect(submittedAudits()[0]![0].payload).toMatchObject({ branchName: own ? "fix/bug" : null, previousBranchName: null });
   });

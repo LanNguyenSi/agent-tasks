@@ -14,6 +14,7 @@
  * whether the step is reported is decided here (`selfMergeNoticeFor`). The
  * GitHub webhook handlers end tasks without a notice.
  *
+ * A notice is reported:
  *
  *   - only in `AWAITS_CONFIRMATION` (`soloMode` projects emit nothing by
  *     design, and `REQUIRES_DISTINCT_REVIEWER` blocks self-approval and
@@ -21,7 +22,9 @@
  *   - only when the task ends in a final state other than `abandoned`,
  *   - a merge of the task's pull request is reported whoever ran it,
  *   - any other step is reported when it moves a task from a non-final state
- *     and the actor is not shown to be someone who did not work on it.
+ *     and either it is an unforced move out of the initial state or a work
+ *     state (work on the task, which records its actor as a worker), or the
+ *     actor is not shown to be someone who did not work on it.
  *
  * Recipients: every human team member (ADMIN, HUMAN_MEMBER, REVIEWER).
  * We don't narrow to reviewer/admin here because the whole point is broad
@@ -32,7 +35,7 @@
 import { prisma } from "../lib/prisma.js";
 import { logAuditEvent } from "./audit.js";
 import { createSignals, type SignalContext } from "./signal.js";
-import { isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
+import { isReviewState, isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
 import { isShownDistinctFromWorkers, type WorkActorsTask } from "./review-gate.js";
 import type { Actor } from "../types/auth.js";
 import { logger } from "../lib/logger.js";
@@ -70,6 +73,8 @@ export interface CompletionStep {
   /** The task's effective workflow. */
   definition: WorkflowDefinitionShape;
   actor: Actor;
+  /** An admin's forced move, which records nobody as a worker. */
+  forced?: boolean;
   /**
    * Governance mode for the project (new) or the legacy flags (old). Either
    * shape is accepted — `resolveGovernanceMode` picks the new column when
@@ -89,7 +94,11 @@ export function selfMergeNoticeFor(step: CompletionStep): { followUp: boolean } 
   if (step.to === "abandoned" || !isTerminalState(step.definition, step.to)) return null;
   const followUp = isTerminalState(step.definition, step.before.status);
   if (MERGE_PATHS.has(step.via)) return { followUp };
-  if (followUp || isShownDistinctFromWorkers(step.before, step.actor)) return null;
+  if (followUp) return null;
+  // The write of such a step records the actor in `workActors`; the task as it
+  // was read before it does not show that yet.
+  const isWork = !step.forced && !isReviewState(step.definition, step.before.status);
+  if (!isWork && isShownDistinctFromWorkers(step.before, step.actor)) return null;
   return { followUp };
 }
 

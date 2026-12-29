@@ -34,6 +34,7 @@ const patchSchema = z.object({
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]).optional(), dueAt: isoDatetime().nullable().optional(), externalRef: text.nullable().optional(),
   claimedByUserId: z.null().optional(), claimedByAgentId: z.null().optional(), claimedAt: z.null().optional(),
   reviewClaimedByUserId: z.null().optional(), reviewClaimedByAgentId: z.null().optional(), reviewClaimedAt: z.null().optional(),
+  autoMergeSha: z.null().optional(),
 }).strict();
 const planSchema = z.object({
   version: z.literal(1),
@@ -138,8 +139,8 @@ export async function buildGroundingRoutePlan(db: Prisma.TransactionClient, task
 }
 
 /** The notice to the team's humans, under the same rule as the task router (`selfMergeNoticeFor`). */
-async function planSelfMergeNotice(db: Prisma.TransactionClient, plan: GroundingRoutePlan, task: GroundingTask, actor: Actor, def: Parameters<typeof isTerminalState>[0], decision: GroundingDecision, via: SelfMergeNoticeVia, context: z.infer<typeof contextSchema>) {
-  if (!selfMergeNoticeFor({ before: task, to: decision.to, definition: def, actor, project: task.project, via })) return;
+async function planSelfMergeNotice(db: Prisma.TransactionClient, plan: GroundingRoutePlan, task: GroundingTask, actor: Actor, def: Parameters<typeof isTerminalState>[0], decision: GroundingDecision, via: SelfMergeNoticeVia, context: z.infer<typeof contextSchema>, forced?: boolean) {
+  if (!selfMergeNoticeFor({ before: task, to: decision.to, definition: def, actor, project: task.project, via, forced })) return;
   const humans = await db.teamMember.findMany({ where: { teamId: task.project.teamId, ...(actor.type === "human" ? { userId: { not: actor.userId } } : {}) }, select: { userId: true }, orderBy: { userId: "asc" } });
   for (const human of humans) plan.signals.push({ type: "self_merge_notice", recipientAgentId: null, recipientUserId: human.userId, context: { ...context, via } });
   if (humans.length) plan.audits.push({ action: "task.self_merge_notice_emitted", payload: { via, actorType: actor.type, ...(actor.type === "agent" ? { agentTokenId: actor.tokenId } : { userId: actor.userId }), recipientCount: humans.length } });
@@ -197,7 +198,7 @@ async function buildDirectPlan(db: Prisma.TransactionClient, task: GroundingTask
   }
   if (decision.skippedRules.length) plan.response.skippedGates = decision.skippedRules;
   const via = direct.descriptor.endpoint === "review" ? "task_review" : direct.descriptor.endpoint === "patch" ? "task_patch" : "task_transition";
-  await planSelfMergeNotice(db, plan, task, actor, resolved.def, decision, via, context);
+  await planSelfMergeNotice(db, plan, task, actor, resolved.def, decision, via, context, direct.force);
   return readGroundingRoutePlan(plan);
 }
 

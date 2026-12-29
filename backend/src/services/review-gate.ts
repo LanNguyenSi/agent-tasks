@@ -44,10 +44,10 @@ export interface GateTask extends WorkActorsTask {
 // resolveGovernanceMode picks whichever is available.
 export type GateProject = GovernanceFlagsLike;
 
-export interface GateResult {
-  allowed: boolean;
-  reason?: DistinctReviewerRejection;
-}
+/** A refused result always carries its reason, so a refusal text cannot lose it. */
+export type GateResult =
+  | { allowed: true; reason?: never }
+  | { allowed: false; reason: DistinctReviewerRejection };
 
 // ── Work actors ────────────────────────────────────────────────────────────
 //
@@ -73,7 +73,8 @@ function workActorsOf(task: WorkActorsTask): Set<string> {
 /**
  * Whether the actor is shown to be someone who did not work on the task: at
  * least one worker is known and the actor is none of them. With nobody known,
- * nothing shows that the actor did not do the work.
+ * nothing shows that the actor did not do the work. It judges the row as it was
+ * read: the worker a pending write records does not show in it.
  */
 export function isShownDistinctFromWorkers(task: WorkActorsTask, actor: Actor): boolean {
   const workers = workActorsOf(task);
@@ -126,9 +127,9 @@ export function checkDistinctReviewerGate(
 ): GateResult {
   const mode = resolveGovernanceMode(project);
   if (mode !== GovernanceMode.REQUIRES_DISTINCT_REVIEWER) {
-    // AUTONOMOUS and AWAITS_CONFIRMATION both permit self-review. The
-    // notification for the middle tier fires from the self-merge path, not
-    // from the review gate.
+    // AUTONOMOUS and AWAITS_CONFIRMATION both permit self-review. When the
+    // middle tier sends its notice is decided in self-merge-notice.ts, not
+    // here.
     return { allowed: true };
   }
 
@@ -197,7 +198,7 @@ const NO_WORK_ACTOR_MESSAGE =
   "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true and a forceReason), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
 
 /** Message of a refused approval of a task in a review state. */
-export function distinctReviewerRejectionMessage(reason?: DistinctReviewerRejection): string {
+export function distinctReviewerRejectionMessage(reason: DistinctReviewerRejection): string {
   if (reason === "no_work_actor") return NO_WORK_ACTOR_MESSAGE;
   return "This project requires a distinct reviewer. The task's claimant and everyone else who worked on it cannot approve that work. Use POST /tasks/:id/review/claim from a different account or agent, then POST /tasks/:id/review to approve.";
 }
@@ -208,7 +209,7 @@ export function terminalWithoutReviewMessage(): string {
 }
 
 /** Message of a refused review claim. */
-export function reviewClaimRejectionMessage(reason?: DistinctReviewerRejection): string {
+export function reviewClaimRejectionMessage(reason: DistinctReviewerRejection): string {
   return reason === "no_work_actor" ? NO_WORK_ACTOR_MESSAGE : "Cannot review your own task";
 }
 
@@ -241,10 +242,9 @@ export interface SelfMergeGateTask extends WorkActorsTask {
   autoMergeSha: string | null;
 }
 
-export interface SelfMergeGateResult {
-  allowed: boolean;
-  reason?: SelfMergeRejection;
-}
+export type SelfMergeGateResult =
+  | { allowed: true; reason?: never }
+  | { allowed: false; reason: SelfMergeRejection };
 
 export function checkSelfMergeGate(
   task: SelfMergeGateTask,
@@ -270,7 +270,7 @@ export function checkSelfMergeGate(
   return { allowed: true };
 }
 
-export function selfMergeRejectionMessage(reason?: SelfMergeRejection): string {
+export function selfMergeRejectionMessage(reason: SelfMergeRejection): string {
   if (reason === "no_work_actor") {
     return "Nobody is recorded as having worked on this task and no merge is recorded for it, so nobody can be shown to be distinct from its author while governanceMode=REQUIRES_DISTINCT_REVIEWER. Ways out: merge the pull request on GitHub, or, while the task is in review, a human moves it back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
   }

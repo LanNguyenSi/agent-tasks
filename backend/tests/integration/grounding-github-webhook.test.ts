@@ -245,9 +245,15 @@ it.each([false, true])("HOOK exact unprovisioned PR merge preserves legacy revie
 
 it("HOOK legacy issue-close status, claim clearing and signal acknowledgement are one transaction", async () => {
   const legacy = await unprovisioned(); await signal(legacy.id);
+  // Every other signal of the ended task is acknowledged, whatever its type.
+  const offer = await store.db.signal.create({ data: { taskId: legacy.id, projectId: f.projectId, type: "task_available", recipientAgentId: ids.agent, context: {} } });
+  // Only its recipient acknowledges the notice that the task ended.
+  const notice = await store.db.signal.create({ data: { taskId: legacy.id, projectId: f.projectId, type: "self_merge_notice", recipientUserId: ids.user, context: {} } });
   expect((await request(payload("issue_closed"))).status).toBe(200);
   const task = await store.db.task.findUniqueOrThrow({ where: { id: legacy.id } }); expect(task.status).toBe("done"); expect(task.claimedByAgentId).toBeNull();
-  expect((await store.db.signal.findFirstOrThrow({ where: { taskId: legacy.id } })).acknowledgedAt).not.toBeNull();
+  expect((await store.db.signal.findFirstOrThrow({ where: { taskId: legacy.id, type: "review_needed" } })).acknowledgedAt).not.toBeNull();
+  expect((await store.db.signal.findUniqueOrThrow({ where: { id: offer.id } })).acknowledgedAt).not.toBeNull();
+  expect((await store.db.signal.findUniqueOrThrow({ where: { id: notice.id } })).acknowledgedAt).toBeNull();
   expect((await f.task()).status).toBe("in_progress");
 });
 

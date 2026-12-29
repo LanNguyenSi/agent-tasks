@@ -487,14 +487,15 @@ export function classifyPullRequest(pull: PullResponse): PullRequestStatus {
 /**
  * Fetch the PR and classify its merge state. Fail-closed on malformed
  * response or API error — caller treats anything non-`merged` as a
- * failed rule evaluation.
+ * failed rule evaluation. `afterMerge` as on `fetchPullRequest`.
  */
 export async function fetchPullRequestStatus(
   owner: string,
   repo: string,
   prNumber: number,
   token: string,
+  options: { afterMerge?: boolean } = {},
 ): Promise<PullRequestStatus> {
-  const pull = await fetchPullRequest(owner, repo, prNumber, token);
+  const pull = await fetchPullRequest(owner, repo, prNumber, token, options);
   return classifyPullRequest(pull);
 }

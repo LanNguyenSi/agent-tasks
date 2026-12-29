@@ -17,7 +17,7 @@ import { isTrustedReviewer, ownRepoHeadBranch, type ReviewAuthor } from "./githu
 import { createInitialStatus } from "./task-status-input.js";
 import { createTaskAvailableSignalsInTx } from "./task-signal.js";
 import { utcTimestampSql } from "./task-merge-reservation.js";
-import { maybeDeliverSignalWebhooks } from "./signal.js";
+import { bulkAcknowledgeWhere, maybeDeliverSignalWebhooks } from "./signal.js";
 import type { AuditAction } from "./audit.js";
 
 export class GroundingGithubWebhookError extends Error {
@@ -313,7 +313,7 @@ export class GroundingGithubWebhookService {
       observations.push({ match, pending: false, reason: "external_observation", operationId: enrollment.operationId });
     }
     const changed = await applyGithubObservedContext(tx, changes, { deliveryId: event.deliveryId, reason: event.kind });
-    if (acknowledge.length) await tx.signal.updateMany({ where: { taskId: { in: acknowledge }, acknowledgedAt: null }, data: { acknowledgedAt: new Date() } });
+    if (acknowledge.length) await tx.signal.updateMany({ where: bulkAcknowledgeWhere({ in: acknowledge }), data: { acknowledgedAt: new Date() } });
     for (const row of observations) await this.observe(tx, row.match, event, row.pending, row.reason, row.operationId);
     return { observed: observations.length, changed };
   }

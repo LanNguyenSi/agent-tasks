@@ -1816,12 +1816,13 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     expect((await send(author, "PATCH", `/tasks/${id}`, { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 })).status).toBe(200);
   };
   it.each([
-    { writer: "relinks the task", during: relink, status: 409, row: { status: "in_progress", prNumber: 3, autoMergeSha: OLD_COMMIT } },
+    // The relink itself drops the commit of the former pull request.
+    { writer: "relinks the task", during: relink, status: 409, row: { status: "in_progress", prNumber: 3, autoMergeSha: null } },
     {
       writer: "finishes and relinks the task",
       during: async (id: string) => { await relink(id); await finishElsewhere(id); },
       status: 409,
-      row: { status: "done", prNumber: 3, autoMergeSha: OLD_COMMIT },
+      row: { status: "done", prNumber: 3, autoMergeSha: null },
     },
     {
       writer: "finishes the task with the linked commit while the read fails",
@@ -1879,10 +1880,11 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
         expect.objectContaining({ action: "task.merge_webhook_first", taskId: id, payload: expect.objectContaining({ mergeSha: reported }) }),
       );
     }
-    // A refused call that left the task in work records the new link when sent again.
+    // The relink dropped the recorded merge, so there is nothing left to recover:
+    // a second autoMerge is a new merge request, refused outside AUTONOMOUS.
     if (row.status === "in_progress") {
-      expect((await post(author, `/tasks/${id}/finish`, { autoMerge: true })).status).toBe(200);
-      expect(await rowOf(id)).toMatchObject({ status: "done", prNumber: 3, autoMergeSha: MERGE_COMMIT });
+      const again = await post(author, `/tasks/${id}/finish`, { autoMerge: true });
+      expect([again.status, await errorOf(again)]).toEqual([403, "autonomous_mode_required"]);
     }
   });
   it("the PR number of a foreign deliverable is not looked up in the project's repository", async () => {

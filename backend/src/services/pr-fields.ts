@@ -37,6 +37,8 @@ export type PrLinkTask = {
   project: { githubRepo: string | null };
 };
 
+type LinkRuleOptions = { repeated: "derive" | "leave"; deliverableRepo?: string | null };
+
 /**
  * Whether the write sets a PR link or number other than the stored one. It
  * compares text: pass the fields `judgePrLink` returned, not the request's.
@@ -45,6 +47,20 @@ export function changesPrLink(task: { prUrl: string | null; prNumber: number | n
   return (
     (fields.prUrl !== undefined && fields.prUrl !== task.prUrl) ||
     (fields.prNumber !== undefined && fields.prNumber !== task.prNumber)
+  );
+}
+
+/**
+ * Whether a changed link still names the pull request the stored one named: the
+ * same one in another spelling, or an empty half filled in next to the other.
+ */
+function namesStoredPr(task: { prUrl: string | null; prNumber: number | null }, fields: PrFields): boolean {
+  if (task.prUrl === null && task.prNumber === null) return false;
+  const prUrl = fields.prUrl === undefined ? task.prUrl : fields.prUrl;
+  const prNumber = fields.prNumber === undefined ? task.prNumber : fields.prNumber;
+  return (
+    (task.prNumber === null || prNumber === task.prNumber) &&
+    (task.prUrl === null || prUrl === task.prUrl || (prUrl !== null && samePullRequest(prUrl, task.prUrl)))
   );
 }
 
@@ -110,23 +126,11 @@ function matchPrNumber<F extends PrFields>(
   return { ok: true, fields: fields.prUrl === undefined ? fields : { ...fields, prNumber: reading.number } };
 }
 
-/**
- * The link and number rule of every write of `prUrl` or `prNumber`. Only a
- * changed link or number is judged: a changed link goes through the
- * cross-repository guard, and the pair the write leaves has to match
- * (`matchPrNumber`). A request that repeats the stored values, or names
- * neither, is not refused. Write the returned fields: a changed pull request
- * link comes back in the canonical spelling, a repeat as the stored text.
- *
- * `repeated` says what happens to a repeated link sent without a number:
- * `derive` still sets the number it names (null for a cleared link), `leave`
- * writes the fields as sent. `deliverableRepo` is the override the write leaves
- * on the task, when that is not the stored one.
- */
-export function judgePrLink<F extends PrFields>(
+/** The link and number rule without what it does to the recorded merge (`judgePrLink`). */
+function judgeLinkAndNumber<F extends PrFields>(
   task: PrLinkTask,
   sent: F,
-  { repeated, deliverableRepo = task.deliverableRepo }: { repeated: "derive" | "leave"; deliverableRepo?: string | null },
+  { repeated, deliverableRepo = task.deliverableRepo }: LinkRuleOptions,
 ): { ok: true; fields: F } | PrRefusal {
   const fields = keepStoredLink(task, sent);
   if (!changesPrLink(task, fields)) {
@@ -153,6 +157,37 @@ export function judgePrLink<F extends PrFields>(
   const judged = matchPrNumber(task, fields, effectiveDeliverableRepo({ deliverableRepo }, task.project));
   if (!judged.ok || !judged.fields.prUrl) return judged;
   return { ok: true, fields: { ...judged.fields, prUrl: canonicalPrUrl(judged.fields.prUrl) } };
+}
+
+/**
+ * The link and number rule of every write of `prUrl` or `prNumber`. Only a
+ * changed link or number is judged: a changed link goes through the
+ * cross-repository guard, and the pair the write leaves has to match
+ * (`matchPrNumber`). A request that repeats the stored values, or names
+ * neither, is not refused. Write the returned fields: a changed pull request
+ * link comes back in the canonical spelling, a repeat as the stored text.
+ *
+ * `repeated` says what happens to a repeated link sent without a number:
+ * `derive` still sets the number it names (null for a cleared link), `leave`
+ * writes the fields as sent. `deliverableRepo` is the override the write leaves
+ * on the task, when that is not the stored one.
+ *
+ * A write that makes the task name another pull request also returns
+ * `autoMergeSha: null`: a recorded merge commit is not one of that pull
+ * request. It does so whether or not the row as read holds a commit, since one
+ * may be recorded between the read and the write.
+ */
+export function judgePrLink<F extends PrFields>(
+  task: PrLinkTask,
+  sent: F,
+  options: LinkRuleOptions,
+): { ok: true; fields: F & { autoMergeSha?: null } } | PrRefusal {
+  const judged = judgeLinkAndNumber(task, sent, options);
+  // A recorded merge commit belongs to the pull request the task named before.
+  if (!judged.ok || !changesPrLink(task, judged.fields) || namesStoredPr(task, judged.fields)) {
+    return judged;
+  }
+  return { ok: true, fields: { ...judged.fields, autoMergeSha: null } };
 }
 
 /**
@@ -238,7 +273,7 @@ export async function prFieldsRule<F extends PrFields>(
   actor: Actor,
   read: () => Promise<{ ok: true; fields: F } | PrRefusal>,
   branchNameOnly = false,
-): Promise<{ ok: true; fields: F } | PrRefusal> {
+): Promise<{ ok: true; fields: F & { autoMergeSha?: null } } | PrRefusal> {
   const refused = await prClaimStateRefusal(db, task, actor, branchNameOnly);
   if (refused) return refused;
 

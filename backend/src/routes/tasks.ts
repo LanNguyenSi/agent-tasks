@@ -2782,7 +2782,7 @@ async function writePrFields(
       deliverableRepo: string | null;
       project: { githubRepo: string | null };
     },
-  fields: PrFields,
+  fields: PrFields & { autoMergeSha?: null },
   via: "submit_pr" | "patch",
 ) {
   const previous = {
@@ -3626,6 +3626,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           projectId: task.projectId,
           taskId: task.id,
           payload: {
+            reason: selfMerge.reason,
             via: "task_finish",
             actorType: actor.type,
             agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
@@ -3635,7 +3636,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           },
         });
         return c.json(
-          { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+          { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
           403,
         );
       }
@@ -3666,6 +3667,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           prNumber: task.prNumber,
           projectGithubRepo: task.project.githubRepo,
           githubToken: delegate?.githubAccessToken ?? null,
+          afterMerge: true,
         });
         if (postCheck.failed.length > 0) {
           void logAuditEvent({
@@ -3903,6 +3905,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           projectId: task.projectId,
           taskId: task.id,
           payload: {
+            reason: selfMerge.reason,
             via: "task_finish_self_approve",
             actorType: actor.type,
             agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
@@ -3912,7 +3915,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           },
         });
         return c.json(
-          { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+          { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
           403,
         );
       }
@@ -3946,6 +3949,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           prNumber: task.prNumber,
           projectGithubRepo: task.project.githubRepo,
           githubToken: selfApprDelegate?.githubAccessToken ?? null,
+          afterMerge: true,
         });
         if (selfApprPostCheck.failed.length > 0) {
           void logAuditEvent({
@@ -4138,6 +4142,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
         prNumber: task.prNumber,
         projectGithubRepo: task.project.githubRepo,
         githubToken: delegate?.githubAccessToken ?? null,
+        afterMerge: true,
       });
       if (postCheck.failed.length === 0) {
         // PR is merged on GitHub — complete the transition without re-calling merge.
@@ -4268,11 +4273,14 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
   let prNumber: number | null = null;
   // What the write stores: the canonical spelling, or the stored text on a repeat.
   let linkUrl: string | undefined;
+  // Set when the link names another pull request than the recorded merge is of.
+  let linkDrops: { autoMergeSha?: null } = {};
   if (prUrl) {
     const link = judgePrLink(task, { prUrl }, { repeated: "derive" });
     if (!link.ok) return c.json(link.body, link.status);
     prNumber = (link.fields as PrFields).prNumber ?? null;
     linkUrl = link.fields.prUrl;
+    if (link.fields.autoMergeSha === null) linkDrops = { autoMergeSha: null };
   }
   // A new link was checked against these repositories; the write needs them unchanged.
   const linkReposWhere = changesPrLink(task, { prUrl: linkUrl }) ? prLinkReposWhere(task) : undefined;
@@ -4336,13 +4344,14 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
         projectId: task.projectId,
         taskId: task.id,
         payload: {
+          reason: selfMerge.reason,
           via: "task_finish_mode_a",
           actorType: actor.type,
           agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
         },
       });
       return c.json(
-        { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+        { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
         403,
       );
     }
@@ -4377,6 +4386,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
         prNumber: prNumber ?? task.prNumber,
         projectGithubRepo: task.project.githubRepo,
         githubToken: delegate?.githubAccessToken ?? null,
+        afterMerge: true,
       });
       if (postCheck.failed.length > 0) {
         void logAuditEvent({
@@ -4406,6 +4416,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     status: targetStatus,
     ...(linkUrl !== undefined ? { prUrl: linkUrl } : {}),
     ...(prNumber !== null ? { prNumber } : {}),
+    ...linkDrops,
     ...workPin,
     ...(result !== undefined ? { result } : {}),
     ...(workAutoMergeSha !== null ? { autoMergeSha: workAutoMergeSha } : {}),
@@ -4716,7 +4727,7 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
     return { ok: true, fields: parsed.data };
   });
   if (!ruled.ok) return c.json(ruled.body, ruled.status);
-  const { branchName, prUrl, prNumber } = ruled.fields;
+  const { branchName, prUrl, prNumber, autoMergeSha } = ruled.fields;
 
   const groundingMode = await selectGroundingRouteContext(prisma, { taskId: task.id, projectId: task.projectId });
   if (groundingMode.mode !== "UNPROVISIONED") await authorizeDirectSubmission(prisma, task.id, actor);
@@ -4808,7 +4819,7 @@ taskRouter.post("/tasks/:id/submit-pr", async (c) => {
     return c.json({ kind: "submit_pr", ...result });
   }
 
-  const written = await writePrFields(c, actor, task, { branchName, prUrl, prNumber }, "submit_pr");
+  const written = await writePrFields(c, actor, task, { branchName, prUrl, prNumber, autoMergeSha }, "submit_pr");
   if (!written.ok) return written.response;
   return c.json({ kind: "submit_pr", task: written.task });
 });
@@ -5795,6 +5806,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
   });
   if (!link.ok) return c.json(link.body, link.status);
   body = link.fields;
+  const linkDrops = link.fields.autoMergeSha === null ? { autoMergeSha: null } : {};
   // A repeated link and number are not written back. A changed one lands only
   // while the stored pair and the repositories it was checked against are unchanged.
   const linkChanged = changesPrLink(task, body);
@@ -6165,6 +6177,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
       ...(body.branchName !== undefined ? { branchName: body.branchName } : {}),
       ...(linkChanged && body.prUrl !== undefined ? { prUrl: body.prUrl } : {}),
       ...(linkChanged && body.prNumber !== undefined ? { prNumber: body.prNumber } : {}),
+      ...linkDrops,
       ...(body.result !== undefined ? { result: body.result } : {}),
       ...(body.templateData !== undefined ? { templateData: body.templateData === null ? Prisma.JsonNull : body.templateData } : {}),
       ...(body.externalRef !== undefined ? { externalRef: body.externalRef } : {}),
@@ -8543,6 +8556,7 @@ taskRouter.post(
       before: task,
       to: status,
       definition: effectiveDef,
+      forced: force,
       via: "task_transition",
     });
 

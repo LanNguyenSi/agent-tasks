@@ -42,7 +42,7 @@ export interface GroundingCompletionDependencies {
 export interface GroundingDecision {
   routePlan?: GroundingRoutePlan;
   action: OperationRequest["action"]; mode: string; protected: boolean; from: string; to: string;
-  target: GroundingTarget | null; data: { status: string; result?: string | null; claimedByUserId?: null; claimedByAgentId?: null; claimedAt?: null; reviewClaimedByUserId?: null; reviewClaimedByAgentId?: null; reviewClaimedAt?: null; priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"; dueAt?: string | null; externalRef?: string | null; title?: string; description?: string | null; templateData?: Prisma.JsonValue; branchName?: string | null; prUrl?: string | null; prNumber?: number | null; deliverableRepo?: string | null; labels?: string[] };
+  target: GroundingTarget | null; data: { status: string; result?: string | null; claimedByUserId?: null; claimedByAgentId?: null; claimedAt?: null; reviewClaimedByUserId?: null; reviewClaimedByAgentId?: null; reviewClaimedAt?: null; priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"; dueAt?: string | null; externalRef?: string | null; title?: string; description?: string | null; templateData?: Prisma.JsonValue; branchName?: string | null; prUrl?: string | null; prNumber?: number | null; deliverableRepo?: string | null; labels?: string[]; autoMergeSha?: null };
   /** An agent's return of its claimed task to the initial state, which gives up the work claim. */
   releasesWork?: true;
   /** Actors the status write appends to the task's recorded work actors. */

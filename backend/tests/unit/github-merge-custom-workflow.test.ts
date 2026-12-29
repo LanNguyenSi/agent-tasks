@@ -126,6 +126,7 @@ function taskIn(status: string, overrides: Record<string, unknown> = {}) {
     status,
     statusVersion: 3,
     prNumber: 42,
+    prUrl: null as string | null,
     claimedByUserId: null,
     claimedByAgentId: "agent-claimant",
     workActors: [] as string[],
@@ -165,7 +166,7 @@ describe("merge route on a custom state vocabulary", () => {
 
     expect(res.status).toBe(403);
     const body = (await res.json()) as { message: string };
-    expect(body.message).toBe(distinctReviewerRejectionMessage());
+    expect(body.message).toBe(distinctReviewerRejectionMessage("no_review_lock"));
     expect(logAuditEventMock).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "task.review_rejected_self_reviewer",
@@ -206,7 +207,7 @@ describe("merge route on a custom state vocabulary", () => {
     const res = await mergeRequest();
 
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { message: string }).message).toBe(distinctReviewerRejectionMessage());
+    expect(((await res.json()) as { message: string }).message).toBe(distinctReviewerRejectionMessage("no_review_lock"));
   });
 });
 

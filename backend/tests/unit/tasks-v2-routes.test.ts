@@ -3706,6 +3706,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     prNumber: 7,
   };
   const submitBody = { branchName: "feat/x", prUrl: URL_8, prNumber: 8 };
+  const SHA = { autoMergeSha: "cafebabe" };
 
   const patch = (body: Record<string, unknown>) =>
     makeApp(PATCHER).request("/tasks/task-1", {
@@ -3749,27 +3750,27 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
   // `stored` overrides the claimed row (prUrl URL_7, prNumber 7); `written` is
   // what the write sets, `null` for a refusal.
   it.each<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>([
-    ["derives the number from a new URL", {}, { prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8 }],
-    ["derives the number from a URL with a sub page", {}, { prUrl: `${URL_8}/files` }, { prUrl: URL_8, prNumber: 8 }],
-    ["takes a matching pair", {}, { prUrl: URL_8, prNumber: 8 }, { prUrl: URL_8, prNumber: 8 }],
+    ["derives the number from a new URL", {}, { prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8, autoMergeSha: null }],
+    ["derives the number from a URL with a sub page", {}, { prUrl: `${URL_8}/files` }, { prUrl: URL_8, prNumber: 8, autoMergeSha: null }],
+    ["takes a matching pair", {}, { prUrl: URL_8, prNumber: 8 }, { prUrl: URL_8, prNumber: 8, autoMergeSha: null }],
     ["refuses a differing pair", {}, { prUrl: URL_8, prNumber: 9 }, null],
     ["refuses a URL sent with a null number", {}, { prUrl: URL_8, prNumber: null }, null],
     ["takes the number of the stored URL", {}, { prNumber: 7 }, { prNumber: 7 }],
     ["refuses a number that is not the stored URL's", {}, { prNumber: 9 }, null],
     ["refuses clearing the number under a stored URL", {}, { prNumber: null }, null],
-    ["takes a number when no URL is stored", { prUrl: null }, { prNumber: 9 }, { prNumber: 9 }],
+    ["takes a number when no URL is stored", { prUrl: null }, { prNumber: 9 }, { prNumber: 9, autoMergeSha: null }],
     // A link on another host names no pull request of the task's repository.
     ["refuses a number next to a stored non pull URL", { prUrl: OTHER_URL }, { prNumber: 9 }, null],
     ["refuses a non pull URL with a number", {}, { prUrl: OTHER_URL, prNumber: 9 }, null],
     ["refuses a new number next to a repeated non pull URL", { prUrl: OTHER_URL }, { prUrl: OTHER_URL, prNumber: 9 }, null],
     ["takes a repeated non pull URL and its stored number", { prUrl: OTHER_URL }, { prUrl: OTHER_URL, prNumber: 7 }, { prUrl: OTHER_URL, prNumber: 7 }],
-    ["takes a non pull URL with a null number", {}, { prUrl: OTHER_URL, prNumber: null }, { prUrl: OTHER_URL, prNumber: null }],
-    ["takes a number next to a stored non pull URL without a repository", { prUrl: OTHER_URL, project: UNBOUND }, { prNumber: 9 }, { prNumber: 9 }],
-    ["takes a non pull URL with a number as sent without a repository", { project: UNBOUND }, { prUrl: OTHER_URL, prNumber: 9 }, { prUrl: OTHER_URL, prNumber: 9 }],
+    ["takes a non pull URL with a null number", {}, { prUrl: OTHER_URL, prNumber: null }, { prUrl: OTHER_URL, prNumber: null, autoMergeSha: null }],
+    ["takes a number next to a stored non pull URL without a repository", { prUrl: OTHER_URL, project: UNBOUND }, { prNumber: 9 }, { prNumber: 9, autoMergeSha: null }],
+    ["takes a non pull URL with a number as sent without a repository", { project: UNBOUND }, { prUrl: OTHER_URL, prNumber: 9 }, { prUrl: OTHER_URL, prNumber: 9, autoMergeSha: null }],
     ["refuses a number next to a non pull URL under a task override", { deliverableRepo: "acme/other", project: UNBOUND }, { prUrl: OTHER_URL, prNumber: 9 }, null],
-    ["clears the number for a new non pull URL sent alone", {}, { prUrl: OTHER_URL }, { prUrl: OTHER_URL, prNumber: null }],
+    ["clears the number for a new non pull URL sent alone", {}, { prUrl: OTHER_URL }, { prUrl: OTHER_URL, prNumber: null, autoMergeSha: null }],
     ["keeps the number when the stored non pull URL is sent again", { prUrl: OTHER_URL }, { prUrl: OTHER_URL }, { prUrl: OTHER_URL }],
-    ["clears the number with the URL", {}, { prUrl: null }, { prUrl: null, prNumber: null }],
+    ["clears the number with the URL", {}, { prUrl: null }, { prUrl: null, prNumber: null, autoMergeSha: null }],
     ["refuses a number with a cleared URL", {}, { prUrl: null, prNumber: 7 }, null],
     // Only a changed link or number is judged.
     ["takes a repeated pair that does not match", { prNumber: 9 }, { prUrl: URL_7, prNumber: 9 }, { prUrl: URL_7, prNumber: 9 }],
@@ -3777,7 +3778,7 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
     ["sets the number of a repeated URL", { prNumber: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
     ["takes a repeated URL of another repository", { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7", prNumber: 7 }],
     ["keeps the stored text when another spelling of the link is sent", {}, { prUrl: "https://www.github.com/acme/thing/pull/7/files" }, { prUrl: URL_7, prNumber: 7 }],
-    ["clears a leftover number when the empty link is sent", { prUrl: null }, { prUrl: null }, { prUrl: null, prNumber: null }],
+    ["clears a leftover number when the empty link is sent", { prUrl: null }, { prUrl: null }, { prUrl: null, prNumber: null, autoMergeSha: null }],
     ["leaves URL and number alone for a branch", {}, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["records no work actor for a result alone", {}, { result: "done" }, { result: "done" }],
     ...[
@@ -3790,14 +3791,30 @@ describe("PR fields: submit-pr and the agent PATCH share one rule and write", ()
       ["backslashes in the path", "https://github.com\\acme\\thing\\pull\\8"],
       ["a trailing newline", "https://github.com/acme/thing/pull/8\n"],
     ].flatMap<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>(([spelling, url]) => [
-      [`derives the number with ${spelling}`, {}, { prUrl: url }, { prUrl: URL_8, prNumber: 8 }],
+      [`derives the number with ${spelling}`, {}, { prUrl: url }, { prUrl: URL_8, prNumber: 8, autoMergeSha: null }],
       [`refuses a differing pair with ${spelling}`, {}, { prUrl: url, prNumber: 9 }, null],
     ]),
-    ["accepts the lowest number", {}, { prUrl: "https://github.com/acme/thing/pull/1" }, { prUrl: "https://github.com/acme/thing/pull/1", prNumber: 1 }],
-    ["accepts the highest number", {}, { prUrl: "https://github.com/acme/thing/pull/2147483647" }, { prUrl: "https://github.com/acme/thing/pull/2147483647", prNumber: 2147483647 }],
+    ["accepts the lowest number", {}, { prUrl: "https://github.com/acme/thing/pull/1" }, { prUrl: "https://github.com/acme/thing/pull/1", prNumber: 1, autoMergeSha: null }],
+    ["accepts the highest number", {}, { prUrl: "https://github.com/acme/thing/pull/2147483647" }, { prUrl: "https://github.com/acme/thing/pull/2147483647", prNumber: 2147483647, autoMergeSha: null }],
     ["leaves a stored non pull GitHub URL alone for a branch", { prUrl: "https://github.com/acme/thing/issues/3" }, { branchName: "feat/y" }, { branchName: "feat/y" }],
     ["refuses a number next to a stored text that is not a URL", { prUrl: "not a url" }, { prNumber: 9 }, null],
-    ["takes a number as sent for a host that only ends in github.com", { project: UNBOUND }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }],
+    ["takes a number as sent for a host that only ends in github.com", { project: UNBOUND }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9 }, { prUrl: "https://notgithub.com/acme/thing/pull/8", prNumber: 9, autoMergeSha: null }],
+    // A recorded merge commit belongs to the pull request the task names. A
+    // relink drops it also where the row as read held none, as in the rows above.
+    ["drops the recorded merge with another link", SHA, { prUrl: URL_8 }, { prUrl: URL_8, prNumber: 8, autoMergeSha: null }],
+    ["drops the recorded merge with the cleared link", SHA, { prUrl: null }, { prUrl: null, prNumber: null, autoMergeSha: null }],
+    ["drops the recorded merge when a repeated URL sets another number", { ...SHA, prNumber: 9 }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7, autoMergeSha: null }],
+    ["drops the recorded merge with another number and no stored URL", { ...SHA, prUrl: null }, { prNumber: 9 }, { prNumber: 9, autoMergeSha: null }],
+    ["drops the recorded merge with the same number of another repository", { ...SHA, project: UNBOUND }, { prUrl: "https://github.com/other/repo/pull/7" }, { prUrl: "https://github.com/other/repo/pull/7", prNumber: 7, autoMergeSha: null }],
+    ["drops the recorded merge with a link on a task that names none", { ...SHA, prUrl: null, prNumber: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7, autoMergeSha: null }],
+    ["drops the recorded merge with the cleared link of a task without a number", { ...SHA, prNumber: null }, { prUrl: null }, { prUrl: null, prNumber: null, autoMergeSha: null }],
+    ["drops the recorded merge with the cleared number of a task without a URL", { ...SHA, prUrl: null }, { prNumber: null }, { prNumber: null, autoMergeSha: null }],
+    ["keeps the recorded merge for a branch on a task that names no pull request", { ...SHA, prUrl: null, prNumber: null }, { branchName: "feat/y" }, { branchName: "feat/y" }],
+    ["keeps the recorded merge with the repeated link", SHA, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
+    ["keeps the recorded merge when another spelling of the stored link is rewritten", { ...SHA, prUrl: `${URL_7}/` }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
+    ["keeps the recorded merge when the URL of the stored number is filled in", { ...SHA, prUrl: null }, { prUrl: URL_7 }, { prUrl: URL_7, prNumber: 7 }],
+    ["keeps the recorded merge when the number of the stored URL is filled in", { ...SHA, prNumber: null }, { prNumber: 7 }, { prNumber: 7 }],
+    ["keeps the recorded merge when a number is filled in next to a stored non pull URL", { ...SHA, project: UNBOUND, prUrl: OTHER_URL, prNumber: null }, { prNumber: 9 }, { prNumber: 9 }],
   ])("agent PATCH %s", async (_name, stored, body, written) => {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, ...stored });
 
@@ -3978,7 +3995,7 @@ describe("PR link: every writer reads it alike", () => {
     makeApp(actor).request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const WRITERS: Array<[string, (prUrl: string) => ReturnType<typeof send>]> = [
     ["finish", (prUrl) => send(PATCHER, "POST", "/tasks/task-1/finish", { prUrl })],
-    ["submit-pr", (prUrl) => send(PATCHER, "POST", "/tasks/task-1/submit-pr", { branchName: "feat/x", prUrl, prNumber: 8 })],
+    ["submit-pr", (prUrl) => send(PATCHER, "POST", "/tasks/task-1/submit-pr", { branchName: "feat/x", prUrl, prNumber: prUrl === URL_7 ? 7 : 8 })],
     ["agent PATCH", (prUrl) => send(PATCHER, "PATCH", "/tasks/task-1", { prUrl })],
     ["human PATCH", (prUrl) => send(HUMAN, "PATCH", "/tasks/task-1", { prUrl })],
   ];
@@ -4022,6 +4039,19 @@ describe("PR link: every writer reads it alike", () => {
         expect({ writer, status: res.status }).toEqual({ writer, status: 200 });
         expect(writes()[0]!.data).toMatchObject({ prUrl: outcome, prNumber: 8 });
       }
+    }
+  });
+
+  it.each(WRITERS)("%s drops the recorded merge with a link to another pull request, not with the same link", async (_writer, write) => {
+    for (const { prUrl, written } of [{ prUrl: URL_8, written: null }, { prUrl: URL_7, written: undefined }]) {
+      prismaMocks.taskUpdate.mockClear();
+      prismaMocks.taskUpdateMany.mockClear();
+      prismaMocks.taskFindUnique.mockResolvedValue({ ...claimed, autoMergeSha: "cafebabe" });
+
+      const res = await write(prUrl);
+
+      expect({ prUrl, status: res.status }).toEqual({ prUrl, status: 200 });
+      expect({ prUrl, autoMergeSha: writes()[0]!.data.autoMergeSha }).toEqual({ prUrl, autoMergeSha: written });
     }
   });
 

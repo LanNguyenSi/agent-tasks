@@ -159,6 +159,7 @@ import { appErrorHandler } from "../../src/lib/error-handler.js";
 import { handleIssuesEvent, handlePullRequestEvent, handlePullRequestReviewEvent } from "../../src/services/github-webhook.js";
 import { webhookRouter } from "../../src/routes/webhooks.js";
 import { findDelegationUser } from "../../src/services/github-delegation.js";
+import { fetchPullRequestStatus } from "../../src/services/github-checks.js";
 import { logger } from "../../src/lib/logger.js";
 import { applyGithubObservedContext } from "../../src/services/grounding-github-observation-context.js";
 
@@ -794,6 +795,27 @@ describe("POST /tasks/:id/merge compare-and-swaps its done write", () => {
   });
 });
 
+describe("a relink that races with a recorded merge", () => {
+  it("a link-only PATCH that read the task before /merge recorded its commit drops that commit", async () => {
+    const claimantId = await seedUser();
+    const taskId = await seedTask({ status: "review", claimedByUserId: claimantId, claimedAt: new Date(), ...PR_FIELDS });
+    // The whole merge of pull request 1 runs after the PATCH read the row.
+    let merged = 0;
+    shared.afterTaskRead = async () => {
+      merged = (await postJson(`/tasks/${taskId}/merge`, {})).status;
+    };
+
+    const res = await makeApp(human).request(`/tasks/${taskId}`, {
+      method: "PATCH",
+      headers: PATCH_HEADERS,
+      body: JSON.stringify({ prUrl: "https://github.com/acme/thing/pull/2" }),
+    });
+
+    expect({ merged, patched: res.status }).toEqual({ merged: 200, patched: 200 });
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", prNumber: 2, autoMergeSha: null });
+  });
+});
+
 describe("POST /tasks/:id/merge under the governance mode alone, without the legacy flags", () => {
   it.each([
     { mode: "REQUIRES_DISTINCT_REVIEWER", code: 403 },
@@ -1026,6 +1048,54 @@ describe.each(WEBHOOK_WRITERS)(
     });
   },
 );
+
+describe("the merged check after a merge does not trust a cached answer from before it", () => {
+  const MERGED_REQUIRED = {
+    initialState: "open",
+    states: ["open", "in_progress", "review", "done"].map((name) => ({ name, label: name, terminal: name === "done" })),
+    transitions: [
+      { from: "open", to: "in_progress", requiredRole: "any" },
+      { from: "in_progress", to: "review", requiredRole: "any" },
+      { from: "in_progress", to: "done", requiredRole: "any", requires: ["prMerged"] },
+      { from: "review", to: "done", requiredRole: "any", requires: ["prMerged"] },
+    ],
+  };
+  /** GitHub says of pull request 1 whether it is merged; every other one is open. */
+  const pull = (merged: boolean) => async (url: unknown) => {
+    const is = merged && String(url).endsWith("/pulls/1");
+    return new Response(JSON.stringify({ head: { sha: "a".repeat(40) }, state: is ? "closed" : "open", merged: is, merge_commit_sha: is ? "feedface" : null }), { status: 200 });
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(findDelegationUser).mockResolvedValue(null);
+  });
+
+  it.each<[string, () => Promise<Record<string, unknown>>, Record<string, unknown>, string, number]>([
+    ["the work finish", async () => ({ status: "in_progress", claimedByUserId: userId }), { autoMerge: true }, "deadbeef", 1],
+    ["the work finish that links another pull request", async () => ({ status: "in_progress", claimedByUserId: userId, prUrl: "https://github.com/acme/thing/pull/9", prNumber: 9, autoMergeSha: "cafebabe" }),
+      { autoMerge: true, prUrl: MERGE_PR.prUrl }, "deadbeef", 1],
+    ["the review finish", async () => ({ status: "review", claimedByUserId: await seedUser(), reviewClaimedByUserId: userId }), { outcome: "approve", autoMerge: true }, "deadbeef", 1],
+    ["the self approval", async () => ({ status: "review", claimedByUserId: userId }), { outcome: "approve", autoMerge: true }, "deadbeef", 1],
+    ["the recovery of a finish that merged earlier", async () => ({ status: "in_progress", claimedByUserId: userId, autoMergeSha: "cafebabe" }), { autoMerge: true }, "feedface", 0],
+  ])("%s ends the task", async (_name, seeded, body, sha, merges) => {
+    await autonomousProject();
+    const workflow = await db.workflow.create({ data: { projectId, name: "Merged required", isDefault: true, definition: MERGED_REQUIRED } });
+    const token = `ghp_${randomUUID()}`;
+    vi.mocked(findDelegationUser).mockResolvedValue({ userId, login: "delegate", githubAccessToken: token });
+    const taskId = await seedTask({ workflowId: workflow.id, ...MERGE_PR, ...(await seeded()) });
+    // Read while the pull request was still open: the 60 s cache now says so.
+    vi.stubGlobal("fetch", pull(false));
+    expect(await fetchPullRequestStatus("acme", "thing", 1, token)).toMatchObject({ state: "open" });
+    vi.stubGlobal("fetch", pull(true));
+
+    const res = await postJson(`/tasks/${taskId}/finish`, body);
+
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", prNumber: 1, autoMergeSha: sha });
+    expect(github.performPrMerge).toHaveBeenCalledTimes(merges);
+  });
+});
 
 describe("a change other than the webhook's done after the GitHub merge answers merged_but_status_changed", () => {
   beforeEach(autonomousProject);
@@ -2091,6 +2161,15 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     expect((await submit(taskId)).status).toBe(200);
   });
 
+  it("drops the recorded merge of the pull request the task named before", async () => {
+    const taskId = await claimedTask({ prUrl: "https://github.com/x/y/pull/9", prNumber: 9, autoMergeSha: "cafebabe" });
+
+    const res = await create(taskId);
+
+    expect(res.status).toBe(201);
+    expect(await taskRow(taskId)).toMatchObject({ prNumber: 1, autoMergeSha: null });
+  });
+
   it.each<[string, () => Record<string, unknown>, number]>([
     ["nobody holds the work claim", () => ({ claimedByAgentId: null }), 403],
     ["a user holds the work claim", () => ({ claimedByAgentId: null, claimedByUserId: userId }), 403],
@@ -2208,9 +2287,11 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     ["another branch is stored", {}, { branchName: "theirs" }, 409, "but the task changed and does not record it"],
     ["its actor already recorded and the status moved", { workActors: "self" }, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
     ["its actor already recorded and another number is stored", { workActors: "self" }, { prNumber: 9 }, 409, "but the task changed and does not record it"],
+    // The delivery's backfill and the create's own write both drop it.
+    ["an earlier pull request's merge is recorded", { autoMergeSha: "cafebabe" }, null, 201, null],
   ])("answers by the row when the opened delivery wrote first and %s", async (_name, seeded, then, status, message) => {
     const actorEntry = `agent:${agent.tokenId}`;
-    const taskId = await claimedTask({ branchName: "feat/x", ...(seeded.workActors ? { workActors: [actorEntry] } : {}) });
+    const taskId = await claimedTask({ branchName: "feat/x", ...seeded, ...(seeded.workActors ? { workActors: [actorEntry] } : {}) });
     whileCreating = async () => {
       await openedDelivery();
       expect(await taskRow(taskId)).toMatchObject({ prUrl: prUrl(), prNumber: 1 });
@@ -2224,7 +2305,7 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     if (message) expect(answered.message).toContain(message);
     const audit = vi.mocked(logAuditEvent).mock.calls.map(([event]) => event).find((event) => event.action === "github.pr_created" && event.taskId === taskId);
     expect((audit!.payload as { recordedOnTask?: boolean }).recordedOnTask).toBe(message?.includes("does not record") ? false : undefined);
-    if (status === 201) expect((await taskRow(taskId)).workActors).toEqual([actorEntry]);
+    if (status === 201) expect(await taskRow(taskId)).toMatchObject({ workActors: [actorEntry], autoMergeSha: null });
   });
 
   it("names the pull request and keeps the key when writing it to the task throws", async () => {

@@ -254,11 +254,11 @@ export async function acknowledgeSignal(signalId: string, recipientAgentId?: str
 }
 
 /**
- * The rows a bulk acknowledgement of a task covers: every pending signal except
+ * The rows a bulk acknowledgement of one task or several covers: every pending signal except
  * `self_merge_notice`. That one tells a human that the task ended, so only its
  * recipient acknowledges it.
  */
-export function bulkAcknowledgeWhere(taskId: string) {
+export function bulkAcknowledgeWhere(taskId: string | { in: string[] }) {
   return { taskId, acknowledgedAt: null, type: { not: "self_merge_notice" } };
 }
 
