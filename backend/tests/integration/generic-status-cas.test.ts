@@ -795,6 +795,27 @@ describe("POST /tasks/:id/merge compare-and-swaps its done write", () => {
   });
 });
 
+describe("a relink that races with a recorded merge", () => {
+  it("a link-only PATCH that read the task before /merge recorded its commit drops that commit", async () => {
+    const claimantId = await seedUser();
+    const taskId = await seedTask({ status: "review", claimedByUserId: claimantId, claimedAt: new Date(), ...PR_FIELDS });
+    // The whole merge of pull request 1 runs after the PATCH read the row.
+    let merged = 0;
+    shared.afterTaskRead = async () => {
+      merged = (await postJson(`/tasks/${taskId}/merge`, {})).status;
+    };
+
+    const res = await makeApp(human).request(`/tasks/${taskId}`, {
+      method: "PATCH",
+      headers: PATCH_HEADERS,
+      body: JSON.stringify({ prUrl: "https://github.com/acme/thing/pull/2" }),
+    });
+
+    expect({ merged, patched: res.status }).toEqual({ merged: 200, patched: 200 });
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", prNumber: 2, autoMergeSha: null });
+  });
+});
+
 describe("POST /tasks/:id/merge under the governance mode alone, without the legacy flags", () => {
   it.each([
     { mode: "REQUIRES_DISTINCT_REVIEWER", code: 403 },

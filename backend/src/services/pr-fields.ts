@@ -33,7 +33,6 @@ const refusal = (status: PrRefusal["status"], error: string, message: string): P
 export type PrLinkTask = {
   prUrl: string | null;
   prNumber: number | null;
-  autoMergeSha: string | null;
   deliverableRepo: string | null;
   project: { githubRepo: string | null };
 };
@@ -173,9 +172,10 @@ function judgeLinkAndNumber<F extends PrFields>(
  * writes the fields as sent. `deliverableRepo` is the override the write leaves
  * on the task, when that is not the stored one.
  *
- * A write that makes a task with a recorded merge commit name another pull
- * request also returns `autoMergeSha: null`: the commit is not one of that
- * pull request.
+ * A write that makes the task name another pull request also returns
+ * `autoMergeSha: null`: a recorded merge commit is not one of that pull
+ * request. It does so whether or not the row as read holds a commit, since one
+ * may be recorded between the read and the write.
  */
 export function judgePrLink<F extends PrFields>(
   task: PrLinkTask,
@@ -184,7 +184,7 @@ export function judgePrLink<F extends PrFields>(
 ): { ok: true; fields: F & { autoMergeSha?: null } } | PrRefusal {
   const judged = judgeLinkAndNumber(task, sent, options);
   // A recorded merge commit belongs to the pull request the task named before.
-  if (!judged.ok || !task.autoMergeSha || !changesPrLink(task, judged.fields) || namesStoredPr(task, judged.fields)) {
+  if (!judged.ok || !changesPrLink(task, judged.fields) || namesStoredPr(task, judged.fields)) {
     return judged;
   }
   return { ok: true, fields: { ...judged.fields, autoMergeSha: null } };

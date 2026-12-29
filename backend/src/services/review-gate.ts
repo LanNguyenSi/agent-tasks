@@ -127,9 +127,9 @@ export function checkDistinctReviewerGate(
 ): GateResult {
   const mode = resolveGovernanceMode(project);
   if (mode !== GovernanceMode.REQUIRES_DISTINCT_REVIEWER) {
-    // AUTONOMOUS and AWAITS_CONFIRMATION both permit self-review. The
-    // notification for the middle tier fires from the self-merge path, not
-    // from the review gate.
+    // AUTONOMOUS and AWAITS_CONFIRMATION both permit self-review. When the
+    // middle tier sends its notice is decided in self-merge-notice.ts, not
+    // here.
     return { allowed: true };
   }
 

@@ -939,15 +939,19 @@ describe("a task enrolled in Grounding", () => {
     );
   });
 
-  // The writers of the PR link an enrolled task has of its own.
-  it.each<[string, Actor, "PATCH" | undefined, string, Record<string, unknown>]>([
+  // The writers of the PR link. A PATCH that moves a task into or out of review
+  // and relinks it is written by the REST handler only without an enrollment.
+  it.each<[string, Actor, "PATCH" | undefined, string, Record<string, unknown>, Prisma.TaskUncheckedUpdateInput?]>([
     ["a submission", worker, undefined, "/submit-pr", { ...SUBMITTED }],
     ["an agent's PATCH", worker, "PATCH", "", { prUrl: SUBMITTED.prUrl }],
     ["a human's PATCH", human, "PATCH", "", { prUrl: SUBMITTED.prUrl }],
     ["a human's PATCH that also moves the task", human, "PATCH", "", { status: "open", prUrl: SUBMITTED.prUrl }],
-  ])("%s with another pull request drops the recorded merge of an enrolled task", async (_name, by, method, path, body) => {
+    ["a human's PATCH into review, without an enrollment", human, "PATCH", "", { status: "review", prUrl: SUBMITTED.prUrl }, { status: "in_progress" }],
+    ["a human's PATCH out of review, without an enrollment", human, "PATCH", "", { status: "in_progress", prUrl: SUBMITTED.prUrl }, { status: "review" }],
+  ])("%s with another pull request drops the recorded merge", async (_name, by, method, path, body, unenrolled) => {
     const f = await completionFixture(enrolled, "OFF");
-    await enrolled.db.task.update({ where: { id: f.taskId }, data: { prUrl: "https://github.com/acme/repo/pull/7", prNumber: 7, autoMergeSha: "a".repeat(40) } });
+    if (unenrolled) await enrolled.db.groundingCohort.delete({ where: { taskId: f.taskId } });
+    await enrolled.db.task.update({ where: { id: f.taskId }, data: { ...unenrolled, prUrl: "https://github.com/acme/repo/pull/7", prNumber: 7, autoMergeSha: "a".repeat(40) } });
 
     const res = await send(f, { by, method, path, body });
 

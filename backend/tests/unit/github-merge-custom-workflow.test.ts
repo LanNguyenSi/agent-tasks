@@ -126,6 +126,7 @@ function taskIn(status: string, overrides: Record<string, unknown> = {}) {
     status,
     statusVersion: 3,
     prNumber: 42,
+    prUrl: null as string | null,
     claimedByUserId: null,
     claimedByAgentId: "agent-claimant",
     workActors: [] as string[],
