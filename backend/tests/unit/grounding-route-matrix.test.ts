@@ -941,13 +941,14 @@ describe.each(MODES)("an enrolled task under %s", mode => {
   });
 
   const distinct = mode === "REQUIRES_DISTINCT_REVIEWER";
-  it.each(REVIEW_CALLS.filter(call => call.path !== "review"))("$call by a human is answered as before", async ({ body }) => {
+  it.each(REVIEW_CALLS.filter(call => call.path !== "review"))("$call by a human keeps its status and error code", async ({ body }) => {
     await enrolledInReview(mode, null);
     const unlocked = await app().fetch(request(body, "grounding-attempts/direct", human, null));
     // A request for changes is no success, so no attempt is issued for it: bad_state once the gate lets the human through.
     const through = body.target === "done" ? 201 : 409;
     expect(unlocked.status).toBe(distinct ? 403 : through);
-    if (distinct) expect(await unlocked.json()).toEqual({ error: "forbidden" });
+    // The text is the one the task router answers for the same review.
+    if (distinct) expect(await unlocked.json()).toEqual({ error: "forbidden", message: "Cannot review your own task" });
     await enrolledInReview(mode, await otherReviewer());
     const locked = await app().fetch(request(body, "grounding-attempts/direct", human, null));
     expect({ status: locked.status, body: await locked.json() }).toEqual({ status: 409, body: { error: "bad_state" } });

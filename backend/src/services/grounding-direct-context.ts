@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import type { Actor } from "../types/auth.js";
 import { AGENT_REVIEW_LOCK_REFUSAL, GroundingAccessError, groundingAuthority, groundingWorkflow, mismatch, type GroundingAuthority, type GroundingTask } from "./grounding-context.js";
 import { isInitialState, isReviewState, isTerminalState, isWorkState, approveTarget, requestChangesTarget, type WorkflowDefinitionShape } from "./default-workflow.js";
-import { checkReviewApprovalGate, distinctReviewerRejectionMessage, terminalWithoutReviewMessage } from "./review-gate.js";
+import { checkReviewApprovalGate, distinctReviewerRejectionMessage, reviewClaimRejectionMessage, terminalWithoutReviewMessage } from "./review-gate.js";
 import { NO_CLAIM_ON_TASK_MESSAGE, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE, REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE } from "./claim-refusal-texts.js";
 import { GroundingAdvanceRefused } from "./task-advance.js";
 import { GovernanceMode, resolveGovernanceMode } from "../lib/governance-mode.js";
@@ -19,7 +19,7 @@ export class GroundingReviewLockRequired extends GroundingAccessError {
   constructor() { super("forbidden", 403, AGENT_REVIEW_LOCK_REFUSAL); }
 }
 
-/** A refusal of an agent's move, with the status and body the task router answers for the same request. */
+/** A refusal of a move, with the status and body the task router answers for the same request. */
 class GroundingClaimRefused extends GroundingAdvanceRefused {
   constructor(status: 403 | 409, error: string, message: string) { super({ status, body: { error, message } }); }
 }
@@ -129,10 +129,11 @@ export async function resolveDirectGroundingTarget(db: Prisma.TransactionClient,
     if (!fromReview || ![approveTarget(def, task.status), requestChangesTarget(def, task.status)].includes(to)) throw new GroundingAccessError("bad_state", 409);
     const holdsReview = actor.type === "agent" ? task.reviewClaimedByAgentId === actor.tokenId : task.reviewClaimedByUserId === actor.userId;
     if ((task.reviewClaimedByAgentId || task.reviewClaimedByUserId) && !holdsReview) throw new GroundingAccessError("bad_state", 409);
-    if (!checkReviewApprovalGate(task, actor, task.project).allowed) throw new GroundingAccessError("forbidden", 403);
+    const gate = checkReviewApprovalGate(task, actor, task.project);
+    if (!gate.allowed) throw claimRefused(reviewClaimRejectionMessage(gate.reason));
   } else if (terminal && !discard && !force) {
     const gate = checkReviewApprovalGate(task, actor, task.project);
-    if (!gate.allowed) throw agentMove ? claimRefused(fromReview ? distinctReviewerRejectionMessage(gate.reason) : terminalWithoutReviewMessage()) : new GroundingAccessError("forbidden", 403);
+    if (!gate.allowed) throw claimRefused(fromReview ? distinctReviewerRejectionMessage(gate.reason) : terminalWithoutReviewMessage());
   }
   const action = success ? fromReview ? "approve" as const : "finish" as const : "transition" as const;
   return { target: { workflowId, from: task.status, to, action: action === "transition" ? "approve" as const : action }, definition, def, action, success, terminal, releasesWork, special: discard ? "task.backlog_discarded" as const : promote ? "task.backlog_promoted" as const : reopen ? "task.unabandoned" as const : demote ? "task.backlog_demoted" as const : null };

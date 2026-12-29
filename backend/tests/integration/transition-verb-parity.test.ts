@@ -470,9 +470,6 @@ const PARITY: ParityRow[] = [
   { name: "review -> done by a reviewer that worked on the task before", to: "done", verb: "finish", body: APPROVE,
     project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["caller", "other"], review: "caller", code: 403, error: "forbidden",
     answer: { message: expect.stringContaining("everyone else who worked on it") } },
-  { name: "review -> done of a task nobody is recorded for", to: "done", verb: "finish", body: APPROVE,
-    project: DISTINCT_REVIEWER, task: inReview, review: "caller", code: 403, error: "forbidden",
-    answer: { message: expect.stringContaining("nobody is recorded") } },
   { name: "review -> done by the work claimant while a reviewer holds the lock", to: "done", verb: "finish", body: APPROVE,
     task: inReview, work: "caller", review: "other", code: 409, error: "reviewer_conflict" },
   { name: "review -> done by the work claimant while a human holds the lock", to: "done", verb: "finish", body: APPROVE,
@@ -866,14 +863,8 @@ describe("a task enrolled in Grounding", () => {
       body: { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "a repeated submission writes nothing", by: worker, path: "/submit-pr", task: { workActors: [WORKER], ...SUBMITTED }, unwritten: true,
       body: SUBMITTED, code: 200, status: "in_progress", workers: [WORKER] },
-    { name: "an approval of a task nobody is recorded for says so", by: reviewer, path: "/finish", body: { outcome: "approve" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
-      code: 403, message: "nobody is recorded as having worked on this task", status: "review", workers: [] },
     { name: "a merge by someone who worked on it is refused as a self-merge", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), workActors: [`agent:${REVIEWER}`] },
       code: 403, message: "Self-merge is blocked: a distinct reviewer must merge", status: "review", workers: [`agent:${REVIEWER}`] },
-    { name: "a merge of a task nobody is recorded for says so", by: reviewer, path: "/merge", body: {}, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
-      code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
-    { name: "a merge attempt on a task nobody is recorded for says so", by: reviewer, path: "/grounding-attempts", body: { intent: "merge" }, task: { ...inReviewBy(REVIEWER), claimedByAgentId: null },
-      code: 403, message: "Nobody is recorded as having worked on this task", status: "review", workers: [] },
     { name: "an agent that patches the PR number is recorded", by: worker, method: "PATCH", body: { prNumber: 42 }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the PR url is recorded", by: worker, method: "PATCH", body: { prUrl: "https://github.com/acme/repo/pull/42" }, code: 200, status: "in_progress", workers: [WORKER] },
     { name: "an agent that patches the branch is recorded", by: worker, method: "PATCH", body: { branchName: "branch" }, code: 200, status: "in_progress", workers: [WORKER] },
@@ -882,7 +873,7 @@ describe("a task enrolled in Grounding", () => {
   ];
 
   /** The request on the mounted routers, as `by`; the Grounding routers pass a task without an enrollment through. */
-  async function send(f: Awaited<ReturnType<typeof completionFixture>>, row: { by: Actor; method?: "PATCH"; path?: string; body: Record<string, unknown> }) {
+  async function send(f: Awaited<ReturnType<typeof completionFixture>>, row: { by: Actor; method?: "PATCH"; path?: string; url?: string; body: Record<string, unknown> }) {
     const app = new Hono<{ Variables: AppVariables }>();
     app.use("*", async (c, next) => {
       c.set("actor", row.by);
@@ -895,7 +886,8 @@ describe("a task enrolled in Grounding", () => {
     app.route("/", createGroundingDirectTaskRouter(deps));
     app.route("/", createGroundingTaskCompletionRouter(deps, false));
     app.route("/", taskRouter);
-    return app.request(`/tasks/${f.taskId}${row.path ?? ""}`, {
+    app.route("/github", githubRouter);
+    return app.request(row.url ?? `/tasks/${f.taskId}${row.path ?? ""}`, {
       method: row.method ?? "POST",
       headers: { "content-type": "application/json", "Idempotency-Key": randomUUID() },
       body: JSON.stringify(row.body),
@@ -935,6 +927,66 @@ describe("a task enrolled in Grounding", () => {
     expect(audits.map((audit) => audit.payload)).toMatchObject(
       (row.notices ?? []).map((via) => ({ via, recipientCount: humans, mergeSha: null })),
     );
+  });
+
+  // With nobody recorded as having worked on the task, no caller can be shown to
+  // be distinct from its author: every route that refuses for that says so.
+  describe("refuses while nobody is recorded as having worked on the task", () => {
+    const APPROVAL = "nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author";
+    const MERGE = "Nobody is recorded as having worked on this task and no merge is recorded for it";
+    const UNLOCKED = { status: "review", claimedByAgentId: null };
+    const LOCKED = { ...inReviewBy(REVIEWER), claimedByAgentId: null };
+    /** A recorded merge passes the self-merge gate, so the approval gate answers. */
+    const MERGED = { ...LOCKED, autoMergeSha: "a".repeat(40) };
+    const BOTH_KINDS = ["enrolled", "none"] as const;
+
+    interface Refusal {
+      route: string;
+      on: readonly ("enrolled" | "none")[];
+      by: Actor;
+      method?: "PATCH";
+      path?: string;
+      /** The GitHub merge route, which names the task in its body. */
+      github?: true;
+      body?: Record<string, unknown>;
+      task: Prisma.TaskUncheckedUpdateInput;
+      message: string;
+      /** The error code where it is not `forbidden` on a task without an enrollment. */
+      restError?: "self_merge_blocked";
+    }
+    const REFUSALS: Refusal[] = [
+      { route: "/finish approve", on: BOTH_KINDS, by: reviewer, path: "/finish", body: { outcome: "approve" }, task: LOCKED, message: APPROVAL },
+      { route: "/review approve", on: BOTH_KINDS, by: reviewer, path: "/review", body: { action: "approve" }, task: LOCKED, message: APPROVAL },
+      { route: "/transition by an agent", on: BOTH_KINDS, by: reviewer, path: "/transition", body: { status: "done" }, task: LOCKED, message: APPROVAL },
+      { route: "/transition by a human", on: BOTH_KINDS, by: human, path: "/transition", body: { status: "done" }, task: LOCKED, message: APPROVAL },
+      { route: "PATCH by a human", on: BOTH_KINDS, by: human, method: "PATCH", body: { status: "done" }, task: LOCKED, message: APPROVAL },
+      { route: "/review/claim", on: BOTH_KINDS, by: reviewer, path: "/review/claim", task: UNLOCKED, message: APPROVAL },
+      { route: "/start of a review", on: BOTH_KINDS, by: reviewer, path: "/start", task: UNLOCKED, message: APPROVAL },
+      { route: "/merge", on: BOTH_KINDS, by: reviewer, path: "/merge", task: LOCKED, message: MERGE, restError: "self_merge_blocked" },
+      { route: "/merge of a task with a recorded merge", on: BOTH_KINDS, by: reviewer, path: "/merge", task: MERGED, message: APPROVAL },
+      { route: "a merge attempt", on: ["enrolled"], by: reviewer, path: "/grounding-attempts", body: { intent: "merge" }, task: LOCKED, message: MERGE },
+      // The GitHub merge route asks the approval gate first, in review only.
+      { route: "the GitHub merge route", on: ["none"], by: reviewer, github: true, task: LOCKED, message: APPROVAL },
+      { route: "the GitHub merge route of a finished task", on: ["none"], by: reviewer, github: true, task: { status: "done", claimedByAgentId: null }, message: MERGE, restError: "self_merge_blocked" },
+    ];
+
+    it.each(REFUSALS.flatMap(({ on, ...row }) => on.map((enrollment) => ({ ...row, enrollment }))))("$route ($enrollment)", async (row) => {
+      shared.githubToken = null;
+      const f = await completionFixture(enrolled, "OFF");
+      if (row.enrollment === "none") await enrolled.db.groundingCohort.delete({ where: { taskId: f.taskId } });
+      await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "REQUIRES_DISTINCT_REVIEWER" } });
+      await enrolled.db.task.update({ where: { id: f.taskId }, data: row.task });
+      const before = await f.task();
+
+      const res = await send(f, row.github
+        ? { by: row.by, url: "/github/pull-requests/42/merge", body: { taskId: f.taskId, owner: "acme", repo: "repo" } }
+        : { ...row, body: row.body ?? {} });
+
+      const answer = (await res.json()) as { error?: string; message?: string };
+      expect([res.status, answer.error], JSON.stringify(answer)).toEqual([403, (row.enrollment === "none" && row.restError) || "forbidden"]);
+      expect(answer.message).toContain(row.message);
+      expect(await f.task()).toEqual(before);
+    });
   });
 
   // The same request on an enrolled task and on a task without an enrollment:
@@ -1031,6 +1083,7 @@ describe("a task enrolled in Grounding", () => {
 
       { name: "a move out of a work state without the claim", ...move("review"), task: UNCLAIMED, code: 403, error: "forbidden", message: "a human has to move it back to the initial state first." },
       { name: "a claimant that ends its task without a review under a distinct reviewer", ...move("done"), code: 403, error: "forbidden", message: "so a task ends only through a review" },
+      { name: "a human who ends a task without a review under a distinct reviewer", ...patch({ status: "done" }), by: human, code: 403, error: "forbidden", message: "so a task ends only through a review" },
       { name: "a return without the claim", ...move("open"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a move along no edge without the claim", ...move("in_progress"), task: UNCLAIMED, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a move out of a work state by the holder of the review lock", ...move("open"), task: { claimedByAgentId: null, reviewClaimedByAgentId: ids.agent }, code: 403, error: "forbidden", message: NO_CLAIM },

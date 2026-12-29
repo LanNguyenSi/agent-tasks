@@ -3626,6 +3626,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           projectId: task.projectId,
           taskId: task.id,
           payload: {
+            reason: selfMerge.reason,
             via: "task_finish",
             actorType: actor.type,
             agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
@@ -3635,7 +3636,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           },
         });
         return c.json(
-          { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+          { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
           403,
         );
       }
@@ -3903,6 +3904,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           projectId: task.projectId,
           taskId: task.id,
           payload: {
+            reason: selfMerge.reason,
             via: "task_finish_self_approve",
             actorType: actor.type,
             agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
@@ -3912,7 +3914,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
           },
         });
         return c.json(
-          { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+          { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
           403,
         );
       }
@@ -4336,13 +4338,14 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
         projectId: task.projectId,
         taskId: task.id,
         payload: {
+          reason: selfMerge.reason,
           via: "task_finish_mode_a",
           actorType: actor.type,
           agentTokenId: actor.type === "agent" ? actor.tokenId : undefined,
         },
       });
       return c.json(
-        { error: "self_merge_blocked", message: selfMergeRejectionMessage() },
+        { error: "self_merge_blocked", message: selfMergeRejectionMessage(selfMerge.reason) },
         403,
       );
     }
