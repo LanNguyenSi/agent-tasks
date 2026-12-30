@@ -653,7 +653,26 @@ or names neither, is not refused because of them, so the other fields of an old
 task stay editable. The write of a changed link or number lands only while the
 task's `deliverableRepo` and the project's `githubRepo` are the ones it was
 checked against, else `409 conflict`. A finish that already merged the PR
-records it without that condition.
+records it without that condition. While a merge holds the task, every write of
+a changed link on a task outside Grounding answers `409 merge_in_progress`, with
+two exceptions: a webhook's write lands, and `POST /api/github/pull-requests`
+answers `409 conflict` naming the pull request it created when the merge began
+while GitHub was creating it.
+
+**A merge is recorded only on its own link.** A merge starts only while the
+task's link and number are the ones the request read (else `409 conflict`, with
+nothing merged), and it is recorded only while they still are, or already name
+the merged pull request. Otherwise the answer is `409 merged_but_status_changed`
+and the task is left as it is: the pull request is merged, so do not retry. The
+finish that records an earlier merge answers `409 conflict` instead, since it
+merges nothing itself.
+
+**A finish that stores no link refuses another one.** Outside Grounding,
+`task_finish` on a review answers `400 bad_request` for a `prUrl` that names
+another pull request than the task's, and a finish with `autoMerge` on a
+finished task with a recorded merge answers `409 bad_state`. A repeat of the
+link is accepted, in a review also one on another host, and a review treats
+`prUrl: null` as not sent.
 
 **A merge needs a link of its repository.** `task_finish` with `autoMerge` (on
 a work or a review claim), `task_merge` and the GitHub merge route answer

@@ -404,6 +404,8 @@ describe("reserveTaskForMerge / releaseMergeReservation", () => {
       const agent = await seedAgent(MERGE_SCOPES);
       await db.task.update({ where: { id }, data: { reviewClaimedByUserId: null, reviewClaimedByAgentId: (agent as { tokenId: string }).tokenId } });
     }],
+    ["the pull request URL (same number, another repository)", (id: string) => db.task.update({ where: { id }, data: { prUrl: "https://github.com/other/repo/pull/1" } })],
+    ["the pull request number", (id: string) => db.task.update({ where: { id }, data: { prNumber: 2 } })],
     ["the review lock (released)", (id: string) => db.task.update({ where: { id }, data: { reviewClaimedByUserId: null, reviewClaimedAt: null } })],
   ])("is refused as changed when %s moved since the gates read the row, and writes nothing", async (_label, move) => {
     const taskId = await seedReviewTask();
@@ -687,6 +689,26 @@ const MERGE_PATHS: MergePath[] = [
   },
 ];
 const CROSS_LINK = "https://github.com/other/repo/pull/1";
+const OTHER_PR = { prUrl: "https://github.com/acme/thing/pull/2", prNumber: 2 };
+
+/** The answer, the row and the audit event of a merge of pull request 1 whose task names another one by now. */
+async function expectMergedButRelinked(res: Response, taskId: string, row: Record<string, unknown>, merged = 1) {
+  expect(res.status).toBe(409);
+  const body = (await res.json()) as { error: string; message: string; mergeSha: string; currentStatus: string };
+  expect(body).toMatchObject({ error: "merged_but_status_changed", mergeSha: "deadbeef", currentStatus: row.status });
+  // Clients keep about 300 characters, so what happened and what not to do come first.
+  expect(body.message.slice(0, 300)).toMatch(
+    new RegExp(`^Pull request #${merged} was merged \\(deadbeef\\), but the task now names another pull request.*not updated\\. Do not retry`),
+  );
+  expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ ...row, autoMergeSha: null, ...NO_RESERVATION });
+  expect(logAuditEvent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: "task.merged_status_conflict",
+      taskId,
+      payload: expect.objectContaining({ reason: "pr_changed", prNumber: merged, mergeSha: "deadbeef" }),
+    }),
+  );
+}
 
 describe.each(MERGE_PATHS)("$name reserves the task for the merge", (path) => {
   it("refuses a stored link of another repository: nothing is reserved and GitHub is not called", async () => {
@@ -878,6 +900,39 @@ describe.each(MERGE_PATHS)("$name reserves the task for the merge", (path) => {
     expect(releases.found).toEqual([1]);
   });
 
+  it("a link changed between the read and the reservation refuses the merge: 409 conflict, GitHub is never called", async () => {
+    const { taskId } = await path.seed();
+    const before = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    shared.afterTaskRead = async () => {
+      await db.task.update({ where: { id: taskId }, data: OTHER_PR });
+    };
+
+    const res = await path.run(taskId);
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "conflict", message: expect.stringContaining("nothing was merged") });
+    expect(github.githubCalls).toBe(0);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: before.status, ...OTHER_PR, autoMergeSha: null, ...NO_RESERVATION });
+  });
+
+  it.each([
+    { change: "another number", link: OTHER_PR },
+    { change: "another number next to the same URL", link: { prNumber: 2 } },
+    { change: "the same number in another repository", link: { prUrl: CROSS_LINK, prNumber: 1 } },
+    { change: "no pull request", link: { prUrl: null, prNumber: null } },
+    // The merged-PR webhook ended the task as well, so the write is retried against the fresh row.
+    { change: "another number on a task that is finished by now", link: { ...OTHER_PR, status: "done", statusVersion: { increment: 1 } } },
+  ])("a link changed during the merge to $change is not given the merge", async ({ link }) => {
+    const { taskId } = await path.seed();
+    let relinked: Record<string, unknown> = {};
+    github.insideMerge = async () => {
+      const { status, statusVersion, prUrl, prNumber, claimedByUserId } = await db.task.update({ where: { id: taskId }, data: link });
+      relinked = { status, statusVersion, prUrl, prNumber, claimedByUserId };
+    };
+
+    await expectMergedButRelinked(await path.run(taskId), taskId, relinked);
+  });
+
   it("a claim that moved under the reservation (a writer the lease no longer covered) is reported as a moved claim, not as another merge", async () => {
     const { taskId } = await path.seed();
     github.insideMerge = async () => {
@@ -998,6 +1053,59 @@ describe("work finish with autoMerge and the link of the task", () => {
     expect(github.performPrMerge.mock.calls[0]![0]).toMatchObject({ prUrl: PR_FIELDS.prUrl });
   });
 
+  const ONE = "https://github.com/acme/thing/pull/1";
+  const TWO = "https://github.com/acme/thing/pull/2";
+  it.each([
+    { stored: "no link", before: { prUrl: null, prNumber: null }, sent: ONE, writer: "a webhook stores the merged one", during: { prUrl: ONE, prNumber: 1 } },
+    { stored: "no link", before: { prUrl: null, prNumber: null }, sent: ONE, writer: "a webhook stores the merged one in GitHub's case and ends the task", during: { prUrl: "https://github.com/Acme/Thing/pull/1", prNumber: 1, status: "done", statusVersion: { increment: 1 } } },
+    { stored: "a link in another spelling without a number", before: { prUrl: `${ONE}/files`, prNumber: null }, sent: ONE, writer: "a webhook fills the number", during: { prNumber: 1 } },
+    { stored: "another link", before: { prUrl: ONE, prNumber: 1 }, sent: TWO, writer: "nobody writes", during: {} },
+    { stored: "another link", before: { prUrl: ONE, prNumber: 1 }, sent: TWO, writer: "another writer stores the merged one", during: { prUrl: TWO, prNumber: 2 } },
+  ])("records the merge of the link it sends: the task had $stored and $writer", async ({ before, sent, during }) => {
+    const taskId = await seedCrossLinked(before);
+    github.insideMerge = async () => {
+      await db.task.update({ where: { id: taskId }, data: during });
+    };
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: sent });
+
+    expect(res.status).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({
+      status: "done",
+      prUrl: sent,
+      prNumber: Number(sent.at(-1)),
+      autoMergeSha: "deadbeef",
+    });
+  });
+
+  it.each([
+    { to: "a third pull request", during: { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 } },
+    { to: "the merged number in another repository", during: { prUrl: "https://github.com/other/repo/pull/2", prNumber: 2 } },
+    { to: "the merged number in a repository whose name has another character for the underscore", repo: "acme/my_repo", during: { prUrl: "https://github.com/acme/my-repo/pull/2", prNumber: 2 } },
+  ])("does not record the merge of the link it sends on a task relinked to $to meanwhile", async ({ repo = "acme/thing", during }) => {
+    const taskId = await seedCrossLinked({ prUrl: ONE });
+    await db.project.update({ where: { id: projectId }, data: { githubRepo: repo } });
+    github.insideMerge = async () => {
+      await db.task.update({ where: { id: taskId }, data: during });
+    };
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: `https://github.com/${repo}/pull/2` });
+
+    await expectMergedButRelinked(res, taskId, { status: "in_progress", ...during }, 2);
+  });
+
+  it("reports a moved claim, not another pull request, when a webhook stored the merged link as well", async () => {
+    const taskId = await seedCrossLinked({ prUrl: null, prNumber: null });
+    github.insideMerge = async () => {
+      await db.task.update({ where: { id: taskId }, data: { prUrl: ONE, prNumber: 1, claimedByUserId: reviewer2Id } });
+    };
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: ONE });
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "merged_but_status_changed", message: expect.stringContaining("a claim on the task moved") });
+  });
+
   it("still records a merge that was already made, whatever the stored link names", async () => {
     const taskId = await seedCrossLinked({ autoMergeSha: "merged-before" });
     // What the merge check, mocked in this file, needs and reads: a delegation and a merged pull request.
@@ -1013,6 +1121,93 @@ describe("work finish with autoMerge and the link of the task", () => {
     expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", autoMergeSha: "merged-before" });
     expect(github.githubCalls).toBe(0);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("a finish that stores no link and the prUrl it is sent", () => {
+  const OTHER = "https://github.com/acme/thing/pull/2";
+  const REPEATED = "https://github.com/Acme/thing/pull/1/files";
+  /** A task whose merge is on record. A claim left on a finished one lets the finish reach its answer. */
+  const seedMerged = async (overrides: Record<string, unknown> = {}) => {
+    await autonomousProject();
+    return seedTask({ status: "in_progress", claimedByUserId: authorId, claimedAt: new Date(), autoMergeSha: "merged-before", ...PR_FIELDS, ...overrides });
+  };
+  const review = { seed: MERGE_PATHS[1]!.seed, by: () => reviewer };
+  const selfApprove = { seed: MERGE_PATHS[2]!.seed, by: () => author };
+  const numberOnly = (seed: MergePath["seed"]) => async () => {
+    const { taskId } = await seed();
+    await db.task.update({ where: { id: taskId }, data: { prUrl: null } });
+    return { taskId };
+  };
+  const finished = { seed: async () => ({ taskId: await seedMerged({ status: "done" }) }), by: () => author };
+  const inProjectWithoutRepo = (seed: () => Promise<{ taskId: string }>) => async () => {
+    const seeded = await seed();
+    await db.project.update({ where: { id: projectId }, data: { githubRepo: null } });
+    return seeded;
+  };
+  // A link from before the readable form was required.
+  const OLD_LINK = "https://github.com/acme/thing/issues/1";
+  const OTHER_HOST = "https://gitlab.example.com/acme/thing/-/merge_requests/1";
+  const withLink = (seed: MergePath["seed"], prUrl: string) => async () => {
+    const { taskId } = await seed();
+    await db.task.update({ where: { id: taskId }, data: { prUrl } });
+    return { taskId };
+  };
+
+  it.each<{ form: string; seed: () => Promise<{ taskId: string }>; by: () => Actor; body: Record<string, unknown>; prUrl: string; code: number; error: string; says?: string }>([
+    { form: "review approve", ...review, body: { outcome: "approve", autoMerge: true }, prUrl: OTHER, code: 400, error: "bad_request" },
+    { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: CROSS_LINK, code: 400, error: "bad_request" },
+    { form: "review request_changes", ...review, body: { outcome: "request_changes" }, prUrl: OTHER, code: 400, error: "bad_request" },
+    { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: OTHER, code: 400, error: "bad_request" },
+    { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: CROSS_LINK, code: 400, error: "bad_request" },
+    { form: "review of a task with a number only, in a project without a repository,", ...review, seed: inProjectWithoutRepo(numberOnly(review.seed)), body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl, code: 400, error: "bad_request" },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve", autoMerge: true }, prUrl: OTHER, code: 400, error: "bad_request" },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: "https://example.com/pull/1", code: 400, error: "bad_request", says: "prUrl is not the pull request of this task" },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: "ftp://github.com/acme/thing/pull/1", code: 400, error: "bad_request", says: "URL must use the http or https scheme" },
+    { form: "self request_changes", ...selfApprove, body: { outcome: "request_changes" }, prUrl: OTHER, code: 400, error: "bad_request" },
+    { form: "work finish of a merged and finished task", ...finished, body: { autoMerge: true }, prUrl: OTHER, code: 409, error: "bad_state" },
+  ])("$form refuses $prUrl and changes nothing", async ({ seed, by, body, prUrl, code, error, says }) => {
+    const { taskId } = await seed();
+    const before = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+
+    const res = await post(by(), `/tasks/${taskId}/finish`, { ...body, prUrl });
+
+    expect(res.status).toBe(code);
+    expect(await res.json()).toMatchObject({ error, message: expect.stringContaining(says ?? "prUrl") });
+    expect(github.githubCalls).toBe(0);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toEqual(before);
+  });
+
+  it.each([
+    { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl },
+    { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: REPEATED },
+    { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl },
+    { form: "review of a task with an old link", ...review, seed: withLink(review.seed, OLD_LINK), body: { outcome: "approve" }, prUrl: OLD_LINK },
+    { form: "review of a task with a link on another host", ...review, seed: withLink(review.seed, OTHER_HOST), body: { outcome: "approve" }, prUrl: OTHER_HOST },
+    { form: "self-approve of a task with a link on another host", ...selfApprove, seed: withLink(selfApprove.seed, OTHER_HOST), body: { outcome: "approve" }, prUrl: OTHER_HOST },
+    { form: "review approve, null meaning not sent,", ...review, body: { outcome: "approve" }, prUrl: null },
+    { form: "self-approve, null meaning not sent,", ...selfApprove, body: { outcome: "approve" }, prUrl: null },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: REPEATED },
+    { form: "work finish of a merged and finished task", ...finished, body: { autoMerge: true }, prUrl: REPEATED },
+    { form: "recovery of an earlier merge", seed: async () => ({ taskId: await seedMerged() }), by: () => author, body: { autoMerge: true }, prUrl: REPEATED },
+  ])("$form accepts the link of the task sent as $prUrl", async ({ seed, by, body, prUrl }) => {
+    const { taskId } = await seed();
+
+    const res = await post(by(), `/tasks/${taskId}/finish`, { ...body, prUrl });
+
+    expect(res.status).toBe(200);
+    expect(github.githubCalls).toBe(0);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", prNumber: 1 });
+  });
+
+  it("a work finish with another link does not recover the earlier merge: it merges and records the link it sends", async () => {
+    const taskId = await seedMerged();
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: OTHER });
+
+    expect(res.status).toBe(200);
+    expect(github.performPrMerge.mock.calls.map(([task]) => (task as { prNumber: number }).prNumber)).toEqual([2]);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: "done", ...OTHER_PR, autoMergeSha: "deadbeef" });
   });
 });
 
@@ -1047,6 +1242,14 @@ describe("claim and status writers refuse with 409 merge_in_progress while a mer
     },
     { name: "POST /tasks/:id/review (the reviewer requests changes)", writer: (id) => post(reviewer, `/tasks/${id}/review`, { action: "request_changes" }) },
     { name: "POST /tasks/:id/transition (an admin moves the task back)", writer: (id) => post(admin, `/tasks/${id}/transition`, { status: "in_progress" }) },
+    {
+      name: "PATCH /tasks/:id (a member changes the pull request link)",
+      writer: async (id) => {
+        const res = await send(admin, "PATCH", `/tasks/${id}`, { title: "Relinked", prUrl: OTHER_PR.prUrl });
+        expect(await db.task.findUniqueOrThrow({ where: { id } })).toMatchObject({ ...PR_FIELDS, title: expect.not.stringContaining("Relinked") });
+        return res;
+      },
+    },
     { name: "PATCH /tasks/:id (an admin writes the status)", writer: (id) => send(admin, "PATCH", `/tasks/${id}`, { status: "in_progress" }) },
     {
       name: "POST /tasks/:id/finish (review-finish without autoMerge)",
@@ -1064,6 +1267,15 @@ describe("claim and status writers refuse with 409 merge_in_progress while a mer
     const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
     expect(row.status).toBe("done");
     expect(row).toMatchObject(NO_RESERVATION);
+  });
+
+  it("a PATCH of other fields that repeats the link is written while a merge holds the task", async () => {
+    const taskId = await seedReviewTask();
+
+    const { mergeRes, res } = await mergeWhile(taskId, () => send(admin, "PATCH", `/tasks/${taskId}`, { title: "New title", prUrl: PR_FIELDS.prUrl }));
+
+    expect([res?.status, mergeRes.status]).toEqual([200, 200]);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ title: "New title", status: "done", autoMergeSha: "deadbeef" });
   });
 
   it("DELETE /projects/:id/members/:userId (removing the claimant releases no claim and keeps the member)", async () => {
@@ -1819,6 +2031,12 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
     // The relink itself drops the commit of the former pull request.
     { writer: "relinks the task", during: relink, status: 409, row: { status: "in_progress", prNumber: 3, autoMergeSha: null } },
     {
+      writer: "relinks the task to the same number of another repository",
+      during: (id: string) => db.task.update({ where: { id }, data: { prUrl: "https://github.com/other/repo/pull/2", autoMergeSha: null } }),
+      status: 409,
+      row: { status: "in_progress", prNumber: 2, autoMergeSha: null },
+    },
+    {
       writer: "finishes and relinks the task",
       during: async (id: string) => { await relink(id); await finishElsewhere(id); },
       status: 409,
@@ -1865,6 +2083,7 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
 
     const res = await post(author, `/tasks/${id}/finish`, { autoMerge: true });
 
+    if (status === 409) expect(((await res.clone().json()) as { message: string }).message).toMatch(/names another pull request now.*not recorded/);
     expect([res.status, await errorOf(res)]).toEqual([status, status === 409 ? "conflict" : undefined]);
     expect(await rowOf(id)).toMatchObject(row);
     // The answer, the notice and the audit event name the commit the written row holds.

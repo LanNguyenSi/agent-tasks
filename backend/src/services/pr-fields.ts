@@ -76,6 +76,22 @@ export function keepStoredLink<F extends PrFields>(task: { prUrl: string | null 
   return keep ? { ...fields, prUrl: task.prUrl } : fields;
 }
 
+/**
+ * Whether `prUrl` names the pull request the task already names: the stored
+ * link in any spelling, or, on a task that has only a number, that number in
+ * the task's repository. For the forms of finish that store no link.
+ */
+export function namesLinkedPr(task: PrLinkTask, prUrl: string): boolean {
+  if (task.prUrl !== null) return prUrl === task.prUrl || samePullRequest(prUrl, task.prUrl);
+  const reading = readPrUrl(prUrl);
+  return (
+    reading.kind === "pull" &&
+    reading.number === task.prNumber &&
+    effectiveDeliverableRepo(task, task.project) !== null &&
+    checkPrRepoMatchesProject(prUrl, task, task.project).ok
+  );
+}
+
 /** Whether the write names the branch and no other PR field: the one the initial state takes (`prClaimStateRefusal`). */
 export function namesOnlyBranch(fields: PrFields): boolean {
   return (

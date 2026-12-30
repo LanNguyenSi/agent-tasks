@@ -8,7 +8,7 @@ import { casUpdateTaskStatusAfterMerge, type TaskStatusCasSnapshot } from "../..
 
 // `result` is optional so a test can hand the function a row whose read
 // carried no result value at all (undefined rather than null).
-type Row = TaskStatusCasSnapshot & { result?: string | null; prNumber?: number; autoMergeSha?: string };
+type Row = TaskStatusCasSnapshot & { result?: string | null; prUrl?: string; prNumber?: number; autoMergeSha?: string };
 
 /** The row as a read that carried no `result` value returns it. */
 function withoutResultValue(row: Row): Row {
@@ -63,13 +63,19 @@ describe("casUpdateTaskStatusAfterMerge", () => {
   });
 
   it("a write bound to a pull request binds every attempt, and a retry without a commit leaves one stored since", async () => {
-    const current = { ...BASE, status: "done", statusVersion: 4, prNumber: 2, autoMergeSha: "stored" };
+    const link = { prUrl: "https://github.com/acme/thing/pull/2", prNumber: 2 };
+    const current = { ...BASE, status: "done", statusVersion: 4, ...link, autoMergeSha: "stored" };
     const latest = { ...current, result: "theirs", autoMergeSha: "newer" };
     const { db, updates, wheres } = fakeDb([current, latest, latest], [false, false, true]);
 
-    await casUpdateTaskStatusAfterMerge(db, BASE, { ...DATA, autoMergeSha: null }, "done", {}, null, { prNumber: 2, storedSha: "stored" });
+    await casUpdateTaskStatusAfterMerge(db, BASE, { ...DATA, autoMergeSha: null }, "done", {}, null, {
+      read: link,
+      merged: { url: link.prUrl, number: 2 },
+      storedSha: "stored",
+    });
 
-    expect(wheres.map((where) => where.prNumber)).toEqual([2, 2, 2]);
+    expect(wheres).toHaveLength(3);
+    for (const where of wheres) expect(where.AND).toContainEqual({ OR: [link, expect.objectContaining({ prNumber: 2 })] });
     expect(updates[1]).toMatchObject({ autoMergeSha: null });
     expect(updates[2]).not.toHaveProperty("autoMergeSha");
   });
