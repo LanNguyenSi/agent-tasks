@@ -11,8 +11,8 @@
  *
  * The reservation closes that window. Before the merge call the handler takes
  * it with ONE conditional write bound to the status, the status version and
- * the claim columns the gates decided from (`reserveTaskForMerge` in
- * task-status-cas.ts). While it is
+ * the claim columns the gates decided from, and to the pull request link the
+ * handler read (`reserveTaskForMerge` in task-status-cas.ts). While it is
  * live every claim and status writer refuses with `409 merge_in_progress`,
  * enforced in the WHERE of the writer's own conditional write
  * (`withNoLiveMergeReservation(where)`), so the check is atomic with the write
@@ -36,7 +36,7 @@
  * Not covered, on purpose: the system's own GitHub webhook writers (they
  * record a fact that already happened on GitHub and must land; their race with
  * a merge is the `merge_webhook_first` path of the post-merge write) and
- * writers that touch neither a claim nor the status.
+ * writers that touch neither a claim, the status nor the pull request link.
  */
 import { Prisma } from "@prisma/client";
 

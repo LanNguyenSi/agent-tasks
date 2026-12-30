@@ -7,7 +7,8 @@
  * race after an irreversible merge is reported the same way everywhere: the
  * system's own PR-merge webhook (or another writer) having already moved the
  * task to the target status completes the write against the fresh row and
- * leaves a `task.merge_webhook_first` audit event; any other change writes
+ * leaves a `task.merge_webhook_first` audit event; any other change, a pull
+ * request link that no longer names the merged one included, writes
  * nothing, leaves a `task.merged_status_conflict` audit event carrying the
  * merge sha, and returns the `merged_but_status_changed` body for a 409.
  */
@@ -35,7 +36,7 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
   data: Prisma.TaskUncheckedUpdateManyInput,
   targetStatus: string,
   include: I,
-  merge: { sha: string | null; via: string; linkedPr?: LinkedPr },
+  merge: { sha: string | null; via: string; linkedPr: LinkedPr },
   reservation?: MergeReservation | null,
 ): Promise<
   | { ok: true; task: Prisma.TaskGetPayload<{ include: I }>; resultKept: boolean }
@@ -73,6 +74,7 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
     payload: {
       via: merge.via,
       mergeSha: merge.sha,
+      prNumber: merge.linkedPr.merged.number,
       expectedFrom: task.status,
       targetStatus,
       currentStatus: outcome.currentStatus,
@@ -81,8 +83,13 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
     },
   });
   const mergedPrefix = `The pull request was merged${merge.sha ? ` (${merge.sha})` : ""}`;
+  const mergedNumber = merge.linkedPr.merged.number;
   const message =
-    outcome.reason === "merge_in_progress"
+    outcome.reason === "pr_changed"
+      ? `Pull request${mergedNumber !== null ? ` #${mergedNumber}` : ""} was merged${merge.sha ? ` (${merge.sha})` : ""}, but the task ` +
+        "now names another pull request or none, so it was not updated. Do not retry: a retry would act on the link " +
+        "the task has now. Reconcile the task by hand."
+      : outcome.reason === "merge_in_progress"
       ? `${mergedPrefix}, but another merge holds the task right now, so this request could not record it; the ` +
         `status is still '${outcome.currentStatus ?? "unknown"}'. The task was not updated. Retrying the same request is safe.`
       : outcome.reason === "claim_moved"
@@ -92,7 +99,7 @@ export async function writeStatusAfterMerge<I extends Prisma.TaskInclude>(
         "request could record it. The task was not updated; reconcile it by hand.";
   return {
     ok: false,
-    // The caller that bound the write answers this as a plain conflict.
+    // The recovery of an earlier merge answers this as a plain conflict.
     prChanged: outcome.reason === "pr_changed",
     body: {
       error: "merged_but_status_changed",

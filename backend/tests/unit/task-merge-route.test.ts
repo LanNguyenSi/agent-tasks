@@ -209,8 +209,11 @@ describe("POST /tasks/:id/merge", () => {
         claimedByAgentId: "agent-claimant",
         reviewClaimedByUserId: null,
         reviewClaimedByAgentId: "agent-reviewer",
-        // ... and while no other merge holds the task.
-        AND: [{ OR: [{ mergeReservedAt: null }, { mergeReservedAt: { lte: expect.any(Date) } }] }],
+        // ... while the task names the merged pull request, and while no other merge holds it.
+        AND: [
+          { OR: [{ prUrl: baseTask.prUrl, prNumber: 42 }, expect.objectContaining({ prNumber: 42 })] },
+          { OR: [{ mergeReservedAt: null }, { mergeReservedAt: { lte: expect.any(Date) } }] },
+        ],
       },
       data: expect.objectContaining({
         status: "done",

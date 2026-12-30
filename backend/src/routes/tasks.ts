@@ -117,7 +117,7 @@ import {
 import { findDelegationUser } from "../services/github-delegation.js";
 import { githubRepoRefusal } from "../services/github-repo-refusal.js";
 import { GITHUB_BACKED_RULES, parseOwnerRepo } from "../services/transition-rules.js";
-import { changesPrLink, judgePrLink, namesOnlyBranch, prFieldsRule, prLinkReposWhere, type PrFields } from "../services/pr-fields.js";
+import { changesPrLink, judgePrLink, namesLinkedPr, namesOnlyBranch, prFieldsRule, prLinkReposWhere, type PrFields, type PrLinkTask } from "../services/pr-fields.js";
 import { handedOffWorkStart } from "../services/grounding-direct-context.js";
 import { NO_CLAIM_ON_TASK_MESSAGE, REVIEW_EXIT_NEEDS_DISTINCT_REVIEWER_MESSAGE, REVIEW_EXIT_REVIEWER_CONFLICT_MESSAGE } from "../services/claim-refusal-texts.js";
 import { githubPrUrlInput } from "../services/gates/pr-url.js";
@@ -125,8 +125,10 @@ import { performPrMerge, type BeforeGithubMerge, type MergeResult } from "../ser
 import { groundingRemoteGuardFor } from "../services/grounding-scope.js";
 import {
   STATUS_VERSION_BUMP,
+  CHANGED_BEFORE_MERGE_MESSAGE,
   GITHUB_FENCE_CONFLICT_MESSAGE,
   casUpdateTaskStatus,
+  linkedPrOf,
   reserveTaskForMerge,
   taskStatusCasWhere,
   taskStatusVersionWhere,
@@ -239,18 +241,25 @@ const REVIEW_LOCK_LOST_CONFLICT_MESSAGE =
 const CLAIM_RELEASE_LOST_CONFLICT_MESSAGE =
   "Your claim on this task is no longer held, or its status changed before the request completed";
 
+// Answer of the /finish that records an earlier merge when the task got another
+// pull request since the request read it: that merge is not of the linked one.
+const RELINKED_BEFORE_RECOVERY_MESSAGE =
+  "The task names another pull request now, so the earlier merge was not recorded and the task was not updated; " +
+  "reload the task before you retry, since a retry acts on the pull request it names then";
+
 /**
  * Compare-and-swap status write for the handlers that validate against a
  * snapshot and then write. `merge` is set when the PR was merged on GitHub
  * before this write (the merge cannot be undone): a lost race then still
  * completes when the system's own PR-merge webhook already moved the task to
  * the status this write targets, and otherwise answers a distinct 409 that
- * carries the merge sha and leaves an audit event for the operator. A write
- * bound to a pull request (`merge.linkedPr`) that finds another one on the task
- * answers the plain 409, since the request sent again reads that one. Without a
- * merge a lost race is the plain "reload and retry" 409 and nothing is written;
- * `extraWhere` is a further condition of that write (a merge cannot be undone,
- * so it does not apply after one).
+ * carries the merge sha and leaves an audit event for the operator. Such a
+ * write is bound to the merged pull request (`merge.linkedPr`): a task that
+ * names another one by now is not updated. The recovery of an earlier merge
+ * (`merge.mergedBefore`) merged nothing itself and answers that case as a plain
+ * 409. Without a merge a lost race is the plain "reload and retry" 409 and
+ * nothing is written; `extraWhere` is a further condition of that write (a merge
+ * cannot be undone, so it does not apply after one).
  */
 async function writeStatusCas<I extends Prisma.TaskInclude>(
   c: Context,
@@ -259,7 +268,7 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
   data: Prisma.TaskUncheckedUpdateManyInput,
   targetStatus: string,
   include: I,
-  merge: { sha: string | null; via: string; linkedPr?: LinkedPr } | null,
+  merge: { sha: string | null; via: string; linkedPr: LinkedPr; mergedBefore?: true } | null,
   extraWhere?: Prisma.TaskWhereInput,
 ): Promise<
   | { ok: true; task: Prisma.TaskGetPayload<{ include: I }>; resultKept: boolean }
@@ -284,8 +293,8 @@ async function writeStatusCas<I extends Prisma.TaskInclude>(
     held && held.taskId === task.id ? held.reservation : null,
   );
   if (written.ok) return { ok: true, task: written.task, resultKept: written.resultKept };
-  if (written.prChanged) {
-    return { ok: false, response: await conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE) };
+  if (written.prChanged && merge.mergedBefore) {
+    return { ok: false, response: await conflictOrMergeInProgress(c, task.id, RELINKED_BEFORE_RECOVERY_MESSAGE) };
   }
   return { ok: false, response: c.json(written.body, 409) };
 }
@@ -316,8 +325,9 @@ async function mergeInProgressIfLive(c: Context, taskId: string): Promise<Respon
  * (see services/task-merge-reservation.ts) at the last point before the
  * irreversible GitHub merge call, after every refusal that needs no GitHub
  * call. The conditional write is bound to the status, status version and
- * claims the caller's gates decided from, so a lock released between the gate
- * and here refuses the merge instead of letting it land. The reservation is
+ * claims the caller's gates decided from and to the link it read, so a lock
+ * released or a link changed between the gate and here refuses the merge
+ * instead of letting it land. The reservation is
  * remembered on the request and released when the request ends (the release
  * middleware below) after a refused merge or a lost post-merge write; it is
  * kept until the lease lapses after an unknown GitHub outcome or a thrown
@@ -341,7 +351,7 @@ function takeMergeReservation(
     if (reserved.reason === "fenced") {
       return { ok: false, error: "grounding_github_fence_conflict", message: GITHUB_FENCE_CONFLICT_MESSAGE, status: 409 };
     }
-    return { ok: false, error: "conflict", message: STATUS_CHANGED_CONFLICT_MESSAGE, status: 409 };
+    return { ok: false, error: "conflict", message: CHANGED_BEFORE_MERGE_MESSAGE, status: 409 };
   };
 }
 
@@ -3258,6 +3268,8 @@ const finishWorkSchema = z.object({
 const finishReviewSchema = z
   .object({
     result: z.string().max(5000).optional(),
+    // Not stored: only the link the task already has is accepted (`reviewFinishLinkRefusal`).
+    prUrl: githubPrUrlInput.optional(),
     outcome: z.enum(["approve", "request_changes"]),
     autoMerge: z.boolean().optional(),
     mergeMethod: z.enum(["squash", "merge", "rebase"]).optional().default("squash"),
@@ -3266,6 +3278,25 @@ const finishReviewSchema = z
     (data) => !(data.outcome === "request_changes" && data.autoMerge),
     { message: "autoMerge is not allowed with outcome 'request_changes'" },
   );
+
+/**
+ * A finish that decides a review stores no link, so it refuses a `prUrl` that
+ * names another pull request than the task's instead of dropping it. Null when
+ * the request names none or repeats the task's.
+ */
+function reviewFinishLinkRefusal(c: Context, task: PrLinkTask, prUrl: string | undefined): Response | null {
+  if (prUrl === undefined || namesLinkedPr(task, prUrl)) return null;
+  const linked = task.prUrl ?? (task.prNumber !== null ? `#${task.prNumber}` : "none");
+  return c.json(
+    {
+      error: "bad_request",
+      message:
+        `prUrl is not the pull request of this task (${linked}), and a finish in review records no link. Nothing was changed. ` +
+        "Leave prUrl out to decide on the pull request of the task; the worker changes the link while the task is in a work state (POST /tasks/:id/submit-pr).",
+    },
+    400,
+  );
+}
 
 // POST /tasks/:id/submit-pr — v2 verb for writing branch + PR metadata on a
 // work-claimed task. Not a transition. Not tied to a specific status. Exists
@@ -3525,6 +3556,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       return c.json({ error: "bad_request", message: parsed.error.message }, 400);
     }
     const { outcome, result, autoMerge, mergeMethod } = parsed.data;
+    const linkRefusal = reviewFinishLinkRefusal(c, task, parsed.data.prUrl);
+    if (linkRefusal) return linkRefusal;
 
     const targetStatus = outcome === "approve"
       ? terminalTargetFrom(effectiveDefinition, task.status)
@@ -3717,7 +3750,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       updateData,
       targetStatus,
       taskInclude,
-      reviewAutoMergeSha !== null ? { sha: reviewAutoMergeSha, via: "task_finish_auto_merge" } : null,
+      reviewAutoMergeSha !== null ? { sha: reviewAutoMergeSha, via: "task_finish_auto_merge", linkedPr: linkedPrOf(task) } : null,
     );
     if (!reviewWrite.ok) return reviewWrite.response;
     const updated = reviewWrite.task;
@@ -3836,7 +3869,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       // only a work claim. They need to supply `outcome` to act as
       // self-reviewer; falling through to the work-finish branch would produce
       // a misleading "Work finish requires a work state" 409.
-      const zodMessage = selfApprParsed.error.flatten().fieldErrors.outcome?.[0];
+      const { fieldErrors } = selfApprParsed.error.flatten();
+      const zodMessage = fieldErrors.outcome?.[0] ?? fieldErrors.prUrl?.[0];
       return c.json(
         {
           error: "bad_request",
@@ -3849,6 +3883,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       );
     }
     const { outcome: selfApprOutcome, result: selfApprResult, autoMerge: selfApprAutoMerge, mergeMethod: selfApprMergeMethod } = selfApprParsed.data;
+    const selfApprLinkRefusal = reviewFinishLinkRefusal(c, task, selfApprParsed.data.prUrl);
+    if (selfApprLinkRefusal) return selfApprLinkRefusal;
 
     const selfApprTargetStatus = selfApprOutcome === "approve"
       ? terminalTargetFrom(effectiveDefinition, task.status)
@@ -4000,7 +4036,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       selfApprUpdateData,
       selfApprTargetStatus,
       taskInclude,
-      selfApprAutoMergeSha !== null ? { sha: selfApprAutoMergeSha, via: "task_finish_self_approve_auto_merge" } : null,
+      selfApprAutoMergeSha !== null ? { sha: selfApprAutoMergeSha, via: "task_finish_self_approve_auto_merge", linkedPr: linkedPrOf(task) } : null,
       selfApprPin ? { prNumber: task.prNumber } : undefined,
     );
     if (!selfApprWrite.ok) return selfApprWrite.response;
@@ -4115,16 +4151,30 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
 
   // ── Retry idempotency (ADR-0010 §8) ──────────────────────────────────
   if (workAutoMerge) {
+    const otherPr = prUrl !== undefined && !namesLinkedPr(task, prUrl);
     // Short-circuit: task already in a terminal state + autoMergeSha set →
-    // return existing.
+    // return existing. A finished task takes no other link.
     if (isTerminalState(effectiveDefinition, task.status) && task.autoMergeSha) {
+      if (otherPr) {
+        return c.json(
+          {
+            error: "bad_state",
+            message:
+              `This task is finished in '${task.status}' and records the merge of ${task.prUrl ?? `#${task.prNumber}`} (${task.autoMergeSha}). ` +
+              "prUrl names another pull request, which was neither recorded nor merged.",
+          },
+          409,
+        );
+      }
       return c.json({ kind: "work", task, targetStatus: task.status, autoMergeSha: task.autoMergeSha });
     }
     // Mid-flight recovery: task still in a work state + autoMergeSha set →
     // check if the merge actually succeeded on GitHub and skip re-merging.
     // It ends the task, so it has to pass the approval gate; a caller who does
-    // not is answered by the mode check below.
+    // not is answered by the mode check below. The recorded merge is not of
+    // another pull request the request names: the normal path below takes that.
     if (
+      !otherPr &&
       isWorkState(effectiveDefinition, task.status) &&
       task.autoMergeSha &&
       checkReviewApprovalGate(task, actor, task.project).allowed
@@ -4170,7 +4220,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
             sha: mergedAs,
             via: "task_finish_auto_merge_recovery",
             // The commit was read for this pull request; a relink since then ends in a 409.
-            linkedPr: { prNumber: task.prNumber, storedSha: task.autoMergeSha },
+            linkedPr: linkedPrOf(task),
+            mergedBefore: true,
           },
         );
         if (!recoveredWrite.ok) return recoveredWrite.response;
@@ -4438,7 +4489,10 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     updateData,
     targetStatus,
     taskInclude,
-    workAutoMergeSha !== null ? { sha: workAutoMergeSha, via: "task_finish_auto_merge" } : null,
+    // The merge was of the link this request names; the row may still hold the one it had.
+    workAutoMergeSha !== null
+      ? { sha: workAutoMergeSha, via: "task_finish_auto_merge", linkedPr: linkedPrOf(task, prNumber ?? task.prNumber) }
+      : null,
     { ...linkReposWhere, ...(workPin ? { prNumber: task.prNumber } : {}) },
   );
   if (!workWrite.ok) return workWrite.response;
@@ -5321,7 +5375,7 @@ taskRouter.post(
       },
       mergedStatus,
       taskInclude,
-      { sha: mergeResult.sha, via: "task_merge" },
+      { sha: mergeResult.sha, via: "task_merge", linkedPr: linkedPrOf(task) },
     );
     if (!mergeWrite.ok) return mergeWrite.response;
     const updated = mergeWrite.task;
@@ -5811,6 +5865,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
   // while the stored pair and the repositories it was checked against are unchanged.
   const linkChanged = changesPrLink(task, body);
   const linkWhere = linkChanged ? { prUrl: task.prUrl, prNumber: task.prNumber, ...prLinkReposWhere(task) } : {};
+  // The write without a status: a merge under way is of the stored link, so only a changed one waits for it.
+  const fieldsWhere = linkChanged ? withNoLiveMergeReservation(linkWhere) : {};
 
   // ── Human status write: full workflow-engine enforcement, parity with
   // POST /tasks/:id/transition ────────────────────────────────────────────
@@ -6253,14 +6309,14 @@ taskRouter.patch("/tasks/:id", async (c) => {
       updated = await prisma.task.findUnique({ where: { id: task.id }, include: taskInclude });
       if (!updated) return notFound(c);
     } else {
-      updated = await prisma.task.update({ where: { id: task.id, ...linkWhere }, data: patchData, include: taskInclude });
+      updated = await prisma.task.update({ where: { ...fieldsWhere, id: task.id }, data: patchData, include: taskInclude });
     }
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
       return conflict(c, `A task with externalRef "${body.externalRef}" already exists in this project`);
     }
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") {
-      return conflict(c, "Task changed before the request completed; reload the task and retry");
+      return conflictOrMergeInProgress(c, task.id, "Task changed before the request completed; reload the task and retry");
     }
     throw e;
   }

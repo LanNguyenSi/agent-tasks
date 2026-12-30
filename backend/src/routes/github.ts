@@ -38,7 +38,7 @@ import {
 import { performPrMerge, type BeforeGithubMerge } from "../services/github-merge.js";
 import { writeStatusAfterMerge } from "../services/task-merge-status-write.js";
 import { clearAllClaims } from "../services/task-claim-fields.js";
-import { GITHUB_FENCE_CONFLICT_MESSAGE, reserveTaskForMerge, taskStatusCasWhere } from "../services/task-status-cas.js";
+import { CHANGED_BEFORE_MERGE_MESSAGE, GITHUB_FENCE_CONFLICT_MESSAGE, linkedPrOf, reserveTaskForMerge, taskStatusCasWhere } from "../services/task-status-cas.js";
 import {
   isMergeReservationLive,
   mergeReservationRetryAfterSeconds,
@@ -814,7 +814,7 @@ githubRouter.post(
           return {
             ok: false,
             error: "conflict",
-            message: "Task status changed before the request completed; reload the task and retry",
+            message: CHANGED_BEFORE_MERGE_MESSAGE,
             status: 409,
           };
         };
@@ -865,7 +865,7 @@ githubRouter.post(
             { status: mergedStatus, ...clearAllClaims, autoMergeSha: mergeResult.sha },
             mergedStatus,
             {},
-            { sha: mergeResult.sha, via: "github_pr_merge" },
+            { sha: mergeResult.sha, via: "github_pr_merge", linkedPr: linkedPrOf(task) },
             held.reservation,
           );
           if (!written.ok) {

@@ -84,7 +84,7 @@ const ALLOWED_WITHOUT_PREDICATE: Array<{ file: string; snippet: string; count: n
   { file: "routes/workflows.ts", snippet: "data: { workflowId: null }", count: 1, reason: "detaches a deleted workflow from tasks: no claim or status" },
   { file: "routes/tasks.ts", snippet: "data: { metadata: flavor.mergedMetadata", count: 1, reason: "stores the derived debug flavor on pickup: metadata only" },
   { file: "routes/tasks.ts", snippet: "data: { updatedAt: new Date() }", count: 1, reason: "agent PATCH whose body names no writable field: moves the timestamp only" },
-  { file: "routes/tasks.ts", snippet: "data: patchData, include: taskInclude })", count: 1, reason: "human PATCH without a status: the status lane above carries the predicate, this branch never writes status or claims" },
+  { file: "routes/tasks.ts", snippet: "data: patchData, include: taskInclude })", count: 1, reason: "human PATCH without a status: never writes status or claims; its where (`fieldsWhere`) carries the predicate when the pull request link changes" },
   { file: "routes/tasks.ts", snippet: "status: { in: [\"open\", \"backlog\"] }, claimedByUserId: null", count: 1, reason: "task_respec: edits the description of an open or backlog, unclaimed task; no claim or status change" },
   { file: "routes/tasks.ts", snippet: "blockedBy: { connect:", count: 1, reason: "dependency edge: no claim or status" },
   { file: "routes/tasks.ts", snippet: "blockedBy: { disconnect:", count: 1, reason: "dependency edge: no claim or status" },
