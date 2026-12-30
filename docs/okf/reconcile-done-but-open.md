@@ -3,7 +3,7 @@ type: runbook
 title: "Reconciling a task whose PR merged but the record is stuck open"
 description: "Recover a configured merge with its original operation and exact GitHub proof; retain the separate historical task lifecycle repair flow."
 tags: [reconcile, task-lifecycle, idempotency, runbook]
-timestamp: 2026-12-29T10:13:22Z
+timestamp: 2026-12-30T08:00:09Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/services/default-workflow.ts
