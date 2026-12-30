@@ -2289,6 +2289,7 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     ["a merge of it is recorded", {}, { autoMergeSha: "cafebabe" }, 409, "and the task records it, but the task changed meanwhile"],
     ["the link is stored in another spelling", {}, () => ({ prUrl: prUrl().replace(repo, repo.toUpperCase()) }), 409, "and the task records it, but the task changed meanwhile"],
     ["only the number is stored", {}, { prUrl: null }, 409, "but the task changed and does not record it"],
+    ["only the link is stored", {}, { prNumber: null }, 409, "but the task changed and does not record it"],
     ["its actor already recorded and the status moved", { workActors: "self" }, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
     ["its actor already recorded and another number is stored", { workActors: "self" }, { prNumber: 9 }, 409, "but the task changed and does not record it"],
     // The delivery's backfill and the create's own write both drop it.

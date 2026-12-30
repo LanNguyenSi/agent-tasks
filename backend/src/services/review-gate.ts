@@ -197,7 +197,7 @@ export function checkReviewApprovalGate(
 const NO_WORK_ACTOR_MESSAGE =
   "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true and a forceReason), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
 
-/** The refusals every route words alike: each reason but a real self-review. */
+/** The texts both message functions share: each reason but a real self-review. */
 const SHARED_REJECTION_MESSAGES: Record<Exclude<DistinctReviewerRejection, "self_review">, string> = {
   no_work_actor: NO_WORK_ACTOR_MESSAGE,
   no_review_lock:
