@@ -917,6 +917,7 @@ describe.each(MERGE_PATHS)("$name reserves the task for the merge", (path) => {
 
   it.each([
     { change: "another number", link: OTHER_PR },
+    { change: "another number next to the same URL", link: { prNumber: 2 } },
     { change: "the same number in another repository", link: { prUrl: CROSS_LINK, prNumber: 1 } },
     { change: "no pull request", link: { prUrl: null, prNumber: null } },
     // The merged-PR webhook ended the task as well, so the write is retried against the fresh row.
@@ -1091,6 +1092,18 @@ describe("work finish with autoMerge and the link of the task", () => {
     await expectMergedButRelinked(res, taskId, { status: "in_progress", ...during }, 2);
   });
 
+  it("reports a moved claim, not another pull request, when a webhook stored the merged link as well", async () => {
+    const taskId = await seedCrossLinked({ prUrl: null, prNumber: null });
+    github.insideMerge = async () => {
+      await db.task.update({ where: { id: taskId }, data: { prUrl: ONE, prNumber: 1, claimedByUserId: reviewer2Id } });
+    };
+
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: ONE });
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "merged_but_status_changed", message: expect.stringContaining("a claim on the task moved") });
+  });
+
   it("still records a merge that was already made, whatever the stored link names", async () => {
     const taskId = await seedCrossLinked({ autoMergeSha: "merged-before" });
     // What the merge check, mocked in this file, needs and reads: a delegation and a merged pull request.
@@ -1125,23 +1138,38 @@ describe("a finish that stores no link and the prUrl it is sent", () => {
     return { taskId };
   };
   const finished = { seed: async () => ({ taskId: await seedMerged({ status: "done" }) }), by: () => author };
+  const inProjectWithoutRepo = (seed: () => Promise<{ taskId: string }>) => async () => {
+    const seeded = await seed();
+    await db.project.update({ where: { id: projectId }, data: { githubRepo: null } });
+    return seeded;
+  };
+  // A link from before the readable form was required.
+  const OLD_LINK = "https://github.com/acme/thing/issues/1";
+  const oldLink = (seed: MergePath["seed"]) => async () => {
+    const { taskId } = await seed();
+    await db.task.update({ where: { id: taskId }, data: { prUrl: OLD_LINK } });
+    return { taskId };
+  };
 
-  it.each([
+  it.each<{ form: string; seed: () => Promise<{ taskId: string }>; by: () => Actor; body: Record<string, unknown>; prUrl: string; code: number; error: string; says?: string }>([
     { form: "review approve", ...review, body: { outcome: "approve", autoMerge: true }, prUrl: OTHER, code: 400, error: "bad_request" },
     { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: CROSS_LINK, code: 400, error: "bad_request" },
     { form: "review request_changes", ...review, body: { outcome: "request_changes" }, prUrl: OTHER, code: 400, error: "bad_request" },
     { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: OTHER, code: 400, error: "bad_request" },
     { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: CROSS_LINK, code: 400, error: "bad_request" },
+    { form: "review of a task with a number only, in a project without a repository,", ...review, seed: inProjectWithoutRepo(numberOnly(review.seed)), body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl, code: 400, error: "bad_request" },
     { form: "self-approve", ...selfApprove, body: { outcome: "approve", autoMerge: true }, prUrl: OTHER, code: 400, error: "bad_request" },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: "https://example.com/pull/1", code: 400, error: "bad_request", says: "prUrl must be a github.com pull request URL" },
     { form: "self request_changes", ...selfApprove, body: { outcome: "request_changes" }, prUrl: OTHER, code: 400, error: "bad_request" },
     { form: "work finish of a merged and finished task", ...finished, body: { autoMerge: true }, prUrl: OTHER, code: 409, error: "bad_state" },
-  ])("$form refuses $prUrl and changes nothing", async ({ seed, by, body, prUrl, code, error }) => {
+  ])("$form refuses $prUrl and changes nothing", async ({ seed, by, body, prUrl, code, error, says }) => {
     const { taskId } = await seed();
     const before = await db.task.findUniqueOrThrow({ where: { id: taskId } });
 
     const res = await post(by(), `/tasks/${taskId}/finish`, { ...body, prUrl });
 
-    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([code, error]);
+    expect(res.status).toBe(code);
+    expect(await res.json()).toMatchObject({ error, message: expect.stringContaining(says ?? "prUrl") });
     expect(github.githubCalls).toBe(0);
     expect(await db.task.findUniqueOrThrow({ where: { id: taskId } })).toEqual(before);
   });
@@ -1150,6 +1178,7 @@ describe("a finish that stores no link and the prUrl it is sent", () => {
     { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl },
     { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: REPEATED },
     { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl },
+    { form: "review of a task with an old link", ...review, seed: oldLink(review.seed), body: { outcome: "approve" }, prUrl: OLD_LINK },
     { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: REPEATED },
     { form: "work finish of a merged and finished task", ...finished, body: { autoMerge: true }, prUrl: REPEATED },
     { form: "recovery of an earlier merge", seed: async () => ({ taskId: await seedMerged() }), by: () => author, body: { autoMerge: true }, prUrl: REPEATED },
