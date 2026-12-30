@@ -1081,13 +1081,15 @@ describe("work finish with autoMerge and the link of the task", () => {
   it.each([
     { to: "a third pull request", during: { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 } },
     { to: "the merged number in another repository", during: { prUrl: "https://github.com/other/repo/pull/2", prNumber: 2 } },
-  ])("does not record the merge of the link it sends on a task relinked to $to meanwhile", async ({ during }) => {
+    { to: "the merged number in a repository whose name has another character for the underscore", repo: "acme/my_repo", during: { prUrl: "https://github.com/acme/my-repo/pull/2", prNumber: 2 } },
+  ])("does not record the merge of the link it sends on a task relinked to $to meanwhile", async ({ repo = "acme/thing", during }) => {
     const taskId = await seedCrossLinked({ prUrl: ONE });
+    await db.project.update({ where: { id: projectId }, data: { githubRepo: repo } });
     github.insideMerge = async () => {
       await db.task.update({ where: { id: taskId }, data: during });
     };
 
-    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: TWO });
+    const res = await post(author, `/tasks/${taskId}/finish`, { autoMerge: true, prUrl: `https://github.com/${repo}/pull/2` });
 
     await expectMergedButRelinked(res, taskId, { status: "in_progress", ...during }, 2);
   });
@@ -1145,9 +1147,10 @@ describe("a finish that stores no link and the prUrl it is sent", () => {
   };
   // A link from before the readable form was required.
   const OLD_LINK = "https://github.com/acme/thing/issues/1";
-  const oldLink = (seed: MergePath["seed"]) => async () => {
+  const OTHER_HOST = "https://gitlab.example.com/acme/thing/-/merge_requests/1";
+  const withLink = (seed: MergePath["seed"], prUrl: string) => async () => {
     const { taskId } = await seed();
-    await db.task.update({ where: { id: taskId }, data: { prUrl: OLD_LINK } });
+    await db.task.update({ where: { id: taskId }, data: { prUrl } });
     return { taskId };
   };
 
@@ -1159,7 +1162,8 @@ describe("a finish that stores no link and the prUrl it is sent", () => {
     { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: CROSS_LINK, code: 400, error: "bad_request" },
     { form: "review of a task with a number only, in a project without a repository,", ...review, seed: inProjectWithoutRepo(numberOnly(review.seed)), body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl, code: 400, error: "bad_request" },
     { form: "self-approve", ...selfApprove, body: { outcome: "approve", autoMerge: true }, prUrl: OTHER, code: 400, error: "bad_request" },
-    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: "https://example.com/pull/1", code: 400, error: "bad_request", says: "prUrl must be a github.com pull request URL" },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: "https://example.com/pull/1", code: 400, error: "bad_request", says: "prUrl is not the pull request of this task" },
+    { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: "ftp://github.com/acme/thing/pull/1", code: 400, error: "bad_request", says: "URL must use the http or https scheme" },
     { form: "self request_changes", ...selfApprove, body: { outcome: "request_changes" }, prUrl: OTHER, code: 400, error: "bad_request" },
     { form: "work finish of a merged and finished task", ...finished, body: { autoMerge: true }, prUrl: OTHER, code: 409, error: "bad_state" },
   ])("$form refuses $prUrl and changes nothing", async ({ seed, by, body, prUrl, code, error, says }) => {
@@ -1178,7 +1182,11 @@ describe("a finish that stores no link and the prUrl it is sent", () => {
     { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl },
     { form: "review approve", ...review, body: { outcome: "approve" }, prUrl: REPEATED },
     { form: "review of a task with a number only", ...review, seed: numberOnly(review.seed), body: { outcome: "approve" }, prUrl: PR_FIELDS.prUrl },
-    { form: "review of a task with an old link", ...review, seed: oldLink(review.seed), body: { outcome: "approve" }, prUrl: OLD_LINK },
+    { form: "review of a task with an old link", ...review, seed: withLink(review.seed, OLD_LINK), body: { outcome: "approve" }, prUrl: OLD_LINK },
+    { form: "review of a task with a link on another host", ...review, seed: withLink(review.seed, OTHER_HOST), body: { outcome: "approve" }, prUrl: OTHER_HOST },
+    { form: "self-approve of a task with a link on another host", ...selfApprove, seed: withLink(selfApprove.seed, OTHER_HOST), body: { outcome: "approve" }, prUrl: OTHER_HOST },
+    { form: "review approve, null meaning not sent,", ...review, body: { outcome: "approve" }, prUrl: null },
+    { form: "self-approve, null meaning not sent,", ...selfApprove, body: { outcome: "approve" }, prUrl: null },
     { form: "self-approve", ...selfApprove, body: { outcome: "approve" }, prUrl: REPEATED },
     { form: "work finish of a merged and finished task", ...finished, body: { autoMerge: true }, prUrl: REPEATED },
     { form: "recovery of an earlier merge", seed: async () => ({ taskId: await seedMerged() }), by: () => author, body: { autoMerge: true }, prUrl: REPEATED },

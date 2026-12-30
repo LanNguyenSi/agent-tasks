@@ -3268,8 +3268,8 @@ const finishWorkSchema = z.object({
 const finishReviewSchema = z
   .object({
     result: z.string().max(5000).optional(),
-    // Not stored: only the link the task already has is accepted (`reviewFinishLinkRefusal`).
-    prUrl: githubPrUrlInput.optional(),
+    // Not stored: `reviewFinishLinkRefusal` takes only the task's own link, on any host. Null is not sent.
+    prUrl: httpUrl().nullish(),
     outcome: z.enum(["approve", "request_changes"]),
     autoMerge: z.boolean().optional(),
     mergeMethod: z.enum(["squash", "merge", "rebase"]).optional().default("squash"),
@@ -3284,8 +3284,8 @@ const finishReviewSchema = z
  * names another pull request than the task's instead of dropping it. Null when
  * the request names none or repeats the task's.
  */
-function reviewFinishLinkRefusal(c: Context, task: PrLinkTask, prUrl: string | undefined): Response | null {
-  if (prUrl === undefined || namesLinkedPr(task, prUrl)) return null;
+function reviewFinishLinkRefusal(c: Context, task: PrLinkTask, prUrl: string | null | undefined): Response | null {
+  if (prUrl === undefined || prUrl === null || namesLinkedPr(task, prUrl)) return null;
   const linked = task.prUrl ?? (task.prNumber !== null ? `#${task.prNumber}` : "none");
   return c.json(
     {
