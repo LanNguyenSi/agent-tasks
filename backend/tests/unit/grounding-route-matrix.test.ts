@@ -948,7 +948,7 @@ describe.each(MODES)("an enrolled task under %s", mode => {
     const through = body.target === "done" ? 201 : 409;
     expect(unlocked.status).toBe(distinct ? 403 : through);
     // The text is the one the task router answers for the same review.
-    if (distinct) expect(await unlocked.json()).toEqual({ error: "forbidden", message: "Cannot review your own task" });
+    if (distinct) expect(await unlocked.json()).toEqual({ error: "forbidden", message: expect.stringContaining("nobody holds the review lock on this task. Take it with POST /tasks/:id/review/claim") });
     await enrolledInReview(mode, await otherReviewer());
     const locked = await app().fetch(request(body, "grounding-attempts/direct", human, null));
     expect({ status: locked.status, body: await locked.json() }).toEqual({ status: 409, body: { error: "bad_state" } });

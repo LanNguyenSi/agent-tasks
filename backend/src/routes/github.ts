@@ -28,6 +28,7 @@ import {
 } from "../services/gates/index.js";
 import { recordWorkActors } from "../services/review-gate.js";
 import { judgePrLink, prClaimStateRefusal, prLinkReposWhere } from "../services/pr-fields.js";
+import { samePullRequest } from "../services/gates/pr-url.js";
 import {
   isKnownState,
   isReviewState,
@@ -478,7 +479,12 @@ githubRouter.post(
                 ? (await prisma.task.updateMany({ where: taskStatusCasWhere(task, own), data: actors })).count
                 : await prisma.task.count({ where: taskStatusCasWhere(task, own) });
               if (kept === 1) recorded = link.fields;
-              else held = (await prisma.task.count({ where: { id: task.id, ...link.fields } })) === 1;
+              else {
+                // The task may name this pull request although another field
+                // differs: its branch, or a merge of it recorded meanwhile.
+                const row = await prisma.task.findUnique({ where: { id: task.id }, select: { prUrl: true, prNumber: true } });
+                held = row?.prNumber === pr.number && !!row.prUrl && samePullRequest(row.prUrl, pr.html_url);
+              }
             }
           } catch (err) {
             writeFailed = true;

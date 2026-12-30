@@ -2274,7 +2274,7 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
 
   // The opened delivery of the created pull request is handled before the
   // create's own write; then another writer may change the row once more.
-  it.each<[string, Record<string, unknown>, Record<string, unknown> | null, number, string | null]>([
+  it.each<[string, Record<string, unknown>, Record<string, unknown> | (() => Record<string, unknown>) | null, number, string | null]>([
     ["nothing else", {}, null, 201, null],
     ["its actor already recorded", { workActors: "self" }, null, 201, null],
     ["the status moved", {}, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
@@ -2284,7 +2284,12 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     ["its actor already recorded and the repository moved", { workActors: "self" }, { deliverableRepo: "acme/other" }, 409, "and the task records it, but the task changed meanwhile"],
     ["another number is stored", {}, { prNumber: 9 }, 409, "but the task changed and does not record it"],
     ["another link is stored", {}, { prUrl: "https://github.com/x/y/pull/1" }, 409, "but the task changed and does not record it"],
-    ["another branch is stored", {}, { branchName: "theirs" }, 409, "but the task changed and does not record it"],
+    // The task names this pull request and number, whatever else differs.
+    ["another branch is stored", {}, { branchName: "theirs" }, 409, "and the task records it, but the task changed meanwhile"],
+    ["a merge of it is recorded", {}, { autoMergeSha: "cafebabe" }, 409, "and the task records it, but the task changed meanwhile"],
+    ["the link is stored in another spelling", {}, () => ({ prUrl: prUrl().replace(repo, repo.toUpperCase()) }), 409, "and the task records it, but the task changed meanwhile"],
+    ["only the number is stored", {}, { prUrl: null }, 409, "but the task changed and does not record it"],
+    ["only the link is stored", {}, { prNumber: null }, 409, "but the task changed and does not record it"],
     ["its actor already recorded and the status moved", { workActors: "self" }, { statusVersion: { increment: 1 } }, 409, "and the task records it, but the task changed meanwhile"],
     ["its actor already recorded and another number is stored", { workActors: "self" }, { prNumber: 9 }, 409, "but the task changed and does not record it"],
     // The delivery's backfill and the create's own write both drop it.
@@ -2295,7 +2300,7 @@ describe("POST /github/pull-requests changes the PR fields only under the shared
     whileCreating = async () => {
       await openedDelivery();
       expect(await taskRow(taskId)).toMatchObject({ prUrl: prUrl(), prNumber: 1 });
-      if (then) await db.task.update({ where: { id: taskId }, data: then });
+      if (then) await db.task.update({ where: { id: taskId }, data: typeof then === "function" ? then() : then });
     };
 
     const res = await create(taskId);

@@ -3,7 +3,7 @@ type: invariant
 title: "v2 transition gates: precondition rules, branch folding, cross-repo guard"
 description: "branchPresent/prPresent/ciGreen/prMerged return 422 precondition_failed; branchName is folded atomically into task_start's claim; prUrl payloads are checked against the project's linked repo."
 tags: [workflow, gates, transitions, precondition]
-timestamp: 2026-12-30T08:00:09Z
+timestamp: 2026-12-30T08:27:07Z
 sources:
   - backend/src/services/grounding-completion.ts
   - backend/src/services/grounding-finalization.ts
@@ -128,7 +128,7 @@ effect boundary (`grounding-scope.ts:103`): with configuration enabled,
 `performPrMerge` checks the exact repository and PR number right before the
 GitHub merge call (`services/github-merge.ts:174`), and the legacy PR creator
 and commenter check the repository (and PR) they post to
-(`routes/github.ts:321`, `routes/github.ts:1049`). The check refuses with
+(`routes/github.ts:322`, `routes/github.ts:1055`). The check refuses with
 `409 grounding_enrollment_required` a repository string that is not exactly
 canonical, an enforced repository, a protected/`EXTERNAL_V1`/bound/held task's
 PR (including such a task whose own repository string is not canonical and
@@ -146,8 +146,8 @@ access outside agent-tasks (tokens, the GitHub UI, other apps) is not governed
 by the check. With configuration enabled a GitHub redirect on any of the
 three legacy writes (a renamed or transferred repository) is answered with
 `409 github_redirect_refused` instead of being followed
-(`services/github-merge.ts:239`, `routes/github.ts:364`,
-`routes/github.ts:1072`). The configured GitHub create and merge routes check
+(`services/github-merge.ts:239`, `routes/github.ts:365`,
+`routes/github.ts:1078`). The configured GitHub create and merge routes check
 the caller's project access with the legacy rule right after the task lookup,
 before any Grounding read or lock (`routes/grounding-github.ts:82`,
 `routes/grounding-github.ts:131`), so a caller without access gets the legacy
