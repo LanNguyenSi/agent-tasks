@@ -248,6 +248,8 @@ const ACTIONS = ["approve", "request_changes"] as const;
 const LANDS = { approve: "done", request_changes: "in_progress" } as const;
 const NO_LOCK = "An agent approves or requests changes only while it holds the review claim on this task. Take the review claim first";
 const OWN_TASK = "Cannot review your own task";
+const NO_REVIEW_LOCK = "nobody holds the review lock on this task. Take it with POST /tasks/:id/review/claim";
+const WORKER_HOLDS_LOCK = "the review lock on this task is held by someone who worked on it";
 
 interface LockRow {
   name: string;
@@ -259,6 +261,8 @@ interface LockRow {
   open: number;
   distinct: number;
   message?: string;
+  /** The answer under a distinct reviewer, where it is another one. */
+  distinctMessage?: string;
 }
 
 const LOCK_ROWS: LockRow[] = [
@@ -270,10 +274,11 @@ const LOCK_ROWS: LockRow[] = [
   { name: "an agent with both claims", by: "agent", work: "caller", lock: "caller", open: 200, distinct: 403, message: OWN_TASK },
   { name: "an agent with no lock on a task outside review", by: "agent", work: "caller", lock: null, status: "in_progress", open: 403, distinct: 403, message: NO_LOCK },
   { name: "an agent with the lock on a task outside review", by: "agent", work: "author", lock: "caller", status: "in_progress", open: 400, distinct: 400, message: "Task must be in review status" },
-  { name: "a human with no claim", by: "human", work: "author", lock: null, open: 200, distinct: 403, message: OWN_TASK },
+  { name: "a human with no claim", by: "human", work: "author", lock: null, open: 200, distinct: 403, message: NO_REVIEW_LOCK },
   { name: "a human with the work claim and no lock", by: "human", work: "caller", lock: null, open: 200, distinct: 403, message: OWN_TASK },
   { name: "a human while another agent holds the lock", by: "human", work: "author", lock: "other", open: 409, distinct: 409, message: "already being reviewed by another reviewer" },
   { name: "a human with the lock", by: "human", work: "author", lock: "caller", open: 200, distinct: 200 },
+  { name: "a human while a worker of the task holds the lock", by: "human", work: "author", lock: "author", open: 409, distinct: 403, message: "already being reviewed by another reviewer", distinctMessage: WORKER_HOLDS_LOCK },
 ];
 
 describe.each(LOCK_ROWS)("POST /tasks/:id/review by $name", (row) => {
@@ -314,7 +319,8 @@ describe.each(LOCK_ROWS)("POST /tasks/:id/review by $name", (row) => {
       expect((await rowOf(taskId)).status).toBe(LANDS[action]);
       return;
     }
-    if (row.message) expect(answer).toContain(row.message);
+    const message = (mode === "REQUIRES_DISTINCT_REVIEWER" && row.distinctMessage) || row.message;
+    if (message) expect(answer).toContain(message);
     expect(await rowOf(taskId)).toEqual(before);
     expect(await db.comment.count({ where: { taskId } })).toBe(0);
     expect(logAuditEvent).not.toHaveBeenCalled();

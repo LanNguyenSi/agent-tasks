@@ -197,9 +197,18 @@ export function checkReviewApprovalGate(
 const NO_WORK_ACTOR_MESSAGE =
   "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true and a forceReason), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
 
+/** The refusals every route words alike: each reason but a real self-review. */
+const SHARED_REJECTION_MESSAGES: Record<Exclude<DistinctReviewerRejection, "self_review">, string> = {
+  no_work_actor: NO_WORK_ACTOR_MESSAGE,
+  no_review_lock:
+    "This project requires a distinct reviewer, and nobody holds the review lock on this task. Take it with POST /tasks/:id/review/claim from an account or agent that did not work on the task, then send the request again.",
+  review_lock_held_by_claimant:
+    "This project requires a distinct reviewer, and the review lock on this task is held by someone who worked on it. The holder releases it (POST /tasks/:id/review/release), then an account or agent that did not work on the task takes it (POST /tasks/:id/review/claim).",
+};
+
 /** Message of a refused approval of a task in a review state. */
 export function distinctReviewerRejectionMessage(reason: DistinctReviewerRejection): string {
-  if (reason === "no_work_actor") return NO_WORK_ACTOR_MESSAGE;
+  if (reason !== "self_review") return SHARED_REJECTION_MESSAGES[reason];
   return "This project requires a distinct reviewer. The task's claimant and everyone else who worked on it cannot approve that work. Use POST /tasks/:id/review/claim from a different account or agent, then POST /tasks/:id/review to approve.";
 }
 
@@ -208,9 +217,9 @@ export function terminalWithoutReviewMessage(): string {
   return "This project requires a distinct reviewer, so a task ends only through a review: move it to a review state and have a different account or agent claim the review and approve it. Without a review state in the workflow, a project admin can force the move (POST /tasks/:id/transition with force: true and a forceReason) or add a review state to the workflow.";
 }
 
-/** Message of a refused review claim. */
+/** Message of a refused review claim, and of a refused decision on the review routes. */
 export function reviewClaimRejectionMessage(reason: DistinctReviewerRejection): string {
-  return reason === "no_work_actor" ? NO_WORK_ACTOR_MESSAGE : "Cannot review your own task";
+  return reason === "self_review" ? "Cannot review your own task" : SHARED_REJECTION_MESSAGES[reason];
 }
 
 // ── Self-merge gate ────────────────────────────────────────────────────────
