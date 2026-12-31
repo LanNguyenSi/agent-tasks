@@ -585,6 +585,49 @@ const deliverableRepoSchema = z
 /** 403 message of the create routes (single, batch import, grounding router) when a caller that is not a human project admin names deliverableRepo. */
 export const DELIVERABLE_REPO_CREATE_REFUSAL = "Only project admins may set deliverableRepo";
 
+/**
+ * The repository check of the create routes (single, batch import, grounding
+ * router), with PATCH's answers: the acting admin's own GitHub connection must
+ * read every deliverableRepo the items name. Each repository is asked once,
+ * whatever its letter case, and the first refusal is returned; items that name
+ * none ask nobody. Call it after the admin rule and outside a transaction, with
+ * the items that would be inserted.
+ */
+export async function deliverableReposRefusal(
+  c: Context<{ Variables: AppVariables }>,
+  userId: string,
+  items: ReadonlyArray<{ deliverableRepo?: string }>,
+): Promise<Response | null> {
+  const repos = new Map<string, string>();
+  for (const { deliverableRepo } of items) {
+    // ASCII letters only: toLowerCase() also folds other characters into ASCII
+    // ones (the Kelvin sign into "k"), and a spelling that gets stored must not
+    // pass on the check of another.
+    if (deliverableRepo !== undefined) repos.set(deliverableRepo.replace(/[A-Z]/g, (letter) => letter.toLowerCase()), deliverableRepo);
+  }
+  for (const repo of repos.values()) {
+    const refusal = await githubRepoRefusal(c, userId, repo, "deliverableRepo");
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+/**
+ * The externalRefs already taken among the items that name a deliverableRepo.
+ * Such an item creates no task, so its repository is not asked about; the
+ * caller must then not insert it, also when the stored task is gone by then.
+ */
+export async function takenExternalRefs(
+  db: Pick<Prisma.TransactionClient, "task">,
+  projectId: string,
+  items: ReadonlyArray<{ deliverableRepo?: string; externalRef?: string }>,
+): Promise<Set<string>> {
+  const refs = items.flatMap(({ deliverableRepo, externalRef }) => (deliverableRepo !== undefined && externalRef !== undefined ? [externalRef] : []));
+  if (refs.length === 0) return new Set();
+  const rows = await db.task.findMany({ where: { projectId, externalRef: { in: refs } }, select: { externalRef: true } });
+  return new Set(rows.map((row) => row.externalRef!));
+}
+
 // A task status name as it arrives on a write. Deliberately unchecked here: the routes judge it against
 // the workflow (statusInputError), and a value of any kind (empty, over-long, not a string) still gets the
 // single invalid_value issue the old fixed list gave; that issue does not echo the value.
@@ -1346,6 +1389,14 @@ taskRouter.post(
       }
     }
 
+    // A deliverableRepo needs the admin's own GitHub connection to read it, as
+    // on PATCH. Asked last: a taken externalRef is answered before it, and the
+    // unique index still decides at the insert.
+    const externalRefTaken = () => conflict(c, `A task with externalRef "${body.externalRef}" already exists in this project`);
+    if ((await takenExternalRefs(prisma, projectId, [body])).size > 0) return externalRefTaken();
+    const repoRefusal = await deliverableReposRefusal(c, actor.userId, [body]);
+    if (repoRefusal) return repoRefusal;
+
     // No explicit status: start in the effective workflow's initial state
     // (pinned row, else project default, else built-in `open`). Resolved below
     // the workflowId check above, so a foreign pin is refused before this
@@ -1385,7 +1436,7 @@ taskRouter.post(
       });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-        return conflict(c, `A task with externalRef "${body.externalRef}" already exists in this project`);
+        return externalRefTaken();
       }
       throw e;
     }
@@ -1609,6 +1660,15 @@ taskRouter.post(
       }
     }
 
+    // Single create's repository check over the items that would be inserted: a
+    // repeat within the batch and a stored externalRef are only skipped, so
+    // they are not asked about. One repository the admin cannot read refuses
+    // the batch before any insert.
+    const taken = await takenExternalRefs(prisma, projectId, dedupedItems);
+    const inserted = dedupedItems.filter((item) => !(item.externalRef && taken.has(item.externalRef)));
+    const repoRefusal = await deliverableReposRefusal(c, actor.userId, inserted);
+    if (repoRefusal) return repoRefusal;
+
     const created: Array<{ index: number; id: string }> = [];
     const skipped: string[] = [...inBatchDupes];
     const errors: Array<{ index: number; error: string }> = [];
@@ -1623,6 +1683,13 @@ taskRouter.post(
 
     for (let i = 0; i < dedupedItems.length; i++) {
       const item = dedupedItems[i];
+
+      // Left out of the repository check above, so never inserted, even if the
+      // stored task is gone by now.
+      if (item.externalRef && taken.has(item.externalRef)) {
+        skipped.push(item.externalRef);
+        continue;
+      }
 
       // Same actor-based routing as single-create: an agent's item is always
       // forced to backlog (the upfront check above already rejected any
