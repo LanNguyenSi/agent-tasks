@@ -77,6 +77,21 @@ this, and a finished task repeats its recorded merge only for the pinned number.
 
 ## Configured merge operations
 
+The merge of an enrolled task is bound to the pin of its review lock by one
+check, `assertReviewedHead` in `grounding-completion.ts`. `decide` asks it for
+every remote merge, so the single and the grouped service, the reservation and
+the dispatch, and every group member by its own pin pass it, before the
+completion gates and the receipt are judged and after the 403 for a foreign
+deliverable (`refuseForeignMerge`); the head a reservation stores and the head a dispatch sends are
+checked once more, because they are separate reads. The refusals are those of
+the legacy merge (`reviewed_pr_changed`, `reviewed_head_changed`,
+`reviewed_head_unknown`, all 409). Not bound: `work_finish`,
+`self_approve_finish`, a task without a pin, and a pull request GitHub already
+merged at the head read now (`mergedOnGithub`, for the head comparison only).
+`recoverMerge` does not ask it. A dispatch refused by it cancels the
+reservation (`refuseDispatch`), since a reserved task cannot release its review
+lock, which is the way out: release the lock and take it again.
+
 The configured GitHub merge service uses one durable group for the requested
 PR. It acquires a fence for the canonical, case-insensitive repository before
 discovering protected tasks linked to that PR, including tasks in other

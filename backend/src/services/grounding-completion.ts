@@ -1,6 +1,6 @@
 import { GroundingPrLinkRefused, judgePrLink, keepStoredLink } from "./pr-fields.js";
 import { clearWork, clearReview } from "./task-claim-fields.js";
-import { clearPinOnReopen, clearReviewPin } from "./review-pin.js";
+import { checkReviewedHeadKnown, checkReviewedPr, clearPinOnReopen, clearReviewPin, reviewedHeadChanged, type ReviewPinRefusal } from "./review-pin.js";
 import { readDirectDescriptor, requireDirectActor, resolveDirectGroundingTarget } from "./grounding-direct-context.js";
 import { changesDirectContext, readDirectOperation } from "./grounding-direct-input.js";
 import { createHash } from "node:crypto";
@@ -13,7 +13,7 @@ import type { GroundingAttemptsConfig } from "./grounding-attempts.js";
 import { requireGroundingCohort } from "./grounding-cohort.js";
 import { groundingTransaction, lockGroundingTask, assertNoGroundingReservation, invalidateGroundingContext, GroundingDecisionError } from "./grounding-transaction.js";
 import { operationRequest, operationFingerprint, groundingActorId, operationAccess, findOperation, type OperationInput, type OperationRequest, type GroundingRouteTransport, routeTransportFingerprint } from "./grounding-operations.js";
-import { completionGates, taskMergeCompletionGates } from "./grounding-completion-gates.js";
+import { completionGates, refuseForeignMerge, taskMergeCompletionGates } from "./grounding-completion-gates.js";
 import { fetchTaskMergeHead, requireTaskMergeActor, resolveTaskMergeTarget } from "./grounding-context.js";
 import { evaluateGroundingGate } from "./gates/grounding-gate.js";
 import { getGroundingClient, type GroundingClient } from "./grounding-client.js";
@@ -55,6 +55,13 @@ function stale(): never { throw new GroundingReceiptVerificationError("grounding
 function forbidden(detail?: string): never { throw new GroundingAccessError("forbidden", 403, detail); }
 function badState(): never { throw new GroundingAccessError("bad_state", 409); }
 
+/** A merge refused because it is not of the pull request and head recorded with the review lock. */
+export class ReviewedMergeRefused extends GroundingAccessError {
+  constructor(refusal: ReviewPinRefusal) { super(refusal.error, refusal.status, refusal.message); }
+}
+/** A work finish and a self-approved finish merge without a review under a lock, so no record binds them. */
+const UNREVIEWED_MERGES = ["work_finish", "self_approve_finish"];
+
 /** Shared service boundary only; existing HTTP callers are not enrolled or wired here. */
 export class GroundingCompletionService {
   protected readonly now: () => number;
@@ -76,6 +83,30 @@ export class GroundingCompletionService {
     return request.action === "merge" && ((request.route?.kind === "task_merge" && request.route.transport.endpoint === "merge") || (request.route?.kind === "github_merge" && request.route.transport.endpoint === "github_merge"));
   }
   protected requestHead(request: OperationRequest) { return this.isTaskMerge(request) ? this.taskMergeHead : this.head; }
+  /** Whether GitHub already merged exactly this pull request at this head. The base service has no merge provider to ask. */
+  protected async mergedOnGithub(_remote: MergeIdentity, _token: string): Promise<boolean> { return false; }
+
+  /**
+   * Binds the merge of an enrolled task to its review (services/review-pin.ts):
+   * the task's PR number and `head` have to be the recorded ones. `decide` asks
+   * it for every merge, single or grouped, at the reservation and again at the
+   * dispatch, before the transition's gates and the receipt are judged; each of those also asks it for the
+   * head it reserves or sends, which it reads separately. A pull request GitHub
+   * already merged at `head` is not refused over the head: nothing is merged
+   * any more, the task only records it.
+   */
+  protected async assertReviewedHead(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, request: OperationRequest, head: string | GroundingHeadProvider) {
+    if (!task.reviewPinnedAt || UNREVIEWED_MERGES.includes(request.route?.kind ?? "")) return;
+    const refusal = checkReviewedPr(task) ?? checkReviewedHeadKnown(task);
+    if (refusal) throw new ReviewedMergeRefused(refusal);
+    const repo = task.deliverableRepo ?? task.project.githubRepo;
+    if (!repo || task.prNumber === null) return;
+    const headSha = typeof head === "string" ? head : await head({ actor, teamId: task.project.teamId, repo, prNumber: task.prNumber, db });
+    if (headSha === task.reviewedHeadSha) return;
+    const token = await groundingMergeConsent(db, actor, task.project.teamId);
+    if (!await this.mergedOnGithub(mergeIdentitySchema.parse({ repo, prNumber: task.prNumber, headSha, method: request.method }), token)) throw new ReviewedMergeRefused(reviewedHeadChanged(task.prNumber));
+  }
+
   protected async requestAccess(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, request: OperationRequest) {
     await operationAccess(db, task, actor, this.authority);
     if (this.isTaskMerge(request)) await requireTaskMergeActor(db, task, actor, this.authority);
@@ -147,6 +178,10 @@ export class GroundingCompletionService {
       if (request.action === "finish" && isTerminalState(def, target.to)) {
         const approval = checkReviewApprovalGate(task, actor, task.project);
         if (!approval.allowed) forbidden(terminalWithoutReviewMessage());
+      }
+      if (remote) {
+        refuseForeignMerge(task);
+        await this.assertReviewedHead(db, task, actor, request, head);
       }
       ({ skippedRules, ciHeadSha } = await (standalone ? taskMergeCompletionGates : completionGates)(db, task, actor, target, definition, this.authority, remote, head));
       data = { status: target.to, ...clearReview, ...(isTerminalState(def, target.to) ? clearWork : {}), ...(request.result !== null ? { result: request.result } : {}) };
@@ -346,6 +381,7 @@ export class GroundingCompletionService {
       const repo = task.deliverableRepo ?? task.project.githubRepo;
       if (!repo || !githubPrUrlMatches(task.prUrl, repo, task.prNumber)) unavailable();
       const remote = mergeIdentitySchema.parse({ repo, prNumber: task.prNumber, headSha: await this.requestHead(request)({ actor, teamId: task.project.teamId, repo, prNumber: task.prNumber!, db }), method: request.method });
+      await this.assertReviewedHead(db, task, actor, request, remote.headSha);
       if (decision.ciHeadSha !== null && decision.ciHeadSha !== remote.headSha) throw new GroundingDecisionError("precondition_failed");
       if (decision.attemptId) await assertAttemptMergeHead(db, task.id, decision.attemptId, remote.headSha);
       const operation = await this.record(db, task, actor, key, request, decision, remote);

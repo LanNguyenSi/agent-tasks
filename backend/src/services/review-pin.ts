@@ -5,7 +5,9 @@
  * a review lock, stores the task's PR number and the head commit GitHub reports
  * for it (`reviewedPrNumber`, `reviewedHeadSha`, `reviewPinnedAt`).
  * `performPrMerge` compares the number with the task and sends the head to
- * GitHub, which refuses the merge when the pull request has moved on.
+ * GitHub, which refuses the merge when the pull request has moved on. The merge
+ * of a grounding-enrolled task compares both itself (`assertReviewedHead` in
+ * grounding-completion.ts), with the same refusals.
  *
  * `autoMergeSha`, the recorded merge, belongs to the pull request of the record.
  * A new record therefore drops the one on the task, also when it has no number or
@@ -30,10 +32,11 @@
  */
 import type { Actor } from "../types/auth.js";
 import { isTerminalState, type WorkflowDefinitionShape } from "./default-workflow.js";
-import { isForeignDeliverable } from "./gates/pr-repo-matches-project.js";
+import { effectiveDeliverableRepo, isForeignDeliverable } from "./gates/pr-repo-matches-project.js";
 import { fetchPullRequest } from "./github-checks.js";
 import { fetchOwnTaskHead, fetchTaskMergeHead } from "./grounding-context.js";
 import { parseOwnerRepo } from "./transition-rules.js";
+import { prisma } from "../lib/prisma.js";
 
 export interface ReviewPin {
   reviewedPrNumber: number | null;
@@ -61,6 +64,7 @@ export function clearPinOnReopen(definition: WorkflowDefinitionShape, from: stri
 }
 
 export interface PinnableTask {
+  id: string;
   prNumber: number | null;
   deliverableRepo?: string | null;
   project: { teamId: string; githubRepo: string | null };
@@ -84,16 +88,24 @@ export async function readReviewPin(task: PinnableTask, actor: Actor): Promise<R
 }
 
 async function readHead(task: PinnableTask, actor: Actor): Promise<string | null> {
+  if (task.prNumber == null) return null;
   // The number of a foreign deliverable names a pull request of another
-  // repository; `performPrMerge` refuses to merge it in any case.
-  if (task.prNumber == null || isForeignDeliverable(task, task.project)) return null;
-  const parsed = parseOwnerRepo(task.project.githubRepo);
+  // repository, and the merge paths refuse it whatever head is recorded. An
+  // enrolled task still records the head the reviewer saw, read there.
+  if (isForeignDeliverable(task, task.project) && !(await isGroundingEnrolled(task.id))) return null;
+  const parsed = parseOwnerRepo(effectiveDeliverableRepo(task, task.project));
   if (!parsed) return null;
   // The merge consent says what agent tokens may do with a connection, so a
   // signed-in human does not need it to have their own review recorded.
   const pull = { teamId: task.project.teamId, repo: `${parsed.owner}/${parsed.repo}`, prNumber: task.prNumber };
   const read = actor.type === "human" ? fetchOwnTaskHead({ ...pull, actor }) : fetchTaskMergeHead({ ...pull, actor });
   return read.catch(() => null);
+}
+
+/** False when it cannot be told: the head is then stored as missing, which refuses the merge. */
+async function isGroundingEnrolled(taskId: string): Promise<boolean> {
+  try { return (await prisma.groundingCohort.findUnique({ where: { taskId }, select: { taskId: true } })) !== null; }
+  catch { return false; }
 }
 
 /**
@@ -165,7 +177,7 @@ export function checkReviewedHeadKnown(
   };
 }
 
-/** The answer when GitHub refused the merge because the head is not the reviewed one. */
+/** The answer when the merge was refused because the head is not the reviewed one. */
 export function reviewedHeadChanged(prNumber: number): ReviewPinRefusal {
   return {
     ok: false,

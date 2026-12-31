@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { beforeAll, afterAll, beforeEach, afterEach, it, expect, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 const harness = vi.hoisted(() => ({ db: null as PrismaClient | null, wrapper: { start: vi.fn(), getLedgerSummary: vi.fn() }, bounce: vi.fn(), terminal: vi.fn(), clarification: vi.fn(), abandonDisposition: vi.fn(), clearDisposition: vi.fn() }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: new Proxy({}, { get: (_target, property) => { const value = Reflect.get(harness.db!, property); return typeof value === "function" ? value.bind(harness.db) : value; } }) }));
 vi.mock("../../src/config/index.js", () => ({ config: { NODE_ENV: "test", SESSION_SECRET: "test-secret-which-is-long-enough-1234", TRUSTED_PROXY_HOPS: 0 } }));
@@ -222,6 +222,160 @@ it("a grounded reopening of a finished task ends the record of the reviewed head
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "done", claimedByAgentId: null, autoMergeSha: "cafebabe", ...PIN } });
   const response = await app().fetch(request({ status: "open" }, "transition")); expect(response.status).toBe(200);
   expect(await f.task()).toMatchObject({ status: "open", autoMergeSha: null, ...UNPINNED });
+});
+
+const MOVED = "c".repeat(40);
+/** Each way the record of the review can disagree with the pull request, for a fixture whose receipt was issued before it. */
+const STALE = {
+  reviewed_pr_changed: { pin: { ...PIN, reviewedPrNumber: 41 }, head: "a".repeat(40) },
+  reviewed_head_changed: { pin: PIN, head: MOVED },
+  reviewed_head_unknown: { pin: { ...PIN, reviewedHeadSha: null }, head: "a".repeat(40) },
+} as const;
+const staleReviews = Object.keys(STALE) as (keyof typeof STALE)[];
+async function makeStale(stale: keyof typeof STALE, write = (data: Prisma.TaskUpdateInput): Promise<unknown> => store.db.task.update({ where: { id: f.taskId }, data })) {
+  await write(STALE[stale].pin);
+  f.head = STALE[stale].head; f.proof = { ...f.proof, headSha: f.head };
+}
+function githubMergeRequest() {
+  return new Request("http://localhost/api/github/pull-requests/42/merge", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "operation", Authorization: `Bearer ${token}` }, body: JSON.stringify({ taskId: f.taskId, owner: "acme", repo: "repo" }) });
+}
+
+for (const entry of ["task_merge", "github_merge", "mode_b_review"] as const) it.each(staleReviews)(`a grounded ${entry} of a reviewed task is refused with %s before anything is reserved`, async stale => {
+  const v = await setup(entry === "github_merge" ? "task_merge" : entry);
+  await store.db.task.update({ where: { id: f.taskId }, data: PIN }); await f.evidence(v.intent);
+  await makeStale(stale);
+  const before = await snapshot();
+  const response = await app().fetch(entry === "github_merge" ? githubMergeRequest() : request(v.body, v.endpoint));
+  expect({ status: response.status, body: await response.json() }).toEqual({ status: 409, body: { error: stale, message: expect.stringContaining("POST /tasks/:id/review/claim") } });
+  expect(await snapshot()).toEqual(before); expect(f.merge).not.toHaveBeenCalled();
+});
+
+for (const variant of ["mode_a", "mode_b_self"] as const) it.each(staleReviews)(`a grounded ${variant} finish merges without a review under a lock, so a record with %s does not bind it`, async stale => {
+  const v = await setup(variant); await makeStale(stale); await f.evidence(v.intent);
+  expect((await app().fetch(request(v.body, v.endpoint))).status).toBe(200);
+  expect(f.merge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ headSha: STALE[stale].head }), "test-only");
+});
+
+it.each([
+  { merged: true, status: 200 },
+  // GitHub names no merge, or cannot be asked: the head stays refused.
+  { merged: false, status: 409 },
+  { merged: null, status: 409 },
+])("a pull request merged on GitHub at a later head than the reviewed one: merged=$merged answers $status without a merge call", async ({ merged, status }) => {
+  const v = await setup("task_merge"); await makeStale("reviewed_head_changed"); await f.evidence(v.intent);
+  if (merged) f.proof = { ...f.proof, merged: true, mergeCommitSha: "b".repeat(40) };
+  if (merged === null) f.read.mockRejectedValue(new Error("GitHub down"));
+  const response = await app().fetch(request(v.body, v.endpoint));
+  expect(response.status).toBe(status); expect(f.merge).not.toHaveBeenCalled();
+  expect(await f.task()).toMatchObject(merged ? { status: "done", autoMergeSha: "b".repeat(40) } : { status: "review" });
+});
+
+/** Replaces the file's fixture by one of the named merge service, and takes the old one off the shared pull request. */
+async function mergeFixture(kind: "single" | "grouped", mode: "EXTERNAL_V1" | "OFF") {
+  await store.db.task.update({ where: { id: f.taskId }, data: { prNumber: 7, prUrl: "https://github.com/acme/repo/pull/7" } });
+  f = await completionFixture(store, mode, kind === "grouped" ? deps => new GroundingGithubMergeService(deps) : undefined);
+}
+/** The repository fence of a grouped reservation keeps the record from changing, so a reservation that predates the check is arranged past its triggers. */
+async function pastFence(data: Prisma.TaskUpdateInput) {
+  await store.db.$transaction([store.db.$executeRaw`SET LOCAL session_replication_role = replica`, store.db.task.update({ where: { id: f.taskId }, data })]);
+}
+const mergeInput = { action: "merge" as const, route: { kind: "task_merge" as const, transport: { endpoint: "merge" as const, body: { mergeMethod: "squash" } } } };
+for (const kind of ["single", "grouped"] as const) it.each(staleReviews)(`a ${kind} reservation made earlier is refused with %s at the dispatch and given up, so that the lock can be taken again`, async stale => {
+  await mergeFixture(kind, "EXTERNAL_V1");
+  await setup("task_merge"); await f.evidence("merge");
+  await f.service.reserveMerge(f.taskId, actor, "operation", mergeInput);
+  await makeStale(stale, pastFence);
+  await expect(f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: stale, status: 409 });
+  const after = await snapshot();
+  expect(after.cohort?.reservationId).toBeNull(); expect(after.operations).toMatchObject([{ state: "CANCELLED", result: { reason: stale } }]);
+  expect(after.task?.status).toBe("review"); expect(f.merge).not.toHaveBeenCalled();
+});
+
+it("a refused dispatch still answers over the review when its reservation cannot be cancelled, and the repeated request cancels it", async () => {
+  await setup("task_merge"); await f.evidence("merge");
+  await f.service.reserveMerge(f.taskId, actor, "operation", mergeInput);
+  await makeStale("reviewed_head_changed", pastFence);
+  vi.spyOn(audit, "logGroundingDecision").mockRejectedValueOnce(new Error("database unavailable"));
+  await expect(f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  expect((await snapshot()).operations).toMatchObject([{ state: "RESERVED" }]);
+  await expect(f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  expect((await snapshot()).operations).toMatchObject([{ state: "CANCELLED" }]); expect(f.merge).not.toHaveBeenCalled();
+});
+
+it.each(["reservation", "dispatch"] as const)("a moved head whose CI is red is refused over the review, not over the CI, at the %s", async phase => {
+  await setup("task_merge", ["ciGreen"]); await store.db.task.update({ where: { id: f.taskId }, data: PIN });
+  const ci = vi.spyOn(checks, "fetchCheckRunStatus").mockResolvedValue({ state: "success", sha: f.head, total: 1, successful: 1, failing: 0, pending: 0 });
+  await f.evidence("merge");
+  if (phase === "dispatch") await f.service.reserveMerge(f.taskId, actor, "operation", mergeInput);
+  f.head = MOVED; ci.mockResolvedValue({ state: "failing", sha: MOVED, total: 1, successful: 0, failing: 1, pending: 0 });
+  await expect(phase === "reservation" ? f.service.reserveMerge(f.taskId, actor, "operation", mergeInput) : f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  const after = await snapshot();
+  expect(after.operations.map(operation => operation.state)).toEqual(phase === "reservation" ? [] : ["CANCELLED"]);
+  expect(after.cohort?.reservationId).toBeNull(); expect(f.merge).not.toHaveBeenCalled();
+});
+
+for (const kind of ["single", "grouped"] as const) it.each(["reservation", "dispatch"] as const)(`a ${kind} merge whose head moves between the reads of the %s is refused`, async phase => {
+  await mergeFixture(kind, "OFF");
+  await setup("task_merge"); await store.db.task.update({ where: { id: f.taskId }, data: PIN });
+  const move = () => f.headProvider.mockResolvedValueOnce(f.head).mockResolvedValueOnce(MOVED);
+  if (phase === "reservation") move();
+  const reserved = f.service.reserveMerge(f.taskId, actor, "operation", mergeInput);
+  if (phase === "reservation") await expect(reserved).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  else {
+    await reserved; move();
+    await expect(f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  }
+  expect((await snapshot()).operations).toHaveLength(phase === "reservation" ? 0 : 1); expect(f.merge).not.toHaveBeenCalled();
+});
+
+/** A review lock somebody can take, with GitHub answering for the pull request in acme/repo only. */
+async function lockable() {
+  await setup("review"); await store.db.task.update({ where: { id: f.taskId }, data: { reviewClaimedByAgentId: null } });
+  const fetcher = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({ number: 42, html_url: "https://github.com/acme/repo/pull/42", base: { repo: { full_name: "acme/repo" } }, head: { sha: f.head } }));
+  vi.stubGlobal("fetch", fetcher);
+  const a = app();
+  return { a, fetcher, lock: (verb: "claim" | "release") => a.fetch(request({}, `review/${verb}`, null)) };
+}
+
+it("the lock on a grounded task records the head of a deliverable in another repository, read there with the reviewer's connection; its merge stays refused as foreign", async () => {
+  const { a, fetcher, lock } = await lockable();
+  await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: "acme/home" } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: "acme/repo" } });
+  expect((await lock("claim")).status).toBe(200);
+  expect(await f.task()).toMatchObject({ reviewedPrNumber: 42, reviewedHeadSha: f.head });
+  expect(fetcher.mock.calls.map(([url, init]) => [String(url), new Headers(init?.headers).get("Authorization")])).toEqual([["https://api.github.com/repos/acme/repo/pulls/42", "Bearer test-only"]]);
+  // Also with a stale record the answer is the foreign repository.
+  f.head = MOVED; await f.evidence("approve");
+  const response = await a.fetch(request({ outcome: "approve", autoMerge: true }));
+  expect({ status: response.status, body: await response.json() }).toMatchObject({ status: 403, body: { message: expect.stringContaining("foreign to this project") } });
+  expect(f.merge).not.toHaveBeenCalled();
+});
+
+it("a failed enrolment lookup does not read the head of a deliverable in another repository: the lock is taken without one", async () => {
+  const { fetcher, lock } = await lockable();
+  await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: "acme/home" } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: "acme/repo" } });
+  const failed = vi.fn();
+  harness.db = store.db.$extends({ query: { groundingCohort: { async findUnique({ args, query }) {
+    // Only the lookup of the lock asks for the task id alone.
+    if (args.select && Object.keys(args.select).join() === "taskId") { failed(); throw new Error("database unavailable"); }
+    return query(args);
+  } } } }) as unknown as PrismaClient;
+  try { expect((await lock("claim")).status).toBe(200); } finally { harness.db = store.db; }
+  expect(failed).toHaveBeenCalledOnce(); expect(fetcher).not.toHaveBeenCalled();
+  expect(await f.task()).toMatchObject({ reviewClaimedByAgentId: ids.agent, reviewedPrNumber: 42, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
+});
+
+it("after a refusal over a moved head, releasing and retaking the lock lets the grounded merge through at the new head", async () => {
+  const { a, lock } = await lockable();
+  expect((await lock("claim")).status).toBe(200);
+  f.head = MOVED; f.proof = { ...f.proof, headSha: MOVED }; await f.evidence("approve");
+  const refused = await a.fetch(request({ outcome: "approve", autoMerge: true }, "finish", "first"));
+  expect({ status: refused.status, body: await refused.json() }).toMatchObject({ status: 409, body: { error: "reviewed_head_changed" } });
+  expect((await lock("release")).status).toBe(200); expect((await lock("claim")).status).toBe(200);
+  await f.evidence("approve");
+  expect((await a.fetch(request({ outcome: "approve", autoMerge: true }, "finish", "second"))).status).toBe(200);
+  expect(f.merge).toHaveBeenCalledExactlyOnceWith({ repo: "acme/repo", prNumber: 42, headSha: MOVED, method: "squash" }, "test-only");
 });
 
 it("N-16 pending remote reservation blocks dispositions and competing completion without effects", async () => {

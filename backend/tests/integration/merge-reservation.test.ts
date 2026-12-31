@@ -2107,10 +2107,12 @@ describe("a merge is bound to the reviewed pull request and its head", () => {
       expect([again.status, await errorOf(again)]).toEqual([403, "autonomous_mode_required"]);
     }
   });
-  it("the PR number of a foreign deliverable is not looked up in the project's repository", async () => {
+  it("the PR number of a foreign deliverable is not looked up, neither in the project's repository nor in its own", async () => {
+    const fetcher = vi.fn(async () => json(404, { message: "Not Found" }));
+    vi.stubGlobal("fetch", fetcher);
     const id = await seedReviewTask({ ...unlocked, workActors: [`user:${authorId}`], deliverableRepo: "other/repo" });
     expect((await post(reviewer, `/tasks/${id}/review/claim`)).status).toBe(200);
-    expect(reads).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
     expect(await pinOf(id)).toEqual({ reviewedPrNumber: 1, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
   });
 
