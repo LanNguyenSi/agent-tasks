@@ -145,6 +145,10 @@ async function otherAgent() {
   await store.db.agentToken.create({ data: { id, teamId: ids.team, createdById: ids.user, name: "Other", tokenHash: createHash("sha256").update(secret).digest("hex"), scopes: actor.scopes } });
   return { id, token: secret };
 }
+/** The review-gate texts an enrolled task answers with, as every other task does. */
+const NO_REVIEW_LOCK = "This project requires a distinct reviewer, and nobody holds the review lock on this task. Take it with POST /tasks/:id/review/claim from an account or agent that did not work on the task, then send the request again.";
+const LOCK_HELD_BY_WORKER = "This project requires a distinct reviewer, and the review lock on this task is held by someone who worked on it. The holder releases it (POST /tasks/:id/review/release), then an account or agent that did not work on the task takes it (POST /tasks/:id/review/claim).";
+const NO_WORK_ACTOR = "This project requires a distinct reviewer, and nobody is recorded as having worked on this task, so nobody can be shown to be distinct from its author. Ways out: a project admin forces the move (POST /tasks/:id/transition with force: true and a forceReason), or a human moves the task back to the workflow's initial state and it is started again (POST /tasks/:id/start).";
 /** The agent is a third-party merger of a task whose work claim is the human's. */
 async function mergerOfReview(mode: Parameters<typeof governance>[0] = "AUTONOMOUS") {
   await governance(mode);
@@ -199,10 +203,10 @@ const rows: Row[] = [
     expected: refused("You hold neither the work claim nor the review claim on this task") },
   { id: "I06", label: "TM names the missing review lock",
     run: async () => { await mergerOfReview("REQUIRES_DISTINCT_REVIEWER"); return app().fetch(request({}, task("merge"))); },
-    expected: refused("Review approval is blocked: no review lock is held on this task") },
+    expected: refused(NO_REVIEW_LOCK) },
   { id: "I06", label: "TM names a review lock held by the work claimant",
     run: async () => { await mergerOfReview("REQUIRES_DISTINCT_REVIEWER"); await data({ reviewClaimedByUserId: ids.user }); return app().fetch(request({}, task("merge"))); },
-    expected: refused("Review approval is blocked: the review lock is held by the work claimant") },
+    expected: refused(LOCK_HELD_BY_WORKER) },
   { id: "I07", label: "TM names the transition role",
     run: async () => { await mergerOfReview(); await gatedWorkflow(edge => edge.to === "done"); return app().fetch(request({}, task("merge"))); },
     expected: refused("The transition to done requires the HUMAN_MEMBER project role") },
@@ -221,6 +225,9 @@ const rows: Row[] = [
   { id: "I12", label: "TFA names the review approval gate",
     run: async () => { await governance("REQUIRES_DISTINCT_REVIEWER"); await data({ status: "review", reviewClaimedByAgentId: ids.agent }); return app().fetch(request({ outcome: "approve" }, task("finish"))); },
     expected: refused("Review approval is blocked: the work claimant cannot approve their own work") },
+  { id: "I12", label: "TFA names the way out of a task nobody is recorded for",
+    run: async () => { await governance("REQUIRES_DISTINCT_REVIEWER"); await data({ status: "review", claimedByAgentId: null, claimedByUserId: null, reviewClaimedByAgentId: ids.agent }); return app().fetch(request({ outcome: "approve" }, task("finish"))); },
+    expected: refused(NO_WORK_ACTOR) },
   { id: "I13", label: "TFW names the transition role",
     run: async () => { await gatedWorkflow(edge => edge.to === "review"); return app().fetch(request({ result: "done" }, task("finish"))); },
     expected: refused("The transition to review requires the HUMAN_MEMBER project role") },
@@ -334,7 +341,7 @@ const rows: Row[] = [
     expected: refused("The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)") },
   { id: "RJ", label: "TGA by a merge-only non-claimant under REQUIRES_DISTINCT_REVIEWER without a review lock: the review lock, not the tasks:transition scope",
     run: async () => { await mergerOfReview("REQUIRES_DISTINCT_REVIEWER"); await scopes(["github:pr_merge"]); return app().fetch(request({ intent: "merge" }, task("grounding-attempts"), null)); },
-    expected: refused("Review approval is blocked: no review lock is held on this task") },
+    expected: refused(NO_REVIEW_LOCK) },
   { id: "RK", label: "TGA by a token with no scopes at all (not merge-capable): the tasks:transition scope, no merge gate",
     run: async () => { await mergerOfReview(); await scopes([]); return app().fetch(request({ intent: "merge" }, task("grounding-attempts"), null)); },
     expected: refused("Token missing scope: tasks:transition") },

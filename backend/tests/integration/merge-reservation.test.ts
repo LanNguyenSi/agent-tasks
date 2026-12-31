@@ -1081,6 +1081,7 @@ describe("work finish with autoMerge and the link of the task", () => {
   it.each([
     { to: "a third pull request", during: { prUrl: "https://github.com/acme/thing/pull/3", prNumber: 3 } },
     { to: "the merged number in another repository", during: { prUrl: "https://github.com/other/repo/pull/2", prNumber: 2 } },
+    { to: "the merged number beside the URL of the pull request it named before", during: { prUrl: ONE, prNumber: 2 } },
     { to: "the merged number in a repository whose name has another character for the underscore", repo: "acme/my_repo", during: { prUrl: "https://github.com/acme/my-repo/pull/2", prNumber: 2 } },
   ])("does not record the merge of the link it sends on a task relinked to $to meanwhile", async ({ repo = "acme/thing", during }) => {
     const taskId = await seedCrossLinked({ prUrl: ONE });

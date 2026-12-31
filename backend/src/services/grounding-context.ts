@@ -88,11 +88,10 @@ export const AGENT_REVIEW_LOCK_REFUSAL = "An agent approves or requests changes 
 export const KEY_OTHER_ACTOR_REFUSAL = "This Idempotency-Key was already used on this task by a different caller";
 export const ATTEMPT_OTHER_ACTOR_REFUSAL = "The active grounding attempt was issued to a different caller; issue a new one with task_grounding_attempt_create";
 export function roleRefusal(to: string, role: string): string { return `The transition to ${to} requires the ${role} project role`; }
+/** Only a real self-review is worded for Grounding; every other reason names the same way out as on an unenrolled task. */
 export function reviewApprovalRefusal(reason: DistinctReviewerRejection): string {
-  if (reason === "no_work_actor") return distinctReviewerRejectionMessage(reason);
-  if (reason === "no_review_lock") return "Review approval is blocked: no review lock is held on this task";
-  if (reason === "review_lock_held_by_claimant") return "Review approval is blocked: the review lock is held by the work claimant";
-  return "Review approval is blocked: the work claimant cannot approve their own work";
+  if (reason === "self_review") return "Review approval is blocked: the work claimant cannot approve their own work";
+  return distinctReviewerRejectionMessage(reason);
 }
 
 /** The merge refusal; a task nobody is recorded for gets the text the merge routes answer. */
