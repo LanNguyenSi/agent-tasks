@@ -768,14 +768,16 @@ pull request of any repository when no repo is bound. The MCP server has no teac
   github_unavailable`. So an admin without a GitHub connection cannot set the
   field, also not to the project's own repo. On a refusal nothing in the
   request is written or created. On create, GitHub is asked after the role,
-  status and routing checks, once per distinct repository of an import
-  (letter case ignored), and one unreadable repository refuses the whole
-  batch. The Grounding creation route asks before its create transaction,
-  so also before its `workflowId` and `dependsOn` checks. On `PATCH` the role check comes first, clearing with `null` and
-  repeating the stored value ask GitHub nothing, and a Grounding-enrolled
-  task follows the same rule. A request without the field asks GitHub
-  nothing. The check runs when the value is set: access lost later does not
-  change tasks that already name the repository.
+  status, routing, `workflowId`, `dependsOn` and `externalRef` checks. An
+  import asks once per distinct repository (letter case ignored), only for
+  the items it would create: an item skipped for its `externalRef` (a repeat
+  within the batch, or one already stored) is not asked about. One
+  unreadable repository refuses the whole batch. On `PATCH` the role check
+  comes first, clearing with `null` and repeating the stored value ask GitHub
+  nothing, and a Grounding-enrolled task follows the same rule. A request
+  without the field asks GitHub nothing. The check runs when the value is
+  set: access lost later does not change tasks that already name the
+  repository.
 
 **`ciGreen` / `prMerged` on a foreign deliverable (v1 semantics)**: this
 project's GitHub delegation token has no standing on a foreign repo, so

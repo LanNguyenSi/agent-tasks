@@ -721,13 +721,13 @@ it.each([false, true])("N-22 empty creation policy preserves historical project 
 
 // The repository check of PATCH on this router: GitHub stubbed at fetch, and each request recorded with the
 // number of transactions the application held open at that moment.
-function githubAnswers(status = 200) {
+function githubAnswers(status = 200, during?: () => Promise<unknown>) {
   let open = 0;
   const asked: { url: string; openTransactions: number }[] = [];
   // The application reads the admin's token on its own connection, so that a request made inside a transaction
   // reaches GitHub and is recorded here instead of waiting for the one connection the transaction holds.
   harness.db = store.connect();
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push({ url, openTransactions: open }); return new Response("{}", { status }); }));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push({ url, openTransactions: open }); await during?.(); return new Response("{}", { status }); }));
   const db = new Proxy(store.db, { get: (target, property) => {
     if (property === "$transaction") return async (...args: Parameters<typeof target.$transaction>) => {
       open++;
@@ -805,6 +805,35 @@ it.each([
     expect(asked).toHaveLength(requests);
   }
   expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
+});
+// What the create transaction refuses is read ahead of GitHub for a request that names the field, and checked
+// again under the lock. Without the field only the check under the lock runs, with the same answer.
+const unknownId = "99999999-9999-4999-8999-999999999999";
+it.each([
+  ["a foreign workflowId", { workflowId: unknownId }, { error: "bad_state" }],
+  ["an unknown dependsOn", { dependsOn: [unknownId] }, { error: "bad_state" }],
+  ["a taken externalRef", { externalRef: "old" }, { error: "conflict", message: "externalRef already exists" }],
+] as const)("selected single create refuses %s without asking GitHub, with and without deliverableRepo", async (_name, reference, answer) => {
+  await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+  const count = await store.db.task.count(); const { asked, db } = githubAnswers(500);
+  for (const field of [{ deliverableRepo: "acme/other" }, {}]) {
+    const response = await app(selected(), db).fetch(createRequest({ title: "Refused", ...reference, ...field }));
+    expect([response.status, await response.json()]).toEqual([409, answer]);
+  }
+  expect(asked).toEqual([]); expect(await store.db.task.count()).toBe(count);
+});
+it("selected import leaves the items it only skips out of the repository check, and never inserts one it left out", async () => {
+  await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+  // The stored task is deleted while GitHub answers, after its externalRef was read.
+  const { asked, db } = githubAnswers(200, () => store.db.task.deleteMany({ where: { projectId: f.projectId, externalRef: "old" } }));
+  const response = await app(selected(), db).fetch(createRequest({ tasks: [
+    { title: "Stored again", externalRef: "old", deliverableRepo: "acme/stored" },
+    { title: "First", externalRef: "twice", deliverableRepo: "acme/other" },
+    { title: "Repeat", externalRef: "twice", deliverableRepo: "acme/repeat" },
+  ] }, true));
+  expect(await response.json()).toMatchObject({ created: 1, skippedRefs: ["old", "twice"], failed: 0 });
+  expect(asked).toEqual([askedFor("acme/other")]);
+  expect(await store.db.task.count({ where: { projectId: f.projectId, externalRef: "old" } })).toBe(0);
 });
 it("selected import asks once per distinct repository, and nothing ahead of an unknown status", async () => {
   const refused = githubAnswers(404);

@@ -1,7 +1,7 @@
 /**
  * The HTTP answer for a repository link the acting human may not make, shared
- * by the routes that write `Project.githubRepo` or patch
- * `Task.deliverableRepo`.
+ * by the routes that write `Project.githubRepo` or `Task.deliverableRepo`
+ * (task create, import and PATCH).
  */
 import type { Context } from "hono";
 import type { AppVariables } from "../types/hono.js";

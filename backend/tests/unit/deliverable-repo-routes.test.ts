@@ -341,6 +341,14 @@ describe("create and import — deliverableRepo needs the admin's GitHub connect
   const importItems = (...repos: Array<string | undefined>) =>
     post("/import", { tasks: repos.map((deliverableRepo, i) => ({ title: `item ${i}`, deliverableRepo })) });
   const askedUrls = () => fetchMock.mock.calls.map(([url]) => String(url));
+  /** The project already holds tasks with these externalRefs. */
+  const storedRefs = (...refs: string[]) =>
+    prismaMocks.taskFindMany.mockImplementation(async ({ where }: { where: { externalRef?: { in: string[] } } }) =>
+      refs.filter((ref) => where.externalRef?.in.includes(ref)).map((externalRef) => ({ externalRef })),
+    );
+  afterEach(() => {
+    prismaMocks.taskFindMany.mockResolvedValue([]);
+  });
 
   describe.each([
     { route: "create", send: (repo: string) => post("", { title: "T", deliverableRepo: repo }) },
@@ -370,6 +378,41 @@ describe("create and import — deliverableRepo needs the admin's GitHub connect
     for (const [, init] of fetchMock.mock.calls) expect(init.headers.Authorization).toBe(`Bearer ${USER_TOKEN}`);
   });
 
+  it("import checks every spelling it stores: a look-alike letter does not share the ASCII name's check", async () => {
+    // U+212A, the Kelvin sign, lower-cases to "k".
+    const res = await importItems("\u212Aelvin/repo", "kelvin/repo");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "github_repo_invalid" });
+    expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+  });
+
+  const HIDDEN = "acme/hidden";
+  it.each([
+    {
+      skipped: "a repeat within the batch",
+      stored: [],
+      tasks: [{ title: "first", externalRef: "ref" }, { title: "repeat", externalRef: "ref", deliverableRepo: HIDDEN }],
+      status: 201,
+      created: 1,
+    },
+    {
+      skipped: "an externalRef already stored",
+      stored: ["ref"],
+      tasks: [{ title: "again", externalRef: "ref", deliverableRepo: HIDDEN }],
+      status: 200,
+      created: 0,
+    },
+  ])("import neither asks about nor inserts an item skipped as $skipped", async (row) => {
+    storedRefs(...row.stored);
+    answerGithub(500);
+    const res = await post("/import", { tasks: row.tasks });
+    expect(res.status).toBe(row.status);
+    expect(await res.json()).toMatchObject({ created: row.created, skippedRefs: ["ref"] });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The mocked insert accepts a taken externalRef, as when the stored task is deleted after the read.
+    expect(prismaMocks.taskCreate).toHaveBeenCalledTimes(row.created);
+  });
+
   it("import refuses the whole batch when a later repository is the unreadable one", async () => {
     fetchMock.mockImplementation(async (url: string) => new Response("{}", { status: url.endsWith("/acme/hidden") ? 404 : 200 }));
     const res = await importItems(FOREIGN_REPO, "acme/hidden");
@@ -387,7 +430,9 @@ describe("create and import — deliverableRepo needs the admin's GitHub connect
     { refusal: "an unknown status on import", path: "/import" as const, admin: true, item: { status: "bogus" }, status: 400 },
     { refusal: "an unknown dependsOn", path: "" as const, admin: true, item: { dependsOn: [UNKNOWN_ID] }, status: 400 },
     { refusal: "a foreign workflowId", path: "" as const, admin: true, item: { workflowId: UNKNOWN_ID }, status: 400 },
+    { refusal: "a taken externalRef", path: "" as const, admin: true, item: { externalRef: "ref" }, status: 409 },
   ])("asks GitHub nothing before refusing $refusal", async (row) => {
+    storedRefs("ref");
     answerGithub(404);
     accessMocks.isProjectAdmin.mockResolvedValue(row.admin);
     const item = { title: "T", deliverableRepo: FOREIGN_REPO, ...row.item };
@@ -400,8 +445,10 @@ describe("create and import — deliverableRepo needs the admin's GitHub connect
   it("creates and imports without the field for an admin with no connection, asking nobody", async () => {
     connect(null);
     answerGithub(404);
-    expect((await post("", { title: "T" })).status).toBe(201);
-    expect((await importItems(undefined, undefined)).status).toBe(201);
+    // A request without the field does not depend on reading the stored externalRefs.
+    prismaMocks.taskFindMany.mockRejectedValue(new Error("stored externalRefs unreadable"));
+    expect((await post("", { title: "T", externalRef: "a" })).status).toBe(201);
+    expect((await post("/import", { tasks: [{ title: "b", externalRef: "b" }, { title: "c" }] })).status).toBe(201);
     expect(prismaMocks.taskCreate).toHaveBeenCalledTimes(3);
     expect(fetchMock).not.toHaveBeenCalled();
   });
