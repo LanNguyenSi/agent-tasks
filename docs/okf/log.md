@@ -1,3 +1,5 @@
+- 2026-12-31T10:54:35Z, Re-verified the docs that cite routes/tasks.ts; only a comment changed there
+
 - 2026-12-31T10:25:53Z, Re-stamped the docs whose sources changed with the repository check on task creation; claims re-verified in the change and its review.
 
 - 2026-12-31T09:59:12Z, Re-stamped the docs whose sources changed with the shared review-lock texts of enrolled tasks; claims re-verified in the change and its review.
