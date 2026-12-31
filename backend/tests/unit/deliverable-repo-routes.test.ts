@@ -5,6 +5,7 @@
  * Covers all five prUrl write paths (task_finish, submit_pr, PATCH
  * agent+human lanes, pull_requests_create), the create-time authoring
  * surface + validation, the human-project-admin-only PATCH authorization,
+ * the GitHub access check of create, import and PATCH,
  * merge-automation refusal wiring across every performPrMerge caller, and
  * the ciGreen/prMerged v1 skip semantics.
  *
@@ -146,6 +147,40 @@ const HOME_REPO = "acme/thing";
 const FOREIGN_REPO = "foreign-org/foreign-repo";
 const FOREIGN_PR_URL = `https://github.com/${FOREIGN_REPO}/pull/9`;
 
+const USER_TOKEN = "gho_tokenOfTheActingUser0123";
+// GitHub is stubbed at fetch, so the real access service runs.
+const fetchMock = vi.fn();
+const answerGithub = (status: number) => fetchMock.mockImplementation(async () => new Response("{}", { status }));
+
+/** Only the acting human's row holds a GitHub connection. */
+function connect(token: string | null) {
+  prismaMocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    ({ name: "Human", githubAccessToken: where.id === (HUMAN as { userId: string }).userId ? token : null }),
+  );
+}
+
+/** For each test of the calling block: a connected acting human and a GitHub that reads every repository. */
+function stubGithub() {
+  beforeEach(() => {
+    answerGithub(200);
+    vi.stubGlobal("fetch", fetchMock);
+    connect(USER_TOKEN);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    prismaMocks.userFindUnique.mockResolvedValue({ name: "Human" });
+  });
+}
+
+/** Every answer of the repository check, for each route that sets the field. */
+const REPO_REFUSALS = [
+  { connection: "no token", token: null, github: 200, repo: FOREIGN_REPO, status: 403, error: "github_not_connected", requests: 0 },
+  { connection: "a rejected token", token: USER_TOKEN, github: 401, repo: FOREIGN_REPO, status: 403, error: "github_not_connected", requests: 1 },
+  { connection: "an invalid name", token: USER_TOKEN, github: 200, repo: "acme/..", status: 400, error: "github_repo_invalid", requests: 0 },
+  { connection: "an unreadable repository", token: USER_TOKEN, github: 404, repo: FOREIGN_REPO, status: 422, error: "github_repo_unreadable", requests: 1 },
+  { connection: "GitHub unavailable", token: USER_TOKEN, github: 500, repo: FOREIGN_REPO, status: 502, error: "github_unavailable", requests: 1 },
+];
+
 const baseProject = {
   id: PROJECT_ID,
   name: "Agent Tasks",
@@ -213,6 +248,8 @@ beforeEach(() => {
 // ── task_create: deliverableRepo validation + authoring ─────────────────────
 
 describe("POST /projects/:projectId/tasks — deliverableRepo", () => {
+  stubGithub();
+
   async function postCreate(body: Record<string, unknown>) {
     return makeApp(AGENT).request(`/projects/${PROJECT_ID}/tasks`, {
       method: "POST",
@@ -238,6 +275,9 @@ describe("POST /projects/:projectId/tasks — deliverableRepo", () => {
     });
     expect(res.status).toBe(201);
     expect(accessMocks.isProjectAdmin).toHaveBeenCalledWith(HUMAN, PROJECT_ID);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]![0]).toBe(`https://api.github.com/repos/${FOREIGN_REPO}`);
+    expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe(`Bearer ${USER_TOKEN}`);
     expect(prismaMocks.taskCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ deliverableRepo: FOREIGN_REPO }) }),
     );
@@ -287,30 +327,137 @@ describe("POST /projects/:projectId/tasks — deliverableRepo", () => {
   });
 });
 
+// ── create and import: the admin's own GitHub connection ───────────────────
+
+describe("create and import — deliverableRepo needs the admin's GitHub connection", () => {
+  stubGithub();
+
+  const post = (path: "" | "/import", body: Record<string, unknown>) =>
+    makeApp(HUMAN).request(`/projects/${PROJECT_ID}/tasks${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const importItems = (...repos: Array<string | undefined>) =>
+    post("/import", { tasks: repos.map((deliverableRepo, i) => ({ title: `item ${i}`, deliverableRepo })) });
+  const askedUrls = () => fetchMock.mock.calls.map(([url]) => String(url));
+  /** The project already holds tasks with these externalRefs. */
+  const storedRefs = (...refs: string[]) =>
+    prismaMocks.taskFindMany.mockImplementation(async ({ where }: { where: { externalRef?: { in: string[] } } }) =>
+      refs.filter((ref) => where.externalRef?.in.includes(ref)).map((externalRef) => ({ externalRef })),
+    );
+  afterEach(() => {
+    prismaMocks.taskFindMany.mockResolvedValue([]);
+  });
+
+  describe.each([
+    { route: "create", send: (repo: string) => post("", { title: "T", deliverableRepo: repo }) },
+    { route: "import", send: (repo: string) => importItems(undefined, repo) },
+  ])("$route", ({ send }) => {
+    it.each(REPO_REFUSALS)("refuses with $connection: $status $error, nothing created", async (row) => {
+      connect(row.token);
+      answerGithub(row.github);
+      const res = await send(row.repo);
+      expect(res.status).toBe(row.status);
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe(row.error);
+      if (row.error === "github_repo_invalid") expect(body.message).toMatch(/^deliverableRepo /);
+      expect(fetchMock).toHaveBeenCalledTimes(row.requests);
+      expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+      expect(logAuditEventMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("import asks once per distinct repository, whatever its spelling, with the admin's token", async () => {
+    const res = await importItems(FOREIGN_REPO, "Foreign-Org/Foreign-Repo", undefined, HOME_REPO, FOREIGN_REPO);
+    expect(res.status).toBe(201);
+    expect(prismaMocks.taskCreate).toHaveBeenCalledTimes(5);
+    expect(askedUrls().map((url) => url.toLowerCase())).toEqual(
+      [FOREIGN_REPO, HOME_REPO].map((repo) => `https://api.github.com/repos/${repo}`),
+    );
+    for (const [, init] of fetchMock.mock.calls) expect(init.headers.Authorization).toBe(`Bearer ${USER_TOKEN}`);
+  });
+
+  it("import checks every spelling it stores: a look-alike letter does not share the ASCII name's check", async () => {
+    // U+212A, the Kelvin sign, lower-cases to "k".
+    const res = await importItems("\u212Aelvin/repo", "kelvin/repo");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "github_repo_invalid" });
+    expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+  });
+
+  const HIDDEN = "acme/hidden";
+  it.each([
+    {
+      skipped: "a repeat within the batch",
+      stored: [],
+      tasks: [{ title: "first", externalRef: "ref" }, { title: "repeat", externalRef: "ref", deliverableRepo: HIDDEN }],
+      status: 201,
+      created: 1,
+    },
+    {
+      skipped: "an externalRef already stored",
+      stored: ["ref"],
+      tasks: [{ title: "again", externalRef: "ref", deliverableRepo: HIDDEN }],
+      status: 200,
+      created: 0,
+    },
+  ])("import neither asks about nor inserts an item skipped as $skipped", async (row) => {
+    storedRefs(...row.stored);
+    answerGithub(500);
+    const res = await post("/import", { tasks: row.tasks });
+    expect(res.status).toBe(row.status);
+    expect(await res.json()).toMatchObject({ created: row.created, skippedRefs: ["ref"] });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The mocked insert accepts a taken externalRef, as when the stored task is deleted after the read.
+    expect(prismaMocks.taskCreate).toHaveBeenCalledTimes(row.created);
+  });
+
+  it("import refuses the whole batch when a later repository is the unreadable one", async () => {
+    fetchMock.mockImplementation(async (url: string) => new Response("{}", { status: url.endsWith("/acme/hidden") ? 404 : 200 }));
+    const res = await importItems(FOREIGN_REPO, "acme/hidden");
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ error: "github_repo_unreadable", message: "Your GitHub account cannot read acme/hidden" });
+    expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+    expect(logAuditEventMock).not.toHaveBeenCalled();
+  });
+
+  const UNKNOWN_ID = "99999999-9999-4999-8999-999999999999";
+  it.each([
+    { refusal: "a non-admin's create", path: "" as const, admin: false, item: {}, status: 403 },
+    { refusal: "a non-admin's import", path: "/import" as const, admin: false, item: {}, status: 403 },
+    { refusal: "an unknown status on create", path: "" as const, admin: true, item: { status: "bogus" }, status: 400 },
+    { refusal: "an unknown status on import", path: "/import" as const, admin: true, item: { status: "bogus" }, status: 400 },
+    { refusal: "an unknown dependsOn", path: "" as const, admin: true, item: { dependsOn: [UNKNOWN_ID] }, status: 400 },
+    { refusal: "a foreign workflowId", path: "" as const, admin: true, item: { workflowId: UNKNOWN_ID }, status: 400 },
+    { refusal: "a taken externalRef", path: "" as const, admin: true, item: { externalRef: "ref" }, status: 409 },
+  ])("asks GitHub nothing before refusing $refusal", async (row) => {
+    storedRefs("ref");
+    answerGithub(404);
+    accessMocks.isProjectAdmin.mockResolvedValue(row.admin);
+    const item = { title: "T", deliverableRepo: FOREIGN_REPO, ...row.item };
+    const res = await post(row.path, row.path === "" ? item : { tasks: [item] });
+    expect(res.status).toBe(row.status);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(prismaMocks.taskCreate).not.toHaveBeenCalled();
+  });
+
+  it("creates and imports without the field for an admin with no connection, asking nobody", async () => {
+    connect(null);
+    answerGithub(404);
+    // A request without the field does not depend on reading the stored externalRefs.
+    prismaMocks.taskFindMany.mockRejectedValue(new Error("stored externalRefs unreadable"));
+    expect((await post("", { title: "T", externalRef: "a" })).status).toBe(201);
+    expect((await post("/import", { tasks: [{ title: "b", externalRef: "b" }, { title: "c" }] })).status).toBe(201);
+    expect(prismaMocks.taskCreate).toHaveBeenCalledTimes(3);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 // ── PATCH /tasks/:id — authoring authorization + the confirmed hole ─────────
 
 describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
-  const USER_TOKEN = "gho_tokenOfTheActingUser0123";
-  // GitHub is stubbed at fetch, so the real access service runs.
-  const fetchMock = vi.fn();
-
-  beforeEach(() => {
-    fetchMock.mockImplementation(async () => new Response("{}", { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    connect(USER_TOKEN);
-  });
-
-  // Only the acting human's row holds a GitHub connection.
-  function connect(token: string | null) {
-    prismaMocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      ({ name: "Human", githubAccessToken: where.id === (HUMAN as { userId: string }).userId ? token : null }),
-    );
-  }
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    prismaMocks.userFindUnique.mockResolvedValue({ name: "Human" });
-  });
+  stubGithub();
 
   async function patchAsHuman(body: Record<string, unknown>, stored: string | null = null) {
     prismaMocks.taskFindUnique.mockResolvedValue({ ...baseTask, deliverableRepo: stored, project: baseProject });
@@ -321,15 +468,9 @@ describe("PATCH /tasks/:id — deliverableRepo authoring", () => {
     });
   }
 
-  it.each([
-    { connection: "no token", token: null, github: 200, repo: FOREIGN_REPO, status: 403, error: "github_not_connected", requests: 0 },
-    { connection: "a rejected token", token: USER_TOKEN, github: 401, repo: FOREIGN_REPO, status: 403, error: "github_not_connected", requests: 1 },
-    { connection: "an invalid name", token: USER_TOKEN, github: 200, repo: "acme/..", status: 400, error: "github_repo_invalid", requests: 0 },
-    { connection: "an unreadable repository", token: USER_TOKEN, github: 404, repo: FOREIGN_REPO, status: 422, error: "github_repo_unreadable", requests: 1 },
-    { connection: "GitHub unavailable", token: USER_TOKEN, github: 500, repo: FOREIGN_REPO, status: 502, error: "github_unavailable", requests: 1 },
-  ])("refuses a new value with $connection: $status $error, nothing written", async (row) => {
+  it.each(REPO_REFUSALS)("refuses a new value with $connection: $status $error, nothing written", async (row) => {
     connect(row.token);
-    fetchMock.mockImplementation(async () => new Response("{}", { status: row.github }));
+    answerGithub(row.github);
     const res = await patchAsHuman({ deliverableRepo: row.repo, result: "kept out too" });
     expect(res.status).toBe(row.status);
     const body = (await res.json()) as { error: string; message: string };

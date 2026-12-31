@@ -191,23 +191,25 @@ it("a stored answer sent in place of a write conflict carries no Retry-After", a
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
   const first = await app().fetch(request({ status: "in_progress" }));
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
-  await store.db.$executeRawUnsafe("CREATE FUNCTION undo_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$");
-  onTestFinished(async () => { await store.db.$executeRawUnsafe("DROP FUNCTION undo_task_update() CASCADE"); });
-  await store.db.$executeRawUnsafe(`CREATE TRIGGER undo_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${f.taskId}') EXECUTE FUNCTION undo_task_update()`);
+  await failTaskUpdates();
   const conflict = await app().fetch(request({ status: "in_progress" }, "transition", token, "another"));
   expect([conflict.status, conflict.headers.get("Retry-After")]).toEqual([409, "1"]);
   vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
   const response = await app().fetch(request({ status: "in_progress" }));
   expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([200, null, await first.json()]);
 });
-it("a work start whose key another request used since its lookup stays refused and claims nothing", async () => {
+// The refusal is the start's own, not the second lookup's conflict, and keeps its wait.
+it.each<[string, () => Promise<void>, string | null, Record<string, unknown>]>([
+  ["by its own check", async () => {}, null, { error: "conflict", message: "Task state changed before the request completed" }],
+  ["by a write conflict", failTaskUpdates, "1", expect.objectContaining({ error: "claim_write_conflict" })],
+])("a work start refused %s, under a key another request used since its lookup, stays refused and claims nothing", async (_name, arrange, retryAfter, refusal) => {
   // The claimant's return is stored under the key.
   expect((await app().fetch(request({ status: "open" }))).status).toBe(200);
+  await arrange();
   const before = await snapshot();
   vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
   const response = await app().fetch(request({ status: "in_progress" }));
-  // The start's own refusal, not the lookup's conflict.
-  expect([response.status, await response.json()]).toEqual([409, { error: "conflict", message: "Task state changed before the request completed" }]);
+  expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([409, retryAfter, refusal]);
   // The start's gate events are written ahead of the claim write, as on /start; the claim itself is rolled back.
   const after = await snapshot();
   expect([after.task, after.binding, after.operations]).toEqual([before.task, before.binding, before.operations]);
@@ -296,6 +298,12 @@ it("an agent ends a task from the initial state only with the work claim", async
   }
   expect(await snapshot()).toEqual(before);
 });
+/** Until the test ends, every update of its task row loses to another writer. */
+async function failTaskUpdates() {
+  await store.db.$executeRawUnsafe("CREATE FUNCTION undo_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$");
+  onTestFinished(async () => { await store.db.$executeRawUnsafe("DROP FUNCTION undo_task_update() CASCADE"); });
+  await store.db.$executeRawUnsafe(`CREATE TRIGGER undo_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${f.taskId}') EXECUTE FUNCTION undo_task_update()`);
+}
 /** The direct route's unlocked read of the task answers `stale`; every write and every locked read sees the row. */
 function staleRead(stale: Record<string, unknown>) {
   const task = new Proxy(store.db.task, { get: (target, property) => property === "findUnique"
@@ -719,7 +727,28 @@ it.each([false, true])("N-22 empty creation policy preserves historical project 
   const body = await response.json() as { task: { id: string } }; expect(await store.db.groundingCohort.findUnique({ where: { taskId: body.task.id } })).toBeNull();
 });
 
+// The repository check of PATCH on this router: GitHub stubbed at fetch, and each request recorded with the
+// number of transactions the application held open at that moment.
+function githubAnswers(status = 200, during?: () => Promise<unknown>) {
+  let open = 0;
+  const asked: { url: string; openTransactions: number }[] = [];
+  // The application reads the admin's token on its own connection, so that a request made inside a transaction
+  // reaches GitHub and is recorded here instead of waiting for the one connection the transaction holds.
+  harness.db = store.connect();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push({ url, openTransactions: open }); await during?.(); return new Response("{}", { status }); }));
+  const db = new Proxy(store.db, { get: (target, property) => {
+    if (property === "$transaction") return async (...args: Parameters<typeof target.$transaction>) => {
+      open++;
+      try { return await target.$transaction(...args); } finally { open--; }
+    };
+    const value = Reflect.get(target, property);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  return { asked, db };
+}
+const askedFor = (repo: string) => ({ url: `https://api.github.com/repos/${repo}`, openTransactions: 0 });
 it("selected initial creation retains signals, override audit, confidence settings and import response", async () => {
+  githubAnswers();
   await store.db.project.update({ where: { id: f.projectId }, data: { confidenceThreshold: 88, enforcementMode: "WARN" } });
   const response = await app(selected()).fetch(createRequest({ title: "Initial", deliverableRepo: "acme/other" })); expect(response.status).toBe(201);
   const result = await response.json() as { task: { id: string }; confidence: { threshold: number } }; expect(result.confidence.threshold).toBe(88);
@@ -760,23 +789,88 @@ it.each(["team HUMAN_MEMBER", "team ADMIN"] as const)("selected creation with a 
   expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
 });
 it.each(["team ADMIN", "PROJECT_ADMIN"] as const)("selected creation naming deliverableRepo succeeds for %s, single and import, with the override audited", async caller => {
-  const auth = await asCaller(caller);
-  const single = await app(selected()).fetch(createRequest({ title: "Allowed", deliverableRepo: "acme/other" }, false, auth)); expect(single.status).toBe(201);
+  const auth = await asCaller(caller); const { asked, db } = githubAnswers();
+  const single = await app(selected(), db).fetch(createRequest({ title: "Allowed", deliverableRepo: "acme/other" }, false, auth)); expect(single.status).toBe(201);
   const created = await single.json() as { task: { id: string } };
   expect(await store.db.task.findUniqueOrThrow({ where: { id: created.task.id } })).toMatchObject({ deliverableRepo: "acme/other" });
-  const imported = await app(selected()).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/imported" }] }, true, auth));
+  const imported = await app(selected(), db).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/imported" }] }, true, auth));
+  expect(asked).toEqual([askedFor("acme/other"), askedFor("acme/imported")]);
   expect(imported.status).toBe(201); const importedBody = await imported.json() as { created: number; failed: number; ids: { id: string }[] }; expect(importedBody).toMatchObject({ created: 2, failed: 0 });
   const rows = await store.db.auditLog.findMany({ where: { action: "task.deliverable_repo_set", taskId: { in: [created.task.id, ...importedBody.ids.map(row => row.id)] } }, orderBy: { createdAt: "asc" } });
   expect(rows).toMatchObject([{ payload: { deliverableRepo: "acme/other", via: "create" } }, { payload: { deliverableRepo: "acme/imported", via: "batch_import" } }]);
 });
+it.each([
+  ["an unreadable repository", "test-only", 422, "github_repo_unreadable", 1],
+  ["no GitHub connection", null, 403, "github_not_connected", 0],
+] as const)("selected creation refuses an admin's deliverableRepo with %s, single and import, with nothing created", async (_name, stored, status, error, requests) => {
+  await store.db.user.update({ where: { id: ids.user }, data: { githubAccessToken: stored } });
+  onTestFinished(async () => { await store.db.user.update({ where: { id: ids.user }, data: { githubAccessToken: "test-only" } }); });
+  const count = await store.db.task.count(); const audits = await store.db.auditLog.count();
+  for (const call of [createRequest({ title: "Refused", deliverableRepo: "acme/other" }), createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/other" }] }, true)]) {
+    const { asked, db } = githubAnswers(404);
+    const response = await app(selected(), db).fetch(call);
+    expect([response.status, (await response.json() as { error: string }).error]).toEqual([status, error]);
+    expect(asked).toHaveLength(requests);
+  }
+  expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
+});
+// What the create transaction refuses is read ahead of GitHub for a request that names the field, and checked
+// again under the lock. Without the field only the check under the lock runs, with the same answer.
+const unknownId = "99999999-9999-4999-8999-999999999999";
+it.each([
+  ["a foreign workflowId", { workflowId: unknownId }, { error: "bad_state" }],
+  ["an unknown dependsOn", { dependsOn: [unknownId] }, { error: "bad_state" }],
+  ["a taken externalRef", { externalRef: "old" }, { error: "conflict", message: "externalRef already exists" }],
+] as const)("selected single create refuses %s without asking GitHub, with and without deliverableRepo", async (_name, reference, answer) => {
+  await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+  const count = await store.db.task.count(); const { asked, db } = githubAnswers(500);
+  for (const field of [{ deliverableRepo: "acme/other" }, {}]) {
+    const response = await app(selected(), db).fetch(createRequest({ title: "Refused", ...reference, ...field }));
+    expect([response.status, await response.json()]).toEqual([409, answer]);
+  }
+  expect(asked).toEqual([]); expect(await store.db.task.count()).toBe(count);
+});
+it("selected single create leaves a taken externalRef uninserted when the stored task is gone by the create", async () => {
+  await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+  const { asked, db } = githubAnswers(500);
+  // The stored task is deleted right after its externalRef was read, ahead of the create transaction.
+  const deleting = new Proxy(db, { get: (target, property) => property !== "task" ? Reflect.get(target, property) : new Proxy(store.db.task, { get: (tasks, method) => method !== "findMany" ? Reflect.get(tasks, method)
+    : async (args: Parameters<typeof tasks.findMany>[0]) => { const rows = await tasks.findMany(args); await store.db.task.deleteMany({ where: { projectId: f.projectId, externalRef: "old" } }); return rows; } }) });
+  const response = await app(selected(), deleting).fetch(createRequest({ title: "Again", externalRef: "old", deliverableRepo: "acme/other" }));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([409, "conflict"]);
+  expect(asked).toEqual([]);
+  expect(await store.db.task.count({ where: { projectId: f.projectId, externalRef: "old" } })).toBe(0);
+});
+it("selected import leaves the items it only skips out of the repository check, and never inserts one it left out", async () => {
+  await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+  // The stored task is deleted while GitHub answers, after its externalRef was read.
+  const { asked, db } = githubAnswers(200, () => store.db.task.deleteMany({ where: { projectId: f.projectId, externalRef: "old" } }));
+  const response = await app(selected(), db).fetch(createRequest({ tasks: [
+    { title: "Stored again", externalRef: "old", deliverableRepo: "acme/stored" },
+    { title: "First", externalRef: "twice", deliverableRepo: "acme/other" },
+    { title: "Repeat", externalRef: "twice", deliverableRepo: "acme/repeat" },
+  ] }, true));
+  expect(await response.json()).toMatchObject({ created: 1, skippedRefs: ["old", "twice"], failed: 0 });
+  expect(asked).toEqual([askedFor("acme/other")]);
+  expect(await store.db.task.count({ where: { projectId: f.projectId, externalRef: "old" } })).toBe(0);
+});
+it("selected import asks once per distinct repository, and nothing ahead of an unknown status", async () => {
+  const refused = githubAnswers(404);
+  const unknown = await app(selected(), refused.db).fetch(createRequest({ tasks: [{ title: "Unknown", status: "bogus", deliverableRepo: "acme/other" }] }, true));
+  expect(unknown.status).toBe(400); expect(refused.asked).toEqual([]);
+  const { asked, db } = githubAnswers();
+  const imported = await app(selected(), db).fetch(createRequest({ tasks: ["acme/other", "acme/other", "acme/second"].map(deliverableRepo => ({ title: "Item", deliverableRepo })) }, true));
+  expect(await imported.json()).toMatchObject({ created: 3, failed: 0 });
+  expect(asked).toEqual([askedFor("acme/other"), askedFor("acme/second")]);
+});
 it("selected creation without deliverableRepo is unchanged for the agent token and a plain member", async () => {
-  const audits = await deliverableAudits();
+  const audits = await deliverableAudits(); const { asked } = githubAnswers();
   for (const caller of ["agent token", "team HUMAN_MEMBER"] as const) {
     const auth = await asCaller(caller);
     expect((await app(selected()).fetch(createRequest({ title: `Plain ${caller}` }, false, auth))).status).toBe(201);
     expect((await app(selected()).fetch(createRequest({ tasks: [{ title: `Plain import ${caller}` }] }, true, auth))).status).toBe(201);
   }
-  expect(await deliverableAudits()).toBe(audits);
+  expect(await deliverableAudits()).toBe(audits); expect(asked).toEqual([]);
 });
 
 it("N-07 agent reclassify changes display metadata without removing stored protection", async () => {
@@ -897,6 +991,7 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
 // The admin check on deliverableRepo is a separate read under the lock: demoting the team ADMIN to a member while the
 // create waits keeps the write grant, so only that check can refuse it.
 it("queued create naming deliverableRepo rechecks a demoted admin under the lock and keeps the refusal text", async () => {
+  githubAnswers();
   const response = await queuedAuthority("create-deliverable", "team-demote");
   expect(await response.json()).toEqual({ error: "forbidden", message: "Only project admins may set deliverableRepo" });
 }, 20000);

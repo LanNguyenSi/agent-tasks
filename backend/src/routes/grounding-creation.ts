@@ -1,10 +1,10 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { zValidate } from "../lib/z-validate.js";
-import { type Signal, type PrismaClient } from "@prisma/client";
+import { type Signal, type Prisma, type PrismaClient } from "@prisma/client";
 import type { AppVariables } from "../types/hono.js";
 import { maybeDeliverSignalWebhooks } from "../services/signal.js";
-import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, importTaskSchema } from "./tasks.js";
+import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, deliverableReposRefusal, importTaskSchema, takenExternalRefs } from "./tasks.js";
 import { hasProjectAccess, hasProjectRole } from "../services/team-access.js";
 import { forbidden } from "../middleware/error.js";
 import { GroundingAccessError, groundingAuthority, groundingWorkflow, unavailable } from "../services/grounding-context.js";
@@ -67,6 +67,26 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           if (statusError) throw new z.ZodError(statusError.issues.map(issue => ({ ...issue, path: [...(batch ? ["tasks", index] : []), ...issue.path] })));
         }
         if (actor.type === "agent" && items.some(item => item.status !== undefined && item.status !== "backlog")) return c.json({ error: "backlog_routing_enforced", message: "Agent-created tasks must enter backlog." }, 400);
+        const checkReferences = async (client: Prisma.TransactionClient, body: z.infer<typeof createTaskSchema>) => {
+          if (body.workflowId && !await client.workflow.findFirst({ where: { id: body.workflowId, projectId: selection.projectId } })) throw new GroundingAccessError("bad_state", 409);
+          if (body.dependsOn?.length && await client.task.count({ where: { id: { in: [...new Set(body.dependsOn)] }, projectId: selection.projectId } }) !== new Set(body.dependsOn).size) throw new GroundingAccessError("bad_state", 409);
+        };
+        // The legacy creator's repository check, here ahead of the create transactions: no lock is held while
+        // GitHub answers. What a transaction would refuse or skip on a plain read is read first, so GitHub is not
+        // asked for it, and checked again under the lock. Only a single create carries references.
+        const single = items[0] as z.infer<typeof createTaskSchema>;
+        if (!batch && single.deliverableRepo !== undefined) await checkReferences(db, single);
+        const taken = await takenExternalRefs(db, selection.projectId, items);
+        if (!batch && taken.size > 0) return c.json({ error: "conflict", message: "externalRef already exists" }, 409);
+        const refs = new Set<string>();
+        const inserted = items.filter(({ externalRef }) => {
+          if (!externalRef) return true;
+          if (taken.has(externalRef) || refs.has(externalRef)) return false;
+          refs.add(externalRef);
+          return true;
+        });
+        const repoRefusal = await deliverableReposRefusal(c, actor.userId, inserted);
+        if (repoRefusal) return repoRefusal;
         const create = async (body: z.infer<typeof createTaskSchema>) => {
           const committed = await groundingTransaction(db, async tx => {
           await lockGroundingProjects(tx, [selection.projectId]);
@@ -75,8 +95,7 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           const project = await tx.project.findUniqueOrThrow({ where: { id: selection.projectId } });
           // A transaction-local provisional row supplies the exact same workflow resolver as completion.
           // Rejection rolls it back, including dependencies and the externalRef key.
-          if (body.workflowId && !await tx.workflow.findFirst({ where: { id: body.workflowId, projectId: project.id } })) throw new GroundingAccessError("bad_state", 409);
-          if (body.dependsOn?.length && await tx.task.count({ where: { id: { in: [...new Set(body.dependsOn)] }, projectId: project.id } }) !== new Set(body.dependsOn).size) throw new GroundingAccessError("bad_state", 409);
+          await checkReferences(tx, body);
           if (body.externalRef && await tx.task.findUnique({ where: { projectId_externalRef: { projectId: project.id, externalRef: body.externalRef } } })) return null;
           // No explicit status: the effective definition's initial state, read on the same
           // transaction as the state check below, so a workflow that does not start at `open`
@@ -113,7 +132,8 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           return { task: committed.task, confidence: committed.confidence };
         };
         if (!batch) { const created = await create(items[0]!); return created ? c.json(created, 201) : c.json({ error: "conflict", message: "externalRef already exists" }, 409); }
-        const seen = new Set<string>(); const skipped: string[] = []; const created: { index: number; id: string }[] = []; const errors: { index: number; error: string }[] = [];
+        // A stored externalRef was left out of the repository check, so it is never inserted, even if that task is gone by now.
+        const seen = new Set<string>(taken); const skipped: string[] = []; const created: { index: number; id: string }[] = []; const errors: { index: number; error: string }[] = [];
         for (let index = 0; index < items.length; index++) {
           const body = items[index]!;
           if (body.externalRef && seen.has(body.externalRef)) { skipped.push(body.externalRef); continue; }
