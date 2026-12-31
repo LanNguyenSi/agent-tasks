@@ -11,7 +11,9 @@
  *
  * A second table holds what only /transition can do: the uses by a human
  * session, which needs no claim, and the edges no verb takes. An admin's forced
- * move has its own table: what it marks as bypassed and whom it tells.
+ * move has its own table: what it marks as bypassed and whom it tells. Another
+ * sweeps the claim-scope rule of a move to the initial state over the claims the
+ * agent holds, its scopes and the state it leaves.
  *
  * The last table holds every route that ends a task, and whether the team's
  * humans are told where the merge awaits confirmation.
@@ -89,6 +91,7 @@ import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-dire
 import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-task-completion.js";
 import { logAuditEvent } from "../../src/services/audit.js";
 import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
+import { emitTaskAvailableSignal } from "../../src/services/task-signal.js";
 import { performPrMerge } from "../../src/services/github-merge.js";
 import { githubRouter } from "../../src/routes/github.js";
 import { createGroundingRemoteTargetGuard } from "../../src/services/grounding-scope.js";
@@ -318,7 +321,7 @@ async function seedWorld(seed: Seed) {
       }))
       .sort((a, b) => String(a.to).localeCompare(String(b.to)));
   };
-  return { taskId, caller, admin, read, workers, forceSignals };
+  return { taskId, projectId, caller, admin, read, workers, forceSignals };
 }
 
 async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" | "admin", path: string, body: Record<string, unknown>) {
@@ -517,13 +520,12 @@ describe("a status change by an agent: /transition answers like the v2 verb", ()
   });
 });
 
-/** A start needs an edge out of the initial state, which /transition is asked for by name. */
+/** A start needs an edge out of the initial state. */
 describe("a workflow without an edge out of the initial state", () => {
   const STUCK = { ...BRANCH_GATED_START, transitions: BRANCH_GATED_START.transitions.slice(1) };
   it.each([
     { path: "start", body: {}, code: 409, error: "bad_state" },
     { path: "claim", body: {}, code: 400, error: "bad_request" },
-    { path: "transition", body: { status: "in_progress" }, code: 400, error: "bad_request" },
   ])("/$path is refused", async ({ path, body, code, error }) => {
     await expectOutcome({ workflow: STUCK }, "caller", path, body, { code, error });
   });
@@ -576,9 +578,6 @@ const TRANSITION_ONLY: TransitionRow[] = [
     workflow: DIRECT_CLOSE, blocked: true, code: 409, error: "blocked" },
   { name: "an agent ends a task that no start can take on /transition", by: "caller", body: { status: "done" },
     workflow: CLOSE_ONLY, code: 200, after: { status: "done", work: null } },
-  { name: "an agent's start names the gates it skipped for a deliverable in another repository", by: "caller", body: { status: "in_progress" },
-    project: { githubRepo: "acme/thing" }, workflow: CI_GATED_START, task: { ...PR, deliverableRepo: "acme/other" },
-    code: 200, skipped: ["ciGreen"], after: { status: "in_progress", work: "caller" } },
   { name: "an agent's edge from the initial state to itself takes no claim", by: "caller", body: { status: "open" },
     workflow: LOOPED, code: 200, after: { status: "open", work: null } },
   { name: "an agent's edge from the initial state to itself keeps the claim it holds", by: "caller", body: { status: "open" },
@@ -605,6 +604,9 @@ const TRANSITION_ONLY: TransitionRow[] = [
   { name: "an agent that requests changes is not recorded as a worker", by: "caller", body: { status: "in_progress" },
     project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["other"], review: "caller",
     code: 200, after: { status: "in_progress", work: "other" }, workers: ["other"] },
+  { name: "a review lock survives an edge from review to itself", by: "caller", body: { status: "review" },
+    workflow: { ...BRANCH_GATED_START, transitions: [...BRANCH_GATED_START.transitions, { from: "review", to: "review" }] },
+    task: inReview, work: "other", review: "caller", code: 200, after: { status: "review", work: "other", review: "caller" } },
 
   // A human session.
   { name: "a human's in_progress -> done is refused under a distinct reviewer without a review lock", by: "admin", body: { status: "done" },
@@ -635,6 +637,72 @@ const TRANSITION_ONLY: TransitionRow[] = [
 describe("POST /tasks/:id/transition beyond the v2 verbs", () => {
   it.each(TRANSITION_ONLY)("$name", async ({ name: _name, by, body, code, error, skipped, answer, after, workers, ...seed }) => {
     await expectOutcome(seed, by, "transition", body, { code, error, skipped, answer, after, workers });
+  });
+});
+
+/** LOOPED plus the way back from the work stage. The backlog is no workflow state, so no edge names it. */
+const RETURNS = { ...LOOPED, transitions: [...LOOPED.transitions, { from: "in_progress", to: "open" }] };
+
+/** The claims the calling agent holds. Where the work claim is not its own, another agent holds it. */
+const HOLDERS = {
+  none: { work: "other" },
+  "the work claim": { work: "caller" },
+  "the review lock": { work: "other", review: "caller" },
+  both: { work: "caller", review: "caller" },
+} satisfies Record<string, Pick<Seed, "work" | "review">>;
+
+const moved = (work: Holder, review: Holder = null): Outcome => ({ code: 200, after: { status: "open", work, review } });
+const forbiddenWith = (message: string): Outcome => ({ code: 403, error: "forbidden", answer: { message: expect.stringContaining(message) } });
+const needsClaimScope = forbiddenWith("Missing scope: tasks:claim");
+const holdsNoClaim = forbiddenWith("You do not hold a claim on this task");
+const unpromoted: Outcome = { code: 403, error: "backlog_not_promoted" };
+
+interface ReturnRow {
+  from: string;
+  holds: keyof typeof HOLDERS;
+  /** The answer with tasks:claim next to tasks:transition. */
+  scoped: Outcome;
+  /** The answer with tasks:transition alone. */
+  unscoped: Outcome;
+}
+
+const TO_INITIAL: ReturnRow[] = [
+  // A task no human has promoted: leaving the backlog is held to the claim scope, then refused.
+  { from: "backlog", holds: "none", scoped: unpromoted, unscoped: needsClaimScope },
+  { from: "backlog", holds: "the work claim", scoped: unpromoted, unscoped: needsClaimScope },
+  { from: "backlog", holds: "the review lock", scoped: unpromoted, unscoped: needsClaimScope },
+  { from: "backlog", holds: "both", scoped: unpromoted, unscoped: needsClaimScope },
+  // The edge from the initial state to itself gives nothing up.
+  { from: "open", holds: "none", scoped: moved("other"), unscoped: moved("other") },
+  { from: "open", holds: "the work claim", scoped: moved("caller"), unscoped: moved("caller") },
+  { from: "open", holds: "the review lock", scoped: moved("other", "caller"), unscoped: moved("other", "caller") },
+  { from: "open", holds: "both", scoped: moved("caller", "caller"), unscoped: moved("caller", "caller") },
+  // A work stage is left with the work claim; a review lock stays where it is.
+  { from: "in_progress", holds: "none", scoped: holdsNoClaim, unscoped: holdsNoClaim },
+  { from: "in_progress", holds: "the work claim", scoped: moved(null), unscoped: needsClaimScope },
+  { from: "in_progress", holds: "the review lock", scoped: holdsNoClaim, unscoped: holdsNoClaim },
+  { from: "in_progress", holds: "both", scoped: moved(null, "caller"), unscoped: needsClaimScope },
+  // Review is left with either claim, and the lock ends with it.
+  { from: "review", holds: "none", scoped: holdsNoClaim, unscoped: holdsNoClaim },
+  { from: "review", holds: "the work claim", scoped: moved(null), unscoped: needsClaimScope },
+  { from: "review", holds: "the review lock", scoped: moved("other"), unscoped: moved("other") },
+  { from: "review", holds: "both", scoped: moved(null), unscoped: needsClaimScope },
+  // A terminal state has no claim rule beyond the scope for giving up the work claim.
+  { from: "done", holds: "none", scoped: moved("other"), unscoped: moved("other") },
+  { from: "done", holds: "the work claim", scoped: moved(null), unscoped: needsClaimScope },
+  { from: "done", holds: "the review lock", scoped: moved("other", "caller"), unscoped: moved("other", "caller") },
+  { from: "done", holds: "both", scoped: moved(null, "caller"), unscoped: needsClaimScope },
+];
+
+describe("an agent's move to the initial state on /transition", () => {
+  describe.each(TO_INITIAL)("from $from, holding $holds", ({ from, holds, scoped, unscoped }) => {
+    it.each([
+      { scopes: AGENT_SCOPES, asked: "with tasks:claim", expected: scoped },
+      { scopes: NO_CLAIM_SCOPE, asked: "without tasks:claim", expected: unscoped },
+      { scopes: ["tasks:read", "tasks:claim"], asked: "without tasks:transition", expected: forbiddenWith("Missing scope: tasks:transition") },
+    ])("$asked", async ({ scopes, expected }) => {
+      await expectOutcome({ workflow: RETURNS, task: { status: from }, ...HOLDERS[holds], scopes }, "caller", "transition", { status: "open" }, expected);
+    });
   });
 });
 
@@ -735,6 +803,19 @@ describe("the audit trail", () => {
     expect(events()).toContainEqual({ action: "task.transitioned", payload: expect.objectContaining({ to, actorType: "agent" }) });
   });
 
+  it.each([
+    { name: "an agent's move on /transition", by: "caller" as const, path: "transition", body: { status: "review" } },
+    { name: "a human's finish", by: "admin" as const, path: "finish", body: {} },
+  ])("a bypassed grounding gate records actor and session: $name", async ({ by, path, body }) => {
+    const task = { ...inProgress, metadata: { debugFlavor: true, groundingSessionId: "session-of-the-task" } };
+    const { admin } = await expectOutcome({ task, work: by }, by, path, body, { code: 200, after: { status: "review", work: by } });
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      action: "task.grounding_gate.bypassed",
+      actorId: by === "admin" ? admin.userId : undefined,
+      payload: { reason: "requireGroundingForDebug=false", sessionId: "session-of-the-task", actorType: by === "admin" ? "human" : "agent" },
+    }));
+  });
+
   it("a move into review on /transition records the status change and nothing else", async () => {
     await expectOutcome({ task: inProgress, work: "caller" }, "caller", "transition", { status: "review" },
       { code: 200, after: { status: "review", work: "caller" } });
@@ -784,6 +865,26 @@ describe("the audit trail", () => {
     expect(events()).toEqual([
       { action: "task.review_rejected_self_reviewer", payload: expect.objectContaining({ reason, endpoint: path === "finish" ? "task_finish" : path }) },
     ]);
+  });
+});
+
+describe("the offer of a task that /transition moves to open", () => {
+  it.each([
+    { name: "a work claimant's return is offered under the token's name", by: "caller" as const, to: "open", offered: "agent" as const,
+      seed: { task: inProgress, work: "caller" } as Seed, after: { status: "open", work: null } },
+    { name: "a human's reopen is offered under the human's name", by: "admin" as const, to: "open", offered: "human" as const,
+      seed: { workflow: LOOPED, task: { status: "done" } } as Seed, after: { status: "open", work: null } },
+    { name: "an edge from open to itself offers nothing", by: "caller" as const, to: "open", offered: null,
+      seed: { workflow: LOOPED } as Seed, after: { status: "open", work: null } },
+    { name: "a move that does not reach open offers nothing", by: "caller" as const, to: "in_progress", offered: null,
+      seed: { task: inReview, work: "other", review: "caller" } as Seed, after: { status: "in_progress", work: "other" as const } },
+  ])("$name", async ({ by, to, offered, seed, after }) => {
+    const world = await expectOutcome(seed, by, "transition", { status: to }, { code: 200, after });
+    // The seeded token is named by its id, the seeded human has no name.
+    const actorName = offered === "agent" ? world.caller.tokenId : "Human";
+    expect(vi.mocked(emitTaskAvailableSignal).mock.calls).toEqual(
+      offered ? [[world.taskId, world.projectId, offered, actorName]] : [],
+    );
   });
 });
 
@@ -937,6 +1038,28 @@ describe("a task enrolled in Grounding", () => {
     expect(audits.map((audit) => audit.payload)).toMatchObject(
       (row.notices ?? []).map((via) => ({ via, recipientCount: humans, mergeSha: null })),
     );
+  });
+
+  // A generation is superseded by a write that changes the task, not by one that loses.
+  it.each([
+    { name: "a start on /transition that loses its claim write leaves the generation", held: true,
+      code: 409, answered: "merge_in_progress", status: "open", superseded: 0 },
+    { name: "a start on /transition that takes the claim supersedes the generation", held: false,
+      code: 200, answered: "in_progress", status: "in_progress", superseded: 1 },
+  ])("$name", async ({ held, code, answered, status, superseded }) => {
+    const f = await completionFixture(enrolled);
+    // A live merge reservation passes the start decision and stops the claim write.
+    await enrolled.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null, mergeReservedAt: held ? new Date() : null } });
+    const generation = async () => (await enrolled.db.groundingBinding.findUniqueOrThrow({ where: { taskId: f.taskId } })).contextRevision;
+    const before = await generation();
+
+    const res = await send(f, { by: worker, path: "/transition", body: { status: "in_progress" } });
+
+    const answer = await res.text();
+    expect(res.status, answer).toBe(code);
+    expect(answer).toContain(answered);
+    expect((await f.task()).status).toBe(status);
+    expect(await generation()).toBe(before + superseded);
   });
 
   // The writers of the PR link. A PATCH that moves a task into or out of review

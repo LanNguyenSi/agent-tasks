@@ -8604,8 +8604,8 @@ taskRouter.post(
     //    stale review-claim until cleared elsewhere.
     //
     // 3. An agent that moves its own claimed task back to the initial state
-    //    (`isReturnByAgent` above, which also asked for the claim scope): clear the work-claim, as task_abandon does. A claim left on a task in
-    //    the initial state makes every later start answer 409.
+    //    (`isReturnByAgent`, which asked for the claim scope): clear the work-claim,
+    //    as task_abandon does. Left there, it makes every later start answer 409.
     //
     // 4. All other non-terminal transitions: leave both claims untouched.
     const isTerminal = isTerminalState(effectiveDef, status);
