@@ -641,7 +641,7 @@ it("R1-H1 distinct-reviewer governance permits a third-party merger with an exis
 const standaloneRefusals: Record<string, { status: 403 | 409; body: unknown }> = {
   scope: { status: 403, body: { error: "forbidden", message: "Token missing scope: github:pr_merge" } },
   project: { status: 403, body: { error: "forbidden", message: "No write access to this project" } },
-  "review-lock": { status: 403, body: { error: "forbidden", message: "Review approval is blocked: no review lock is held on this task" } },
+  "review-lock": { status: 403, body: { error: "forbidden", message: "This project requires a distinct reviewer, and nobody holds the review lock on this task. Take it with POST /tasks/:id/review/claim from an account or agent that did not work on the task, then send the request again." } },
   "self-merge": { status: 403, body: { error: "forbidden", message: "Self-merge is blocked: a distinct reviewer must merge" } },
   consent: { status: 403, body: { error: "forbidden", message: "The acting user (for an agent token, its creator) is not a team member with a connected GitHub account who allows agent PR merges (allowAgentPrMerge)" } },
   open: { status: 409, body: { error: "bad_state" } },

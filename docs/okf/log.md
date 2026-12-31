@@ -1,3 +1,5 @@
+- 2026-12-31T09:59:12Z, Re-stamped the docs whose sources changed with the shared review-lock texts of enrolled tasks; claims re-verified in the change and its review.
+
 - 2026-12-31T09:52:00Z, Re-stamped the docs whose sources changed with the one-call task start; claims re-verified in the change and its review.
 
 - 2026-12-30T08:42:38Z, a comment in `backend/src/services/review-gate.ts` was corrected; no statement of the docs depends on it. Re-stamped: backend.md, governance-merge.md.
