@@ -633,8 +633,18 @@ export interface StartResult {
   advanceTargets?: string[];
 }
 
-export async function taskStart(config: Config, taskId: string): Promise<StartResult> {
-  return request<StartResult>(config, `/api/tasks/${taskId}/start`, { method: "POST" });
+/** `branchName` goes with the start, so a workflow that requires a branch on
+ *  the start edge is met in this one call. The server keeps a branch the task
+ *  already has. Without it the request has no body. */
+export async function taskStart(
+  config: Config,
+  taskId: string,
+  branchName?: string,
+): Promise<StartResult> {
+  return request<StartResult>(config, `/api/tasks/${taskId}/start`, {
+    method: "POST",
+    ...(branchName === undefined ? {} : { body: JSON.stringify({ branchName }) }),
+  });
 }
 
 export type MergeMethod = "merge" | "squash" | "rebase";

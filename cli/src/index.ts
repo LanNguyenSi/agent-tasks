@@ -186,13 +186,17 @@ const tasks = program
 tasks
   .command("start <task-id>")
   .description("Begin work on a task (v2 — atomic claim + transition)")
+  .option(
+    "--branch <name>",
+    "Branch to record with the start, for a workflow that requires one to start (ignored when the task has a branch or is in review)",
+  )
   .option("--json", "JSON output")
   .option("--quiet", "Only task ID")
   .action(async (taskId, opts) => {
     const mode = getMode(opts);
     const config = loadConfig();
     const resolvedId = await resolveTaskId(config, taskId);
-    const result = await api.taskStart(config, resolvedId);
+    const result = await api.taskStart(config, resolvedId, opts.branch);
     console.log(formatStart(result, mode));
   });
 

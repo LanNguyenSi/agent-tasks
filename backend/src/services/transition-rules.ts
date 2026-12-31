@@ -130,7 +130,7 @@ const OWN_DELEGATION_HINT =
 
 export const RULE_MESSAGES: Record<TransitionRule, string> = {
   branchPresent:
-    "No branch recorded on this task. PATCH /api/tasks/:id with branchName first.",
+    "No branch recorded on this task. Send it with the start, in one call: POST /api/tasks/:id/start with branchName (`task_start` or `tasks_start` with branchName, or `agent-tasks tasks start <id> --branch <name>`). On a task you already hold, PATCH /api/tasks/:id with branchName.",
   prPresent:
     "No pull request recorded on this task. Create the PR (via /api/github/pull-requests or PATCH prUrl/prNumber) first.",
   ciGreen:
@@ -151,7 +151,7 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     id: "branchPresent",
     label: "Branch recorded",
     description:
-      "Requires that the task has a non-empty `branchName`. The agent or human must record the branch on the task (PATCH /api/tasks/:id) before this transition is allowed.",
+      "Requires that the task has a non-empty `branchName`. The agent or human must record the branch on the task before this transition is allowed: with the start (branchName on POST /api/tasks/:id/start), or on a claimed task with PATCH /api/tasks/:id.",
     failureMessage: RULE_MESSAGES.branchPresent,
   },
   {

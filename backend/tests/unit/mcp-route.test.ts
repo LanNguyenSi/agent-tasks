@@ -141,7 +141,7 @@ describe("POST /api/mcp — tool registration", () => {
     ({ app } = makeTestApp());
   });
 
-  it("tools/list returns the full set of 27 tools", async () => {
+  it("tools/list returns the full set of 28 tools", async () => {
     const res = await mcpRequest(
       app,
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
@@ -173,6 +173,7 @@ describe("POST /api/mcp — tool registration", () => {
         "tasks_instructions",
         "tasks_list",
         "tasks_release",
+        "tasks_start",
         "tasks_transition",
         "tasks_update",
         "task_abandon",
@@ -857,6 +858,20 @@ describe("POST /api/mcp — tool dispatch self-forwards via app.fetch", () => {
       tool: "tasks_release",
       args: { taskId },
       expected: { method: "POST", path: `/api/tasks/${taskId}/release` },
+    },
+    {
+      tool: "tasks_start",
+      args: { taskId, branchName: "feat/x" },
+      expected: {
+        method: "POST",
+        path: `/api/tasks/${taskId}/start`,
+        body: { branchName: "feat/x" },
+      },
+    },
+    {
+      tool: "tasks_start",
+      args: { taskId },
+      expected: { method: "POST", path: `/api/tasks/${taskId}/start`, body: {} },
     },
     {
       tool: "tasks_update",

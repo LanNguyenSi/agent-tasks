@@ -347,7 +347,7 @@ describe("mapBackendError catalog", () => {
     expect(err.error.recipe).toContain("task_submit_pr");
     expect(err.error.allowedNext).toEqual(["task_submit_pr", "task_finish"]);
     expect(err.error.detail?.failed).toEqual([
-      { rule: "branchPresent", message: "record the branch via task_submit_pr" },
+      { rule: "branchPresent", message: "send branchName with task_start; if claimed, task_submit_pr" },
       { rule: "prPresent", message: "create the PR then task_submit_pr" },
     ]);
     expect(err.error.detail?.totalFailed).toBe(2);
@@ -421,7 +421,7 @@ describe("mapBackendError catalog", () => {
     const err = mapBackendError(422, { error: "precondition_failed", failed }, "task_finish");
     const detailFailed = err.error.detail?.failed as Array<{ rule: string; message: string }>;
     expect(detailFailed).toEqual([
-      { rule: "branchPresent", message: "record the branch via task_submit_pr" },
+      { rule: "branchPresent", message: "send branchName with task_start; if claimed, task_submit_pr" },
       { rule: "prPresent", message: "create the PR then task_submit_pr" },
       { rule: "ciGreen", message: "wait for CI to pass; the check needs the token creator's GitHub delegation (Settings)" },
       { rule: "prMerged", message: "merge the PR first; the check needs the token creator's GitHub delegation (Settings)" },

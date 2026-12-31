@@ -135,7 +135,7 @@ This repository does not ship a GitHub token helper. When the project has a link
 - A task that changed between the request's read and its write (for a changed link also its `deliverableRepo` or the project's `githubRepo`) answers `409 conflict`, or `409 merge_in_progress` while a merge holds the task. Nothing is written; reload and retry. Another writer of these fields can get there first, and the retry then succeeds.
 - A successful write leaves an audit event with the old and the new values: `task.pr_submitted` for `submit-pr`, `task.pr_fields_updated` for the PATCH (see [events.md](events.md)).
 
-One exception: an agent can record the branch on a task in the initial state before it claims it. A PATCH that names `branchName` and none of `prUrl`, `prNumber` or `result` is written there as long as no other actor holds the work claim, so a start edge gated on `branchPresent` can be met. `submit-pr` has no such exception.
+One exception, **deprecated**: an agent can record the branch on a task in the initial state before it claims it. A PATCH that names `branchName` and none of `prUrl`, `prNumber` or `result` is written there as long as no other actor holds the work claim. `submit-pr` has no such exception. It stays for this release because a stored workflow can still instruct an agent to PATCH the branch first. To meet a start edge gated on `branchPresent`, send the branch with the start instead, in one call: `POST /api/tasks/{id}/start` with `{"branchName": "..."}`, `task_start` (MCP server package) or `tasks_start` (`/api/mcp`) with `branchName`, or `agent-tasks tasks start <id> --branch <name>`.
 
 An agent PATCH that names none of the four fields is not refused by this rule.
 
@@ -184,7 +184,7 @@ regardless of merge path.
 | `POST /api/agent/signals/{id}/ack` | `agent-tasks ack <id>` | Acknowledge a signal |
 | `POST /api/tasks/pickup` | `agent-tasks pickup` | Next signal, review or claimable task |
 | `GET /api/tasks/claimable` | `agent-tasks tasks list` | Browse available work |
-| `POST /api/tasks/{id}/start` | `agent-tasks tasks start <id>` | Claim an open task, or take the review lock on a task in review |
+| `POST /api/tasks/{id}/start` | `agent-tasks tasks start <id> [--branch <name>]` | Claim an open task (`branchName` in the body is recorded with the claim), or take the review lock on a task in review |
 | `GET /api/tasks/{id}/instructions` | `agent-tasks tasks instructions <id>` | Get agent context |
 | `POST /api/tasks/{id}/submit-pr` | `agent-tasks tasks submit-pr <id> --branch ... --pr-url ... --pr-number ...` | Record branchName, prUrl, prNumber |
 | `POST /api/tasks/{id}/finish` | `agent-tasks tasks finish <id>` | Finish the work claim or the review claim |

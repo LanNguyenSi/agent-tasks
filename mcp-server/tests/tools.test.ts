@@ -1786,6 +1786,36 @@ describe("buildTools", () => {
     expect(parsed.error.allowedNext).toEqual(["task_submit_pr", "task_advance", "task_abandon", "task_start"]);
   });
 
+  it("task_start refused for branchPresent alone names the one call: task_start with branchName", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: "precondition_failed", message: "Transition blocked", failed: [{ rule: "branchPresent", message: "No branch" }] }), {
+        status: 422,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const err = await tool("task_start").handler({ taskId: TASK_ID } as never).catch((e: Error) => e);
+    const parsed = JSON.parse((err as Error).message);
+    expect(parsed.error.recipe).toContain("task_start again with branchName");
+    // No claim exists after the refusal, so task_submit_pr is not offered.
+    expect(parsed.error.recipe).not.toContain("task_submit_pr");
+    expect(parsed.error.allowedNext).toEqual(["task_start"]);
+    expect(parsed.error.detail.failed).toEqual([
+      { rule: "branchPresent", message: "send branchName with task_start; if claimed, task_submit_pr" },
+    ]);
+  });
+
+  it("task_start refused for more than the branch keeps the general recipe", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: "precondition_failed", message: "Transition blocked", failed: [{ rule: "branchPresent", message: "No branch" }, { rule: "prPresent", message: "No PR" }] }), {
+        status: 422,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const err = await tool("task_start").handler({ taskId: TASK_ID } as never).catch((e: Error) => e);
+    const parsed = JSON.parse((err as Error).message);
+    expect(parsed.error.allowedNext).toEqual(["task_submit_pr", "task_start"]);
+  });
+
   it("task_advance maps a 409 advance_ambiguous to its catalog entry with the choices", async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ error: "advance_ambiguous", message: "'spec' has 2 forward edges", from: "spec", choices: ["lint", "docs"] }), {

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `tasks start` gains `--branch <name>`: the branch goes with the start request, so a task of a workflow that requires a branch on the start edge starts in one call. A task that already has a branch keeps it, and a review claim ignores it. Without the option the request is unchanged.
 - `tasks claim` gains `--force-reason <text>` (at least 10 characters, required with `--force`, `--force-reason` alone is an error); both are checked before any request. `--force` alone could never succeed under confidence enforcement mode BLOCK because the server needs a reason.
 - `tasks finish`, `tasks abandon`, `github pr create` and `github pr merge`
   gain an optional `--operation-key <key>` flag and now always send an

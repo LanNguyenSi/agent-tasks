@@ -613,7 +613,7 @@ function alreadyClaimedError(body: BackendErrorBody, message: string): TeachingE
 // same-workspace-idiom drift guard, not a runtime consumer outside this
 // module).
 export const KNOWN_RULE_CORRECTIVES: Record<string, string> = {
-  branchPresent: "record the branch via task_submit_pr",
+  branchPresent: "send branchName with task_start; if claimed, task_submit_pr",
   prPresent: "create the PR then task_submit_pr",
   ciGreen: "wait for CI to pass; the check needs the token creator's GitHub delegation (Settings)",
   prMerged: "merge the PR first; the check needs the token creator's GitHub delegation (Settings)",
@@ -661,14 +661,21 @@ function preconditionFailedError(body: BackendErrorBody, verbContext: string | u
   // coding-agent template): the generic recipe sends the caller to open a PR
   // first, which needs a commit, and the branch-only path of task_start
   // (branchName) closes once the task is claimed. Name both ways out.
-  const branchOnlyOnAdvance =
-    verbContext === "task_advance" && rules.length > 0 && rules.every((r) => r === "branchPresent");
-  const recipe = branchOnlyOnAdvance
+  const branchOnly = rules.length > 0 && rules.every((r) => r === "branchPresent");
+  const branchOnlyOnAdvance = verbContext === "task_advance" && branchOnly;
+  // A refused task_start leaves no claim, so task_submit_pr is not open to the
+  // caller: the branch goes with the start itself.
+  const branchOnlyOnStart = verbContext === "task_start" && branchOnly;
+  const recipe = branchOnlyOnStart
+    ? "call task_start again with branchName, the branch you will work on; no PR or other call is needed first"
+    : branchOnlyOnAdvance
     ? "push a commit on your branch and open a draft PR (`gh pr create --draft`), call task_submit_pr with the branch/PR metadata, then retry task_advance; or task_abandon and task_start again with branchName"
     : needsSubmitPr
       ? `run \`gh pr create\`, call task_submit_pr with the branch/PR metadata, then retry ${retryVerb}`
       : `wait for the remaining precondition(s) to clear (see error.detail.failed), then retry ${retryVerb}`;
-  const allowedNext = branchOnlyOnAdvance
+  const allowedNext = branchOnlyOnStart
+    ? ["task_start"]
+    : branchOnlyOnAdvance
     ? ["task_submit_pr", "task_advance", "task_abandon", "task_start"]
     : needsSubmitPr
       ? ["task_submit_pr", retryVerb]

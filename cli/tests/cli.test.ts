@@ -277,6 +277,49 @@ describe("wiring: tasks abandon sends the operation key", () => {
   });
 });
 
+describe("wiring: tasks start --branch goes with the start request", () => {
+  const taskId = "00000000-0000-0000-0000-000000000000";
+
+  it.each([
+    {
+      name: "with --branch, sends it as branchName",
+      flags: ["--branch", "feat/one-call"],
+      body: JSON.stringify({ branchName: "feat/one-call" }),
+    },
+    { name: "without --branch, sends no body", flags: [], body: "" },
+    {
+      name: "with an empty --branch, sends it for the server to refuse",
+      flags: ["--branch", ""],
+      body: JSON.stringify({ branchName: "" }),
+    },
+  ])("$name", async ({ flags, body }) => {
+    const requests: Array<{ method?: string; url?: string; body: string }> = [];
+    const { endpoint, close } = await startStubServer((req, res) => {
+      let received = "";
+      req.on("data", (chunk: Buffer) => {
+        received += chunk.toString();
+      });
+      req.on("end", () => {
+        requests.push({ method: req.method, url: req.url, body: received });
+        respondJson(res, 200, {
+          kind: "work",
+          task: { id: taskId, title: "x", status: "in_progress" },
+          project: { slug: "p" },
+          expectedFinishState: "review",
+        });
+      });
+    });
+    try {
+      const res = await runAgainst(endpoint, ["tasks", "start", taskId, "--quiet", ...flags]);
+      expect(res.stderr).toBe("");
+      expect(res.status).toBe(0);
+      expect(requests).toEqual([{ method: "POST", url: `/api/tasks/${taskId}/start`, body }]);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe("wiring: --operation-key is validated before an id prefix is resolved", () => {
   it("rejects an invalid --operation-key on finish with zero requests, even with an id prefix", async () => {
     let requestCount = 0;

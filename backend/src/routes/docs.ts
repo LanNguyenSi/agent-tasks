@@ -233,14 +233,14 @@ export const openApiSpec = {
         description: "Returned when one or more workflow transition rules (branchPresent, prPresent, ciGreen, prMerged) block the state change requested by the caller.",
         properties: {
           error: { type: "string", example: "precondition_failed" },
-          message: { type: "string", example: "Transition blocked — No branch recorded on this task. PATCH /api/tasks/:id with branchName first." },
+          message: { type: "string", example: "Transition blocked — No branch recorded on this task. Send it with the start, in one call: POST /api/tasks/:id/start with branchName (`task_start` or `tasks_start` with branchName, or `agent-tasks tasks start <id> --branch <name>`). On a task you already hold, PATCH /api/tasks/:id with branchName." },
           failed: {
             type: "array",
             items: {
               type: "object",
               properties: {
                 rule: { type: "string", example: "branchPresent" },
-                message: { type: "string", example: "No branch recorded on this task. PATCH /api/tasks/:id with branchName first." },
+                message: { type: "string", example: "No branch recorded on this task. Send it with the start, in one call: POST /api/tasks/:id/start with branchName (`task_start` or `tasks_start` with branchName, or `agent-tasks tasks start <id> --branch <name>`). On a task you already hold, PATCH /api/tasks/:id with branchName." },
                 error: { type: "string", nullable: true, description: "Populated when the rule evaluator itself errored (e.g. GitHub API unreachable for ciGreen)." },
               },
               required: ["rule", "message"],
@@ -1414,7 +1414,7 @@ export const openApiSpec = {
         tags: ["Tasks"],
         summary: "Update task (agent-safe fields)",
         description:
-          "Agents can update: branchName, prUrl, prNumber, result. Requires scope: tasks:update. Humans can update all fields. Humans (project write access) can also move an open task back to backlog with `status: \"backlog\"` (demote): the task must be open with no work or review claim, otherwise this returns 409. Backlog is reachable only by this demote: a status of backlog from any source status other than open returns 400, also when the project stores an older workflow definition with an edge into backlog. The write is a compare-and-swap, so a concurrent task_start cannot leave a claimed backlog task, and the task's pending signals are acknowledged. Agents cannot send status at all (403). While a pull request merge holds the task, a write that changes prUrl or prNumber answers 409 merge_in_progress; a human write of the other fields, without a status, is not held up.",
+          "Agents can update: branchName, prUrl, prNumber, result. Requires scope: tasks:update. Deprecated: an agent's write of branchName alone on a task in the initial state, before the claim, is still accepted; send branchName with POST /api/tasks/{id}/start instead. Humans can update all fields. Humans (project write access) can also move an open task back to backlog with `status: \"backlog\"` (demote): the task must be open with no work or review claim, otherwise this returns 409. Backlog is reachable only by this demote: a status of backlog from any source status other than open returns 400, also when the project stores an older workflow definition with an edge into backlog. The write is a compare-and-swap, so a concurrent task_start cannot leave a claimed backlog task, and the task's pending signals are acknowledged. Agents cannot send status at all (403). While a pull request merge holds the task, a write that changes prUrl or prNumber answers 409 merge_in_progress; a human write of the other fields, without a status, is not held up.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {

@@ -67,10 +67,10 @@ GET  /api/projects/:id/tasks
 POST /api/projects/:id/tasks       # task_create; agent creates are routed to "backlog" status
 GET  /api/tasks/claimable          # Open + unclaimed; "backlog" only via explicit status search; 25 rows per page by default (`limit` above 200 clamps to 200, below 1 to 1, non-numeric uses 25; the project route caps at 500 and rejects <=0 with 400 on purpose), `truncated` + `nextCursor` say whether more exist
 GET  /api/tasks/:id
-PATCH /api/tasks/:id               # Agents: branchName/prUrl/prNumber/result only, with the submit-pr rule (work claim, work state, matching number; branchName alone also on an initial state before the claim); humans also promote backlog → open here
+PATCH /api/tasks/:id               # Agents: branchName/prUrl/prNumber/result only, with the submit-pr rule (work claim, work state, matching number; branchName alone also on an initial state before the claim, deprecated: send it with /start); humans also promote backlog → open here
 DELETE /api/tasks/:id              # Humans only
 POST /api/tasks/pickup             # v2, agent-only: signals → review pool → open pool → idle
-POST /api/tasks/:id/start          # v2: claim an open task / acquire a review lock; 403 backlog_not_promoted on backlog tasks; 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again (a review claim that is written keeps its 200 even when only the grounding hint could not be read)
+POST /api/tasks/:id/start          # v2: claim an open task (optional body branchName, recorded with the claim) / acquire a review lock; 403 backlog_not_promoted on backlog tasks; 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again (a review claim that is written keeps its 200 even when only the grounding hint could not be read)
 POST /api/tasks/:id/finish         # v2: work claim → review/done, review claim → done or back to in_progress
 POST /api/tasks/:id/advance        # v2: work claim → next work stage along one forward edge (multi-stage workflows); review/terminal targets are /finish's
 POST /api/tasks/:id/merge          # v2: standalone merge verb, lands the task on done
@@ -134,7 +134,7 @@ GET  /api/tasks/:id/audit
 POST /api/webhooks/github
 ```
 
-`POST /api/mcp` is a stateless Streamable HTTP MCP endpoint for remote clients. Each request carries its Bearer token. It exposes a subset of the stdio MCP tools: no `task_pickup` or `task_start`, and no artifact or attachment tools.
+`POST /api/mcp` is a stateless Streamable HTTP MCP endpoint for remote clients. Each request carries its Bearer token. It exposes a subset of the stdio MCP tools: no `task_pickup`, and no artifact or attachment tools. A task is started with `tasks_start` (optional `branchName`), the counterpart of the stdio `task_start`.
 
 ## Agent authentication
 

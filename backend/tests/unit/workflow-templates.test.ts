@@ -114,6 +114,12 @@ describe("branch-pr-merge-gated template", () => {
     }
   });
 
+  it("tells an agent on an open task to start it with the branch in one call", () => {
+    const open = template!.definition.states.find((s) => s.name === "open")!;
+    expect(open.agentInstructions).toContain("`task_start` or `tasks_start` with `branchName`");
+    expect(open.agentInstructions).toContain("agent-tasks tasks start <id> --branch <name>");
+  });
+
   it("gates each transition exactly as specified", () => {
     expect(transition(def, "open", "in_progress")?.requires).toEqual([
       "branchPresent",
