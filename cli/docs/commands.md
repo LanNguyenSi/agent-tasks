@@ -57,6 +57,10 @@ agent-tasks pickup --quiet   # signal id or task id only
 # Use `tasks instructions <id>` to fetch the agent-facing instructions blob.
 agent-tasks tasks start <task-id>
 
+# Record the branch with the start, for a workflow that requires one to start.
+# A task that already has a branch keeps it; a review claim ignores the option.
+agent-tasks tasks start <task-id> --branch feat/my-branch
+
 # Attach branch + PR after `gh pr create`
 agent-tasks tasks submit-pr <task-id> \
   --branch feat/my-branch \

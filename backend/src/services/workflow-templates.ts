@@ -142,8 +142,9 @@ const codingAgentDefinition: WorkflowDefinitionShape = {
 // in_progress ungated so exploratory work can begin before a branch
 // exists — this template enforces branch-first discipline from the very
 // first transition. Projects that adopt it accept that `task_start`
-// returns 422 until `branchName` is recorded; the `open` state's
-// agentInstructions spell that out so the 422 is never a surprise.
+// needs `branchName` on a task that has none, else it returns 422; the
+// `open` state's agentInstructions name that call so the 422 is never a
+// surprise.
 
 const branchPrMergeGatedDefinition: WorkflowDefinitionShape = {
   states: [
@@ -152,7 +153,7 @@ const branchPrMergeGatedDefinition: WorkflowDefinitionShape = {
       label: "Open",
       terminal: false,
       agentInstructions:
-        "Read the task. Cut a branch off the latest master and record it on the task with `tasks_update { branchName }`, then transition to in_progress. The open → in_progress transition is gated on branchPresent, so a `task_start` before the branch is recorded returns 422.",
+        "Read the task. Cut a branch off the latest master and start the task with that branch in one call: `task_start` or `tasks_start` with `branchName`, or `agent-tasks tasks start <id> --branch <name>` (POST /api/tasks/:id/start with `branchName`). The open → in_progress transition is gated on branchPresent, so a start without a branch returns 422.",
     },
     {
       name: "in_progress",

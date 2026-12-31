@@ -767,11 +767,15 @@ describe("POST /tasks/:id/start — gate enforcement (parity with task_finish)",
     expect(res.status).toBe(422);
     const body = (await res.json()) as {
       error: string;
+      message: string;
       failed: { rule: string }[];
       canForce: boolean;
     };
     expect(body.error).toBe("precondition_failed");
     expect(body.failed.map((f) => f.rule)).toContain("branchPresent");
+    // The refusal names the one call that meets the gate.
+    expect(body.message).toContain("POST /api/tasks/:id/start with branchName");
+    expect(body.message).toContain("agent-tasks tasks start <id> --branch <name>");
     expect(body.canForce).toBe(false); // v2 has no force escape hatch
     expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
   });

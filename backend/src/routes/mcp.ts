@@ -7,8 +7,9 @@
  *
  * The subset contains the full v1 alias surface (projects_*, tasks_*,
  * review_*, signals_*, pull_requests_*) minus project_tasks, plus the
- * grounding attempt/receipt transport and minimum v2 completion verbs.
- * Artifact tools, attachment tools, task pickup/start, and the local primer
+ * grounding attempt/receipt transport, the minimum v2 completion verbs and
+ * `tasks_start` (the start verb, `task_start` in the stdio package).
+ * Artifact tools, attachment tools, task pickup, and the local primer
  * remain stdio-only. Kept in sync by hand with mcp-server/src/tools.ts.
  *
  * ## Why
@@ -168,7 +169,7 @@ function errorResult(err: unknown) {
 }
 
 /**
- * Build a fresh `McpServer` with all 27 tools bound to the caller's
+ * Build a fresh `McpServer` with all 28 tools bound to the caller's
  * token. Called per request so there is no shared mutable state
  * between concurrent MCP requests.
  */
@@ -536,6 +537,30 @@ function buildServer(token: string): McpServer {
         const r = await callSelf(
           `/api/tasks/${taskId}/claim`,
           { method: "POST" },
+          token,
+        );
+        return textResult(r);
+      } catch (e) {
+        return errorResult(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "tasks_start",
+    {
+      description:
+        "Begin work on a task. An open task is claimed and moved into its first work stage; a task in review gets the review claim instead. Pass branchName when the workflow requires a branch to start: it is recorded with the claim, so no other call is needed. A task that already has a branch keeps it, and a review claim ignores the value. Fails with already_claimed if an agent holds an active claim on another task.",
+      inputSchema: {
+        taskId: uuid(),
+        branchName: z.string().trim().min(1).max(255).optional(),
+      },
+    },
+    async ({ taskId, ...body }) => {
+      try {
+        const r = await callSelf(
+          `/api/tasks/${taskId}/start`,
+          { method: "POST", body },
           token,
         );
         return textResult(r);

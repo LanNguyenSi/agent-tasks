@@ -278,7 +278,7 @@ no running server to maintain, no network hop.
 
 Remote MCP clients that speak HTTP + JSON-RPC (e.g. Triologue's
 `mcpBridge.ts`) cannot drive a stdio child process across a network
-boundary. For those, the agent-tasks backend exposes **27 tools**
+boundary. For those, the agent-tasks backend exposes **28 tools**
 over HTTP at `POST /api/mcp`:
 
 ```bash
@@ -295,10 +295,11 @@ curl -X POST https://agent-tasks.opentriologue.ai/api/mcp \
 - The HTTP endpoint is a **hand-maintained subset** of the 41 tools this
   stdio package can expose (27 registered by default, plus 14 legacy-only
   under `AGENT_TASKS_MCP_LEGACY=1`, see "Tools" above). Alongside its v1
-  compatibility aliases, HTTP includes `task_finish`, `task_advance`,
+  compatibility aliases, HTTP includes `tasks_start` (the counterpart of
+  `task_start`, with an optional `branchName`), `task_finish`, `task_advance`,
   `task_merge`, `task_abandon`, `task_grounding_attempt_create`, and
   `task_grounding_receipt_upload`. It does **not** include `task_pickup`,
-  `task_start`, `task_create`, `task_respec`, `task_submit_pr`,
+  `task_create`, `task_respec`, `task_submit_pr`,
   `task_creator_abandon`, the local-only `workflow_primer`, artifact tools,
   attachment tools, or `project_tasks`.
 - GET / DELETE on `/api/mcp` return 405 with `Allow: POST`

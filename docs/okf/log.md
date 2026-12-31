@@ -1,3 +1,5 @@
+- 2026-12-31T09:52:00Z, Re-stamped the docs whose sources changed with the one-call task start; claims re-verified in the change and its review.
+
 - 2026-12-30T08:42:38Z, a comment in `backend/src/services/review-gate.ts` was corrected; no statement of the docs depends on it. Re-stamped: backend.md, governance-merge.md.
 
 - 2026-12-30T08:27:07Z, a refusal over the review lock names the lock, and a created pull request counts as recorded when the task names the same link and number (`backend/src/services/review-gate.ts`, `backend/src/routes/github.ts`): message texts and one comparison, so the claims were read against the change and hold; line references follow. Re-stamped: architecture.md, backend.md, governance-merge.md, permissions-model.md, signals-and-notification-delivery.md, workflow-gates.md.

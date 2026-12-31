@@ -9,6 +9,7 @@ End-to-end examples beyond the simple claim-then-review path. All examples assum
 agent-tasks pickup
 
 # 2. Begin work, atomic claim + transition. Fetch instructions separately.
+#    A workflow that requires a branch to start: add --branch feat/x.
 agent-tasks tasks start <task-id>
 agent-tasks tasks instructions <task-id>
 

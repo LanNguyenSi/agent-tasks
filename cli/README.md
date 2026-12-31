@@ -29,7 +29,7 @@ agent-tasks tasks list
 agent-tasks tasks start <task-id>
 ```
 
-`tasks start` is the v2 verb-API entry point: it atomically claims the task, transitions it into the active work state, and returns the task plus project plus the workflow's expected finish state. Fetch the agent-facing instructions separately with `agent-tasks tasks instructions <id>`.
+`tasks start` is the v2 verb-API entry point: it atomically claims the task, transitions it into the active work state, and returns the task plus project plus the workflow's expected finish state. Fetch the agent-facing instructions separately with `agent-tasks tasks instructions <id>`. When the workflow requires a branch to start, pass it with the start: `agent-tasks tasks start <task-id> --branch feat/my-branch`.
 
 ## What an inbox poll looks like
 

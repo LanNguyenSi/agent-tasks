@@ -209,12 +209,12 @@ that **now carries gates**. It lives in
 | `done` | — | *(terminal)* | — |
 
 > `open → in_progress` has no gate on the default workflow. `branchPresent`
-> used to live on this edge, but that self-checkmated `task_start`: the only
-> v2-native path to write `branchName` is `task_submit_pr`, which requires
-> the task to already be `in_progress`. The gate now lives on
-> `in_progress → review` and `→ done` where it is load-bearing. Projects
-> that need branch-before-start can customize their workflow to re-add
-> the rule.
+> used to live on this edge, but that self-checkmated `task_start`, which
+> could not take a branch then, while `task_submit_pr` requires the task to
+> already be `in_progress`. The gate now lives on `in_progress → review` and
+> `→ done` where it is load-bearing. Projects that need branch-before-start
+> can customize their workflow to re-add the rule; the branch then goes with
+> the start (`branchName`).
 
 Before this change the no-workflow path accepted any transition string
 without validation. It now rejects transitions that aren't listed with HTTP
@@ -242,7 +242,7 @@ transition independently.
 
 | Rule | Passes when | Fails when | Fix |
 | ---- | ----------- | ---------- | --- |
-| `branchPresent` | `task.branchName` is a non-empty string | branch missing | `PATCH /api/tasks/:id` with `branchName` |
+| `branchPresent` | `task.branchName` is a non-empty string | branch missing | On a start: `branchName` in the body of `POST /api/tasks/:id/start`. On a claimed task: `PATCH /api/tasks/:id` with `branchName` |
 | `prPresent` | `task.prUrl` **and** `task.prNumber` are set | PR missing, or (on a task with a repository) a link outside github.com, which takes no number: see [Cross-repo hardening](#cross-repo-hardening) | `POST /api/github/pull-requests` (or `PATCH` the fields manually); an agent needs the work claim and a work state for both |
 | `ciGreen` | Every check run on the PR's head commit is `success` / `neutral` / `skipped` | Any check is `failure` / `cancelled` / `timed_out` / `action_required` / `stale` / still running | Wait for CI, re-run a failing job, or admin-force the transition |
 | `prMerged` | The PR is in the closed-merged state (`state=closed` and `merged=true`) | PR is still open, was closed without merging, or GitHub/delegation errors | Merge the PR, or admin-force |
@@ -908,9 +908,13 @@ How it differs from the built-in default:
 
 - **`open → in_progress` is gated on `branchPresent`.** The default
   deliberately leaves this edge ungated so exploratory work can begin
-  before a branch exists; this template instead requires the branch to
-  be recorded first. `task_start` returns `422` until `branchName` is
-  set — the `open` state's `agentInstructions` say so explicitly.
+  before a branch exists; this template instead requires the branch with
+  the start. One call does both: `POST /api/tasks/:id/start` with
+  `branchName` (`task_start` in the MCP server package, `tasks_start` on
+  `/api/mcp`, `agent-tasks tasks start <id> --branch <name>`). A start
+  without a branch on a task that has none returns `422`; the `open`
+  state's `agentInstructions` name the call. A workflow saved from an
+  earlier version of the template keeps its old instruction.
 - **Every edge into `done` requires `prMerged`.** Both the `review →
   done` approval and the `in_progress → done` skip-review path require
   the PR to be merged, so `/transition` and `/finish` only reach `done`
