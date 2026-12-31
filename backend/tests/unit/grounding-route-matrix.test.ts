@@ -822,6 +822,17 @@ it.each([
   }
   expect(asked).toEqual([]); expect(await store.db.task.count()).toBe(count);
 });
+it("selected single create leaves a taken externalRef uninserted when the stored task is gone by the create", async () => {
+  await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+  const { asked, db } = githubAnswers(500);
+  // The stored task is deleted right after its externalRef was read, ahead of the create transaction.
+  const deleting = new Proxy(db, { get: (target, property) => property !== "task" ? Reflect.get(target, property) : new Proxy(store.db.task, { get: (tasks, method) => method !== "findMany" ? Reflect.get(tasks, method)
+    : async (args: Parameters<typeof tasks.findMany>[0]) => { const rows = await tasks.findMany(args); await store.db.task.deleteMany({ where: { projectId: f.projectId, externalRef: "old" } }); return rows; } }) });
+  const response = await app(selected(), deleting).fetch(createRequest({ title: "Again", externalRef: "old", deliverableRepo: "acme/other" }));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([409, "conflict"]);
+  expect(asked).toEqual([]);
+  expect(await store.db.task.count({ where: { projectId: f.projectId, externalRef: "old" } })).toBe(0);
+});
 it("selected import leaves the items it only skips out of the repository check, and never inserts one it left out", async () => {
   await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
   // The stored task is deleted while GitHub answers, after its externalRef was read.
