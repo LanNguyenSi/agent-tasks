@@ -9,10 +9,14 @@
  * service over mocked membership rows, so each role is judged by the code
  * that decides it in production.
  *
+ * An admin also needs their own GitHub connection to read the repository;
+ * here the admin is connected and GitHub reads everything, so the role rule
+ * alone decides. The check itself is in deliverable-repo-routes.test.ts.
+ *
  * The grounding creation router (the third path) is covered in
  * grounding-route-matrix.test.ts against real PostgreSQL.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Hono } from "hono";
 import type { AppVariables } from "../../src/types/hono.js";
 import type { Actor } from "../../src/types/auth.js";
@@ -39,7 +43,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
     signal: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     workflow: { findFirst: vi.fn().mockResolvedValue(null) },
     agentToken: { findUnique: vi.fn().mockResolvedValue({ name: "Agent" }) },
-    user: { findUnique: vi.fn().mockResolvedValue({ name: "Human" }) },
+    user: { findUnique: vi.fn().mockResolvedValue({ name: "Human", githubAccessToken: "gho_tokenOfTheAdmin" }) },
   },
 }));
 
@@ -123,8 +127,12 @@ async function post(actor: Actor, path: string, body: unknown) {
 const deliverableAudits = () =>
   logAuditEventMock.mock.calls.filter(([event]) => event.action === "task.deliverable_repo_set");
 
+const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+afterEach(() => vi.unstubAllGlobals());
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal("fetch", fetchMock);
   db.teamRole = null;
   db.projectRole = null;
   db.taskCreate.mockImplementation(({ data }: { data: Record<string, unknown> }) =>
@@ -160,6 +168,7 @@ describe.each(CALLERS)("deliverableRepo at create: $name", (caller) => {
         });
         expect(db.taskCreate).not.toHaveBeenCalled();
         expect(logAuditEventMock).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
       }
     },
   );
@@ -183,6 +192,7 @@ describe.each(CALLERS)("deliverableRepo at create: $name", (caller) => {
         expect(await res.json()).toMatchObject({ error: "forbidden" });
         expect(db.taskCreate).not.toHaveBeenCalled();
         expect(logAuditEventMock).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
       }
     },
   );

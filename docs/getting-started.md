@@ -131,6 +131,8 @@ See [`mcp-server/README.md`](../mcp-server/README.md) for the full reference.
 > (`deliverableRepo` when set, otherwise `project.githubRepo`). Only a human
 > project admin may set `deliverableRepo`, at create time or later through
 > `PATCH /api/tasks/:id`; an agent token or a non-admin caller gets `403`.
+> That admin's own GitHub connection must be able to read the named
+> repository, so an admin without a GitHub connection cannot set the field.
 > Bind the task to the right project before opening the PR.
 
 > **Merge endpoint and task status.** `task_merge` (`POST /api/tasks/:id/merge`)

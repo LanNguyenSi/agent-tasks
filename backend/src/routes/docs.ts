@@ -734,7 +734,7 @@ export const openApiSpec = {
             minLength: 3,
             maxLength: 255,
             pattern: "^[^/\\s]+/[^/\\s]+$",
-            description: "Cross-repo deliverable override ('owner/repo'). For tasks whose legitimate deliverable is a PR in a different GitHub repo than the project's linked githubRepo. Only a human project admin may set it, at create or later; any other caller that passes it gets 403 and nothing is created.",
+            description: "Cross-repo deliverable override ('owner/repo'). For tasks whose legitimate deliverable is a PR in a different GitHub repo than the project's linked githubRepo. Only a human project admin may set it, at create or later; any other caller that passes it gets 403 and nothing is created. The admin's own GitHub connection must be able to read the repository (else 400 github_repo_invalid, 403 github_not_connected, 422 github_repo_unreadable or 502 github_unavailable, and nothing is created), so an admin without a GitHub connection cannot set it.",
           },
         },
         required: ["title"],
@@ -1267,13 +1267,25 @@ export const openApiSpec = {
               },
             },
           },
+          "400": {
+            description: "Invalid request, or github_repo_invalid: deliverableRepo is not a GitHub owner/repo name.",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+          },
           "403": {
-            description: "Missing scope or no access",
+            description: "Missing scope or no access, or deliverableRepo from a caller who is not a human project admin, or github_not_connected: deliverableRepo needs the acting admin's own GitHub connection.",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
               },
             },
+          },
+          "422": {
+            description: "github_repo_unreadable: the acting admin's GitHub account cannot read the deliverableRepo. Nothing is created.",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+          },
+          "502": {
+            description: "github_unavailable: GitHub could not be reached to check access to the deliverableRepo. Nothing is created.",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
           },
         },
       },

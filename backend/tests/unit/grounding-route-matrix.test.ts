@@ -719,7 +719,28 @@ it.each([false, true])("N-22 empty creation policy preserves historical project 
   const body = await response.json() as { task: { id: string } }; expect(await store.db.groundingCohort.findUnique({ where: { taskId: body.task.id } })).toBeNull();
 });
 
+// The repository check of PATCH on this router: GitHub stubbed at fetch, and each request recorded with the
+// number of transactions the application held open at that moment.
+function githubAnswers(status = 200) {
+  let open = 0;
+  const asked: { url: string; openTransactions: number }[] = [];
+  // The application reads the admin's token on its own connection, so that a request made inside a transaction
+  // reaches GitHub and is recorded here instead of waiting for the one connection the transaction holds.
+  harness.db = store.connect();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push({ url, openTransactions: open }); return new Response("{}", { status }); }));
+  const db = new Proxy(store.db, { get: (target, property) => {
+    if (property === "$transaction") return async (...args: Parameters<typeof target.$transaction>) => {
+      open++;
+      try { return await target.$transaction(...args); } finally { open--; }
+    };
+    const value = Reflect.get(target, property);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  return { asked, db };
+}
+const askedFor = (repo: string) => ({ url: `https://api.github.com/repos/${repo}`, openTransactions: 0 });
 it("selected initial creation retains signals, override audit, confidence settings and import response", async () => {
+  githubAnswers();
   await store.db.project.update({ where: { id: f.projectId }, data: { confidenceThreshold: 88, enforcementMode: "WARN" } });
   const response = await app(selected()).fetch(createRequest({ title: "Initial", deliverableRepo: "acme/other" })); expect(response.status).toBe(201);
   const result = await response.json() as { task: { id: string }; confidence: { threshold: number } }; expect(result.confidence.threshold).toBe(88);
@@ -760,23 +781,48 @@ it.each(["team HUMAN_MEMBER", "team ADMIN"] as const)("selected creation with a 
   expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
 });
 it.each(["team ADMIN", "PROJECT_ADMIN"] as const)("selected creation naming deliverableRepo succeeds for %s, single and import, with the override audited", async caller => {
-  const auth = await asCaller(caller);
-  const single = await app(selected()).fetch(createRequest({ title: "Allowed", deliverableRepo: "acme/other" }, false, auth)); expect(single.status).toBe(201);
+  const auth = await asCaller(caller); const { asked, db } = githubAnswers();
+  const single = await app(selected(), db).fetch(createRequest({ title: "Allowed", deliverableRepo: "acme/other" }, false, auth)); expect(single.status).toBe(201);
   const created = await single.json() as { task: { id: string } };
   expect(await store.db.task.findUniqueOrThrow({ where: { id: created.task.id } })).toMatchObject({ deliverableRepo: "acme/other" });
-  const imported = await app(selected()).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/imported" }] }, true, auth));
+  const imported = await app(selected(), db).fetch(createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/imported" }] }, true, auth));
+  expect(asked).toEqual([askedFor("acme/other"), askedFor("acme/imported")]);
   expect(imported.status).toBe(201); const importedBody = await imported.json() as { created: number; failed: number; ids: { id: string }[] }; expect(importedBody).toMatchObject({ created: 2, failed: 0 });
   const rows = await store.db.auditLog.findMany({ where: { action: "task.deliverable_repo_set", taskId: { in: [created.task.id, ...importedBody.ids.map(row => row.id)] } }, orderBy: { createdAt: "asc" } });
   expect(rows).toMatchObject([{ payload: { deliverableRepo: "acme/other", via: "create" } }, { payload: { deliverableRepo: "acme/imported", via: "batch_import" } }]);
 });
+it.each([
+  ["an unreadable repository", "test-only", 422, "github_repo_unreadable", 1],
+  ["no GitHub connection", null, 403, "github_not_connected", 0],
+] as const)("selected creation refuses an admin's deliverableRepo with %s, single and import, with nothing created", async (_name, stored, status, error, requests) => {
+  await store.db.user.update({ where: { id: ids.user }, data: { githubAccessToken: stored } });
+  onTestFinished(async () => { await store.db.user.update({ where: { id: ids.user }, data: { githubAccessToken: "test-only" } }); });
+  const count = await store.db.task.count(); const audits = await store.db.auditLog.count();
+  for (const call of [createRequest({ title: "Refused", deliverableRepo: "acme/other" }), createRequest({ tasks: [{ title: "First" }, { title: "Second", deliverableRepo: "acme/other" }] }, true)]) {
+    const { asked, db } = githubAnswers(404);
+    const response = await app(selected(), db).fetch(call);
+    expect([response.status, (await response.json() as { error: string }).error]).toEqual([status, error]);
+    expect(asked).toHaveLength(requests);
+  }
+  expect(await store.db.task.count()).toBe(count); expect(await store.db.auditLog.count()).toBe(audits);
+});
+it("selected import asks once per distinct repository, and nothing ahead of an unknown status", async () => {
+  const refused = githubAnswers(404);
+  const unknown = await app(selected(), refused.db).fetch(createRequest({ tasks: [{ title: "Unknown", status: "bogus", deliverableRepo: "acme/other" }] }, true));
+  expect(unknown.status).toBe(400); expect(refused.asked).toEqual([]);
+  const { asked, db } = githubAnswers();
+  const imported = await app(selected(), db).fetch(createRequest({ tasks: ["acme/other", "acme/other", "acme/second"].map(deliverableRepo => ({ title: "Item", deliverableRepo })) }, true));
+  expect(await imported.json()).toMatchObject({ created: 3, failed: 0 });
+  expect(asked).toEqual([askedFor("acme/other"), askedFor("acme/second")]);
+});
 it("selected creation without deliverableRepo is unchanged for the agent token and a plain member", async () => {
-  const audits = await deliverableAudits();
+  const audits = await deliverableAudits(); const { asked } = githubAnswers();
   for (const caller of ["agent token", "team HUMAN_MEMBER"] as const) {
     const auth = await asCaller(caller);
     expect((await app(selected()).fetch(createRequest({ title: `Plain ${caller}` }, false, auth))).status).toBe(201);
     expect((await app(selected()).fetch(createRequest({ tasks: [{ title: `Plain import ${caller}` }] }, true, auth))).status).toBe(201);
   }
-  expect(await deliverableAudits()).toBe(audits);
+  expect(await deliverableAudits()).toBe(audits); expect(asked).toEqual([]);
 });
 
 it("N-07 agent reclassify changes display metadata without removing stored protection", async () => {
@@ -897,6 +943,7 @@ async function queuedAuthority(kind: "issue" | "upload" | "complete" | "patch" |
 // The admin check on deliverableRepo is a separate read under the lock: demoting the team ADMIN to a member while the
 // create waits keeps the write grant, so only that check can refuse it.
 it("queued create naming deliverableRepo rechecks a demoted admin under the lock and keeps the refusal text", async () => {
+  githubAnswers();
   const response = await queuedAuthority("create-deliverable", "team-demote");
   expect(await response.json()).toEqual({ error: "forbidden", message: "Only project admins may set deliverableRepo" });
 }, 20000);

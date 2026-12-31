@@ -4,7 +4,7 @@ import { zValidate } from "../lib/z-validate.js";
 import { type Signal, type PrismaClient } from "@prisma/client";
 import type { AppVariables } from "../types/hono.js";
 import { maybeDeliverSignalWebhooks } from "../services/signal.js";
-import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, importTaskSchema } from "./tasks.js";
+import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, deliverableReposRefusal, importTaskSchema } from "./tasks.js";
 import { hasProjectAccess, hasProjectRole } from "../services/team-access.js";
 import { forbidden } from "../middleware/error.js";
 import { GroundingAccessError, groundingAuthority, groundingWorkflow, unavailable } from "../services/grounding-context.js";
@@ -67,6 +67,9 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           if (statusError) throw new z.ZodError(statusError.issues.map(issue => ({ ...issue, path: [...(batch ? ["tasks", index] : []), ...issue.path] })));
         }
         if (actor.type === "agent" && items.some(item => item.status !== undefined && item.status !== "backlog")) return c.json({ error: "backlog_routing_enforced", message: "Agent-created tasks must enter backlog." }, 400);
+        // The legacy creator's repository check, here ahead of the create transactions: no lock is held while GitHub answers.
+        const repoRefusal = await deliverableReposRefusal(c, actor.userId, items);
+        if (repoRefusal) return repoRefusal;
         const create = async (body: z.infer<typeof createTaskSchema>) => {
           const committed = await groundingTransaction(db, async tx => {
           await lockGroundingProjects(tx, [selection.projectId]);

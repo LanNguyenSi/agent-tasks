@@ -585,6 +585,29 @@ const deliverableRepoSchema = z
 /** 403 message of the create routes (single, batch import, grounding router) when a caller that is not a human project admin names deliverableRepo. */
 export const DELIVERABLE_REPO_CREATE_REFUSAL = "Only project admins may set deliverableRepo";
 
+/**
+ * The repository check of the create routes (single, batch import, grounding
+ * router), with PATCH's answers: the acting admin's own GitHub connection must
+ * read every deliverableRepo the items name. Each repository is asked once,
+ * whatever its letter case, and the first refusal is returned; items that name
+ * none ask nobody. Call it after the admin rule and outside a transaction.
+ */
+export async function deliverableReposRefusal(
+  c: Context<{ Variables: AppVariables }>,
+  userId: string,
+  items: ReadonlyArray<{ deliverableRepo?: string }>,
+): Promise<Response | null> {
+  const repos = new Map<string, string>();
+  for (const { deliverableRepo } of items) {
+    if (deliverableRepo !== undefined) repos.set(deliverableRepo.toLowerCase(), deliverableRepo);
+  }
+  for (const repo of repos.values()) {
+    const refusal = await githubRepoRefusal(c, userId, repo, "deliverableRepo");
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
 // A task status name as it arrives on a write. Deliberately unchecked here: the routes judge it against
 // the workflow (statusInputError), and a value of any kind (empty, over-long, not a string) still gets the
 // single invalid_value issue the old fixed list gave; that issue does not echo the value.
@@ -1346,6 +1369,11 @@ taskRouter.post(
       }
     }
 
+    // A deliverableRepo needs the admin's own GitHub connection to read it,
+    // as on PATCH. Asked last, after the refusals above.
+    const repoRefusal = await deliverableReposRefusal(c, actor.userId, [body]);
+    if (repoRefusal) return repoRefusal;
+
     // No explicit status: start in the effective workflow's initial state
     // (pinned row, else project default, else built-in `open`). Resolved below
     // the workflowId check above, so a foreign pin is refused before this
@@ -1608,6 +1636,11 @@ taskRouter.post(
         );
       }
     }
+
+    // Single create's repository check over the whole batch: one repository the
+    // admin cannot read refuses it before any insert.
+    const repoRefusal = await deliverableReposRefusal(c, actor.userId, body.tasks);
+    if (repoRefusal) return repoRefusal;
 
     const created: Array<{ index: number; id: string }> = [];
     const skipped: string[] = [...inBatchDupes];

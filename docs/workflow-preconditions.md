@@ -758,16 +758,24 @@ pull request of any repository when no repo is bound. The MCP server has no teac
   task whose foreign `deliverableRepo` makes `ciGreen` and `prMerged` count
   as satisfied (see below). An agent that needs a cross-repo task asks the
   operator to create it or to set the field.
-- **`PATCH` needs the admin's own GitHub connection to read a new value.**
-  When `PATCH /api/tasks/:id` changes `deliverableRepo` to another
-  repository, the acting admin's own stored GitHub connection must be able to
-  read it, with the same answers as linking a project: `403
-  github_not_connected` (no connection, or GitHub rejects its token), `400
-  github_repo_invalid` (not a GitHub `owner/repo` name), `422
-  github_repo_unreadable` and `502 github_unavailable`. On a refusal nothing
-  in the request is written. The role check comes first, clearing with `null`
-  and repeating the stored value ask GitHub nothing, and a Grounding-enrolled
-  task follows the same rule. This check runs on `PATCH`.
+- **The admin's own GitHub connection must be able to read the repository.**
+  This holds when a task is created with `deliverableRepo` (single create,
+  batch import and the Grounding creation route) and when
+  `PATCH /api/tasks/:id` changes it to another repository, with the same
+  answers as linking a project: `403 github_not_connected` (no connection, or
+  GitHub rejects its token), `400 github_repo_invalid` (not a GitHub
+  `owner/repo` name), `422 github_repo_unreadable` and `502
+  github_unavailable`. So an admin without a GitHub connection cannot set the
+  field, also not to the project's own repo. On a refusal nothing in the
+  request is written or created. On create, GitHub is asked after the role,
+  status and routing checks, once per distinct repository of an import
+  (letter case ignored), and one unreadable repository refuses the whole
+  batch. The Grounding creation route asks before its create transaction,
+  so also before its `workflowId` and `dependsOn` checks. On `PATCH` the role check comes first, clearing with `null` and
+  repeating the stored value ask GitHub nothing, and a Grounding-enrolled
+  task follows the same rule. A request without the field asks GitHub
+  nothing. The check runs when the value is set: access lost later does not
+  change tasks that already name the repository.
 
 **`ciGreen` / `prMerged` on a foreign deliverable (v1 semantics)**: this
 project's GitHub delegation token has no standing on a foreign repo, so
