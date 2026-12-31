@@ -35,9 +35,9 @@ async function runFixtures(): Promise<Report> {
     stdio: "ignore",
     env: {
       ...process.env,
-      DATABASE_URL: "postgresql://user:password@db.guard.invalid:5432/guard_test",
+      DATABASE_URL: "postgresql://user:password@DB.guard.invalid:5432/guard_test",
       GROUNDING_TEST_DATABASE_URL: "postgresql://user:password@grounding.guard.invalid:5432/guard_test",
-      REDIS_URL: "redis://cache.guard.invalid:6379",
+      REDIS_URL: "redis://[2001:db8::5]:6379",
     },
   });
   const timer = setTimeout(() => process.kill(-child.pid!, "SIGKILL"), 90_000);
@@ -61,9 +61,10 @@ describe("the test network guard", () => {
     "allowed the name localhost, through fetch",
     "allowed a foreign-looking name that resolves to loopback",
     "allowed a unix socket",
-    "allowed the configured host db.guard.invalid",
+    "allowed a lookup of the caller's own that fails",
+    "allowed the configured IPv6 address",
+    "allowed the configured host db.GUARD.invalid",
     "allowed the configured host grounding.guard.invalid",
-    "allowed the configured host cache.guard.invalid",
   ])("lets this pass: %s", (name) => {
     const result = file("connections.fixture.ts").assertionResults.find((test) => test.fullName === name);
     expect(result).toMatchObject({ status: "passed", failureMessages: [] });

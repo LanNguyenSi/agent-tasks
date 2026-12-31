@@ -87,8 +87,18 @@ describe("allowed", () => {
     expect(await open({ path: unixPath })).toBe("connected");
     expect(await outcome(new net.Socket().connect(unixPath))).toBe("connected");
   });
+  it("a lookup of the caller's own that fails", async () => {
+    const lookup: net.LookupFunction = (_name, _options, done) => void setImmediate(() => done(new Error("no such service"), "", 4));
+    expect(await open({ host: "service.guard.test", port, autoSelectFamily: false, lookup })).toBe("no such service");
+  });
+  // Stopped at the bind, which fails for an address that is not this machine's:
+  // nothing is sent.
+  it("the configured IPv6 address", async () => {
+    expect(await open({ host: "2001:db8::5", port: 1, localAddress: "2001:db8::99" })).not.toMatch(REFUSED);
+  });
   // Stopped at the lookup: a configured host is let through to a real connect.
-  it.each(["db.guard.invalid", "grounding.guard.invalid", "cache.guard.invalid"])("the configured host %s", async (host) => {
+  // The first is written in another case in its URL, and in another one here.
+  it.each(["db.GUARD.invalid", "grounding.guard.invalid"])("the configured host %s", async (host) => {
     const socket = net.connect({ host, port: 1, autoSelectFamily: false, lookup: answers("192.0.2.9") });
     const lookupError = await new Promise((done) => socket.once("lookup", (error) => {
       socket.destroy();

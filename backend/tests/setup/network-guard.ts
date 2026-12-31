@@ -12,9 +12,12 @@
  *
  * Outside the guard: the Prisma engine, spawned programs (the prisma CLI, git),
  * threads and processes a test starts, UDP, and DNS queries themselves (a
- * foreign name is resolved before it is refused). An attempt that is recorded
- * after the last hook of its file (a name still resolving then) is refused but
- * fails nothing.
+ * foreign name is resolved before it is refused).
+ *
+ * Refused, but failing no test: an attempt recorded after the last hook of its
+ * file (a name still resolving then); one swallowed at module level in a file
+ * whose tests are all skipped, where no hook runs; and one swallowed inside an
+ * `it.fails` test, which takes the guard's failure for the expected one.
  */
 import dns from "node:dns";
 import { BlockList, Socket, isIP, type LookupFunction } from "node:net";

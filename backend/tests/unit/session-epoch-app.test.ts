@@ -22,7 +22,7 @@
  * The last describe block pins that no route serves the former sign-in path
  * that took a GitHub access token from the request body.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { Hono } from "hono";
 import type { AppVariables } from "../../src/types/hono.js";
 
@@ -236,6 +236,22 @@ describe("logout ends the sessions a user captured before it (real createApp)", 
 
     expect((await app().request("/api/teams", withCookie(pair))).status).toBe(401);
     expect((await app().request("/api/teams", withBearer(token))).status).toBe(401);
+  });
+
+  it("a logout whose epoch moved after its session was read leaves the epoch as it is", async () => {
+    const { pair } = await login();
+    const { prisma } = await import("../../src/lib/prisma.js");
+    const updateMany = prisma.user.updateMany as unknown as Mock<(args: unknown) => Promise<{ count: number }>>;
+    const standIn = updateMany.getMockImplementation()!;
+    // Another logout of the same session ends it between the read and the write.
+    updateMany.mockImplementationOnce((args) => {
+      store.users.get("user-1")!.sessionEpoch = 1;
+      return standIn(args);
+    });
+
+    expect((await logout(withCookie(pair))).status).toBe(200);
+
+    expect(store.users.get("user-1")!.sessionEpoch).toBe(1);
   });
 
   it("a session minted after the logout works, and replaying the old cookie to log out again does not end it", async () => {
