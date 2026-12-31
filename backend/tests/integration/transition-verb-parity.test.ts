@@ -92,6 +92,7 @@ import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-
 import { logAuditEvent } from "../../src/services/audit.js";
 import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
 import { emitTaskAvailableSignal } from "../../src/services/task-signal.js";
+import { NO_CLAIM_ON_TASK_MESSAGE } from "../../src/services/claim-refusal-texts.js";
 import { performPrMerge } from "../../src/services/github-merge.js";
 import { githubRouter } from "../../src/routes/github.js";
 import { createGroundingRemoteTargetGuard } from "../../src/services/grounding-scope.js";
@@ -643,18 +644,21 @@ describe("POST /tasks/:id/transition beyond the v2 verbs", () => {
 /** LOOPED plus the way back from the work stage. The backlog is no workflow state, so no edge names it. */
 const RETURNS = { ...LOOPED, transitions: [...LOOPED.transitions, { from: "in_progress", to: "open" }] };
 
-/** The claims the calling agent holds. Where the work claim is not its own, another agent holds it. */
+/** The claims the calling agent holds. Where the work claim is not its own, another agent holds it, unless the entry says nobody does. */
 const HOLDERS = {
   none: { work: "other" },
+  "none, on a task nobody holds": {},
   "the work claim": { work: "caller" },
   "the review lock": { work: "other", review: "caller" },
   both: { work: "caller", review: "caller" },
 } satisfies Record<string, Pick<Seed, "work" | "review">>;
 
 const moved = (work: Holder, review: Holder = null): Outcome => ({ code: 200, after: { status: "open", work, review } });
-const forbiddenWith = (message: string): Outcome => ({ code: 403, error: "forbidden", answer: { message: expect.stringContaining(message) } });
+/** The whole message: the refusal of a work start and that of giving up a claim share a prefix. */
+const forbiddenWith = (message: string): Outcome => ({ code: 403, error: "forbidden", answer: { message } });
 const needsClaimScope = forbiddenWith("Missing scope: tasks:claim");
-const holdsNoClaim = forbiddenWith("You do not hold a claim on this task");
+const needsStartScopes = forbiddenWith("Missing scope: tasks:claim, tasks:transition");
+const holdsNoClaim = forbiddenWith(NO_CLAIM_ON_TASK_MESSAGE);
 const unpromoted: Outcome = { code: 403, error: "backlog_not_promoted" };
 
 interface ReturnRow {
@@ -667,10 +671,11 @@ interface ReturnRow {
 }
 
 const TO_INITIAL: ReturnRow[] = [
-  // A task no human has promoted: leaving the backlog is held to the claim scope, then refused.
-  { from: "backlog", holds: "none", scoped: unpromoted, unscoped: needsClaimScope },
+  // A task no human has promoted: leaving the backlog is held to the claim scope, then refused. The holder of
+  // the work claim is asked for it as the one giving the claim up, anyone else as for a work start.
+  { from: "backlog", holds: "none", scoped: unpromoted, unscoped: needsStartScopes },
   { from: "backlog", holds: "the work claim", scoped: unpromoted, unscoped: needsClaimScope },
-  { from: "backlog", holds: "the review lock", scoped: unpromoted, unscoped: needsClaimScope },
+  { from: "backlog", holds: "the review lock", scoped: unpromoted, unscoped: needsStartScopes },
   { from: "backlog", holds: "both", scoped: unpromoted, unscoped: needsClaimScope },
   // The edge from the initial state to itself gives nothing up.
   { from: "open", holds: "none", scoped: moved("other"), unscoped: moved("other") },
@@ -689,6 +694,7 @@ const TO_INITIAL: ReturnRow[] = [
   { from: "review", holds: "both", scoped: moved(null), unscoped: needsClaimScope },
   // A terminal state has no claim rule beyond the scope for giving up the work claim.
   { from: "done", holds: "none", scoped: moved("other"), unscoped: moved("other") },
+  { from: "done", holds: "none, on a task nobody holds", scoped: moved(null), unscoped: moved(null) },
   { from: "done", holds: "the work claim", scoped: moved(null), unscoped: needsClaimScope },
   { from: "done", holds: "the review lock", scoped: moved("other", "caller"), unscoped: moved("other", "caller") },
   { from: "done", holds: "both", scoped: moved(null, "caller"), unscoped: needsClaimScope },
