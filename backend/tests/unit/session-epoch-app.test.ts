@@ -10,7 +10,10 @@
  * server-to-server caller stores and sends). A session minted after the logout
  * works, and a replay of the old cookie to logout again does not end it.
  * A GitHub sign-in of a known user leaves the epoch where it was, so it
- * neither revives an ended token nor ends a live one.
+ * neither revives an ended token nor ends a live one. The other writes to a
+ * signed-in user's row leave it too: the e-mail backfill at a GitHub sign-in,
+ * the GitHub connect and the profile refresh at an SSO sign-in (real routes and
+ * services, only the calls to GitHub and the identity provider replaced).
  *
  * `GET /api/auth/me` is mounted behind `authMiddleware` in app.ts, so through
  * the app a stale cookie gets the middleware's 401; the `{ user: null }` answer
@@ -34,6 +37,17 @@ interface UserRow {
 }
 
 const store = vi.hoisted(() => ({ users: new Map<string, Record<string, unknown>>() }));
+/** The SSO connection of the team `acme`; the secret is encrypted in `beforeAll`. */
+const sso = vi.hoisted(() => ({
+  id: "conn-1",
+  teamId: "team-1",
+  issuer: "https://idp.example.test",
+  clientId: "client-1",
+  clientSecretEnc: "",
+  emailDomains: ["example.test"],
+  autoProvision: true,
+  enabled: true,
+}));
 
 function findUser(where: Record<string, unknown>): UserRow | null {
   for (const row of store.users.values()) {
@@ -42,10 +56,30 @@ function findUser(where: Record<string, unknown>): UserRow | null {
   return null;
 }
 
-vi.mock("../../src/lib/prisma.js", () => ({
-  prisma: {
+/** Applies `data` as Prisma does: `undefined` leaves a column, `{ increment: n }` adds to it. */
+function write(row: Record<string, unknown>, data: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined) continue;
+    const step = (value as { increment?: number } | null)?.increment;
+    row[key] = step === undefined ? value : (row[key] as number) + step;
+  }
+}
+
+vi.mock("../../src/lib/prisma.js", () => {
+  const prisma = {
     agentToken: { findUnique: vi.fn().mockResolvedValue(null), update: vi.fn() },
-    teamMember: { findMany: vi.fn().mockResolvedValue([]) },
+    team: { findUnique: vi.fn().mockResolvedValue({ id: "team-1", slug: "acme", name: "Acme" }) },
+    teamMember: { findMany: vi.fn().mockResolvedValue([]), upsert: vi.fn() },
+    ssoConnection: { findUnique: vi.fn(async () => sso) },
+    userIdentity: {
+      findUnique: vi.fn().mockResolvedValue({ id: "identity-1", ssoConnectionId: "conn-1" }),
+      update: vi.fn(),
+    },
+    // The two row locks of an SSO sign-in: the identity row, else the connection.
+    $queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+      sql.join("").includes("user_identities") ? [{ userId: "user-1", ssoConnectionId: "conn-1" }] : [sso],
+    ),
+    $transaction: vi.fn(async (run: (tx: unknown) => unknown): Promise<unknown> => run(prisma)),
     user: {
       findUnique: vi.fn(async ({ where, select }: { where: Record<string, unknown>; select?: Record<string, boolean> }) => {
         const row = findUser(where);
@@ -54,24 +88,19 @@ vi.mock("../../src/lib/prisma.js", () => ({
       }),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = store.users.get(where.id)!;
-        // `{ increment: n }` adds to the column, as the database does.
-        for (const [key, value] of Object.entries(data)) {
-          const step = (value as { increment?: number } | null | undefined)?.increment;
-          row[key] = step === undefined ? value : (row[key] as number) + step;
-        }
+        write(row, data);
         return { ...row };
       }),
-      updateMany: vi.fn(
-        async ({ where, data }: { where: { id: string; sessionEpoch: number }; data: { sessionEpoch: { increment: number } } }) => {
-          const row = store.users.get(where.id);
-          if (!row || row.sessionEpoch !== where.sessionEpoch) return { count: 0 };
-          row.sessionEpoch = (row.sessionEpoch as number) + data.sessionEpoch.increment;
-          return { count: 1 };
-        },
-      ),
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        const row = findUser(where);
+        if (!row) return { count: 0 };
+        write(row, data);
+        return { count: 1 };
+      }),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 vi.mock("../../src/services/github-oauth.js", () => ({
   buildAuthorizationUrl: vi.fn(),
@@ -79,10 +108,22 @@ vi.mock("../../src/services/github-oauth.js", () => ({
   generateState: vi.fn(),
   fetchGitHubUser: vi.fn().mockResolvedValue({ id: 7, login: "someone", name: null, avatar_url: "", email: null }),
 }));
+vi.mock("../../src/services/oidc.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/oidc.js")>()),
+  discover: vi.fn().mockResolvedValue({ discovery: {}, jwks: {} }),
+  exchangeCode: vi.fn().mockResolvedValue({ id_token: "id-token" }),
+  verifyIdToken: vi.fn().mockResolvedValue({
+    sub: "sub-1",
+    email: "renamed@example.test",
+    email_verified: true,
+    name: "Someone Renamed",
+  }),
+}));
 vi.mock("../../src/services/audit.js", () => ({ logAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 
 const PREVIOUS_DATABASE_URL = process.env.DATABASE_URL;
 const PREVIOUS_SESSION_SECRET = process.env.SESSION_SECRET;
+const PREVIOUS_SSO_ENCRYPTION_KEY = process.env.SSO_ENCRYPTION_KEY;
 const SESSION_SECRET = "z".repeat(32);
 const PASSWORD = "correct horse battery";
 
@@ -97,6 +138,9 @@ beforeAll(async () => {
   // createApp argument: pin both to the same value so an ambient CORS_ORIGINS
   // cannot split them.
   process.env.CORS_ORIGINS = "http://localhost:3000";
+  process.env.SSO_ENCRYPTION_KEY = "ab".repeat(32);
+  const { encryptSecret } = await import("../../src/services/sso-crypto.js");
+  sso.clientSecretEnc = await encryptSecret("client-secret", process.env.SSO_ENCRYPTION_KEY);
   ({ createApp } = await import("../../src/app.js"));
   ({ authRouter } = await import("../../src/routes/auth.js"));
   ({ hashPassword } = await import("../../src/services/password.js"));
@@ -107,6 +151,8 @@ afterAll(() => {
   else process.env.DATABASE_URL = PREVIOUS_DATABASE_URL;
   if (PREVIOUS_SESSION_SECRET === undefined) delete process.env.SESSION_SECRET;
   else process.env.SESSION_SECRET = PREVIOUS_SESSION_SECRET;
+  if (PREVIOUS_SSO_ENCRYPTION_KEY === undefined) delete process.env.SSO_ENCRYPTION_KEY;
+  else process.env.SSO_ENCRYPTION_KEY = PREVIOUS_SSO_ENCRYPTION_KEY;
 });
 
 beforeEach(async () => {
@@ -253,6 +299,59 @@ describe("a GitHub sign-in of a known user and the session epoch (real createApp
     expect(user.sessionEpoch).toBe(2);
     const { decryptGithubToken } = await import("../../src/services/github-token-crypto.js");
     expect(decryptGithubToken(user.githubAccessToken as string)).toBe("gho_exchanged");
+  });
+});
+
+describe("the other writes to a signed-in user's row and the session epoch (real createApp, real services)", () => {
+  const signIn = { path: "/api/auth/github/callback?code=oauth-code&state=oauth-state", cookie: "oauth_state=oauth-state; oauth_intent=login" };
+  it.each([
+    {
+      write: "the e-mail backfill at a GitHub sign-in",
+      arrange: async (user: Record<string, unknown>) => {
+        Object.assign(user, { githubId: "7", email: null });
+        const { fetchGitHubUser } = await import("../../src/services/github-oauth.js");
+        vi.mocked(fetchGitHubUser).mockResolvedValueOnce({ id: 7, login: "someone", name: null, avatar_url: "", email: "Backfilled@example.test" });
+      },
+      request: () => signIn,
+      landing: "/home",
+      written: { email: "backfilled@example.test" },
+    },
+    {
+      write: "the GitHub connect",
+      arrange: async () => {},
+      request: (session: string) => ({
+        path: signIn.path,
+        cookie: `oauth_state=oauth-state; oauth_intent=connect; oauth_connect_user=user-1; session=${encodeURIComponent(session)}`,
+      }),
+      landing: "/settings?github_connected=1",
+      written: { githubId: "7" },
+    },
+    {
+      write: "the profile refresh at an SSO sign-in",
+      arrange: async () => {},
+      request: () => ({
+        path: "/api/auth/sso/acme/callback?code=oidc-code&state=sso-state",
+        cookie: "sso_state=sso-state; sso_nonce=nonce; sso_team=acme; sso_pkce=verifier",
+      }),
+      landing: "/home",
+      written: { name: "Someone Renamed", email: "renamed@example.test" },
+    },
+  ])("$write keeps the epoch, so an earlier session token still works", async ({ arrange, request, landing, written }) => {
+    const user = store.users.get("user-1")!;
+    user.sessionEpoch = 3;
+    await arrange(user);
+    const { createSessionToken } = await import("../../src/services/session.js");
+    const earlier = await createSessionToken("user-1", 3, SESSION_SECRET);
+
+    const { path, cookie } = request(earlier);
+    const res = await app().request(path, { headers: { Cookie: cookie } });
+
+    expect(res.status).toBe(302);
+    const to = new URL(res.headers.get("location")!);
+    expect(to.pathname + to.search).toBe(landing);
+    expect(user).toMatchObject(written);
+    expect(user.sessionEpoch).toBe(3);
+    expect((await app().request("/api/teams", withBearer(earlier))).status).toBe(200);
   });
 });
 

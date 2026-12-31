@@ -22,7 +22,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { beforeAll, afterAll, beforeEach, describe, it, expect, vi } from "vitest";
+import { beforeAll, afterAll, beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { Hono } from "hono";
 import type { AppVariables } from "../../src/types/hono.js";
 import type { Actor } from "../../src/types/auth.js";
@@ -1326,6 +1326,14 @@ describe("who is told that a task ended", () => {
     shared.githubToken = "token";
     vi.mocked(performPrMerge).mockResolvedValue(merged);
   };
+  // An approval with a delegation token reads the pull request head from
+  // GitHub. The token here is made up, so the read is answered as refused.
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 401 })));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
   it.each(NOTICES)("$name", async ({ name: _name, by, method, path, body, status, told, via, ...seed }) => {
     const world = await seedTeam(seed);

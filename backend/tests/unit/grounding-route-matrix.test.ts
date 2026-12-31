@@ -191,23 +191,25 @@ it("a stored answer sent in place of a write conflict carries no Retry-After", a
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
   const first = await app().fetch(request({ status: "in_progress" }));
   await store.db.task.update({ where: { id: f.taskId }, data: { status: "open", claimedByAgentId: null } });
-  await store.db.$executeRawUnsafe("CREATE FUNCTION undo_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$");
-  onTestFinished(async () => { await store.db.$executeRawUnsafe("DROP FUNCTION undo_task_update() CASCADE"); });
-  await store.db.$executeRawUnsafe(`CREATE TRIGGER undo_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${f.taskId}') EXECUTE FUNCTION undo_task_update()`);
+  await failTaskUpdates();
   const conflict = await app().fetch(request({ status: "in_progress" }, "transition", token, "another"));
   expect([conflict.status, conflict.headers.get("Retry-After")]).toEqual([409, "1"]);
   vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
   const response = await app().fetch(request({ status: "in_progress" }));
   expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([200, null, await first.json()]);
 });
-it("a work start whose key another request used since its lookup stays refused and claims nothing", async () => {
+// The refusal is the start's own, not the second lookup's conflict, and keeps its wait.
+it.each<[string, () => Promise<void>, string | null, Record<string, unknown>]>([
+  ["by its own check", async () => {}, null, { error: "conflict", message: "Task state changed before the request completed" }],
+  ["by a write conflict", failTaskUpdates, "1", expect.objectContaining({ error: "claim_write_conflict" })],
+])("a work start refused %s, under a key another request used since its lookup, stays refused and claims nothing", async (_name, arrange, retryAfter, refusal) => {
   // The claimant's return is stored under the key.
   expect((await app().fetch(request({ status: "open" }))).status).toBe(200);
+  await arrange();
   const before = await snapshot();
   vi.spyOn(f.service, "lookupRouteOperation").mockResolvedValueOnce(null);
   const response = await app().fetch(request({ status: "in_progress" }));
-  // The start's own refusal, not the lookup's conflict.
-  expect([response.status, await response.json()]).toEqual([409, { error: "conflict", message: "Task state changed before the request completed" }]);
+  expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual([409, retryAfter, refusal]);
   // The start's gate events are written ahead of the claim write, as on /start; the claim itself is rolled back.
   const after = await snapshot();
   expect([after.task, after.binding, after.operations]).toEqual([before.task, before.binding, before.operations]);
@@ -296,6 +298,12 @@ it("an agent ends a task from the initial state only with the work claim", async
   }
   expect(await snapshot()).toEqual(before);
 });
+/** Until the test ends, every update of its task row loses to another writer. */
+async function failTaskUpdates() {
+  await store.db.$executeRawUnsafe("CREATE FUNCTION undo_task_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'undone' USING ERRCODE = '40001'; END $$");
+  onTestFinished(async () => { await store.db.$executeRawUnsafe("DROP FUNCTION undo_task_update() CASCADE"); });
+  await store.db.$executeRawUnsafe(`CREATE TRIGGER undo_task_update BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${f.taskId}') EXECUTE FUNCTION undo_task_update()`);
+}
 /** The direct route's unlocked read of the task answers `stale`; every write and every locked read sees the row. */
 function staleRead(stale: Record<string, unknown>) {
   const task = new Proxy(store.db.task, { get: (target, property) => property === "findUnique"

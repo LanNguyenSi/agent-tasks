@@ -3,6 +3,8 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     environment: "node",
+    // Fails a test that tries to connect to a foreign host.
+    setupFiles: ["tests/setup/network-guard.ts"],
     coverage: {
       provider: "v8",
       thresholds: {
