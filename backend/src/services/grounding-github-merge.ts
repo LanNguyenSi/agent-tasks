@@ -176,6 +176,7 @@ export class GroundingGithubMergeService extends GroundingFinalizationService {
         if (!isTerminalState(def, decision.to)) throw new GroundingAccessError("bad_state", 409);
         await groundingMergeConsent(db, actor, task.project.teamId);
         const memberIdentity = mergeIdentitySchema.parse({ repo: linked.repo, prNumber: linked.prNumber, headSha: await this.requestHead(childRequest)({ actor, teamId: task.project.teamId, repo: linked.repo, prNumber: linked.prNumber, db }), method: request.method });
+        await this.assertReviewedHead(db, task, actor, childRequest, memberIdentity.headSha);
         if (sharedHead !== undefined && memberIdentity.headSha !== sharedHead) mismatch();
         sharedHead = memberIdentity.headSha;
         if (decision.ciHeadSha !== null && decision.ciHeadSha !== sharedHead) mismatch();
@@ -216,6 +217,7 @@ export class GroundingGithubMergeService extends GroundingFinalizationService {
         const linked = binding(member.task);
         if (linked.canonicalRepo !== group.repo || linked.prNumber !== group.prNumber) mismatch();
         const head = await this.requestHead(request)({ actor, teamId: member.task.project.teamId, repo: linked.repo, prNumber: linked.prNumber, db });
+        await this.assertReviewedHead(db, member.task, actor, request, head);
         if (head !== remote.headSha || (decision.ciHeadSha !== null && decision.ciHeadSha !== head)) mismatch();
         decisions.push(decision);
       }
@@ -236,7 +238,7 @@ export class GroundingGithubMergeService extends GroundingFinalizationService {
       // No awaited dispatch writes may follow this final expiry sample.
       for (const decision of decisions) if (decision.expiresAt !== null && this.time() >= decision.expiresAt) throw new GroundingDecisionError("grounding_finalization_pending");
       return { remote, token, alreadyMerged };
-    });
+    }).catch(error => this.refuseDispatch(error, taskId, actor, key));
     if ("historical" in dispatch) return dispatch.historical;
     if (!dispatch.remote) return this.recoverMerge(taskId, actor, key, afterCommit);
     try { if (!dispatch.alreadyMerged) await this.groupProvider.merge(dispatch.remote, dispatch.token); }

@@ -27,7 +27,7 @@ export class GroundingAccessError extends Error {
    * routers serialise it as the response's `message`. Absent (the default),
    * the refusal body stays the bare `{ error: code }`. */
   readonly detail?: string;
-  constructor(readonly code: "grounding_task_held" | "forbidden" | "not_found" | "bad_state" | "grounding_not_provisioned" | "grounding_finalization_pending" | "grounding_operation_conflict" | "precondition_failed" | "grounding_history_retained" | "merge_in_progress", readonly status: 403 | 404 | 409, message?: string) {
+  constructor(readonly code: "grounding_task_held" | "forbidden" | "not_found" | "bad_state" | "grounding_not_provisioned" | "grounding_finalization_pending" | "grounding_operation_conflict" | "precondition_failed" | "grounding_history_retained" | "merge_in_progress" | "reviewed_pr_changed" | "reviewed_head_unknown" | "reviewed_head_changed", readonly status: 403 | 404 | 409, message?: string) {
     super(message ?? code);
     this.detail = message;
   }

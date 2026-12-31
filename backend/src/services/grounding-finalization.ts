@@ -2,18 +2,32 @@ import type { Prisma } from "@prisma/client";
 import { readGroundingRoutePlan } from "./grounding-route-effects.js";
 import { logGroundingDecision } from "./audit.js";
 import type { Actor } from "../types/auth.js";
-import { GroundingCompletionService, groundingDecisionDigest, type GroundingCompletionDependencies, type GroundingAfterCommit, type GroundingDecision } from "./grounding-completion.js";
+import { GroundingCompletionService, groundingDecisionDigest, ReviewedMergeRefused, type GroundingCompletionDependencies, type GroundingAfterCommit, type GroundingDecision } from "./grounding-completion.js";
 import { operationAccess, findOperation, operationRequest, type OperationInput } from "./grounding-operations.js";
 import { lockGroundingTask, invalidateGroundingContext, GroundingDecisionError } from "./grounding-transaction.js";
 import { canonicalGroundingJson, groundingWorkflow, projectGroundingContext, GroundingAccessError, mismatch } from "./grounding-context.js";
 import { githubPrUrlMatches } from "./grounding-github-fence.js";
-import { groundingMergeConsent, githubGroundingMergeProvider, matchesGroundingMerge, mergeIdentitySchema, type GroundingMergeProvider } from "./grounding-merge-provider.js";
+import { groundingMergeConsent, githubGroundingMergeProvider, matchesGroundingMerge, mergeIdentitySchema, type GroundingMergeProvider, type MergeIdentity } from "./grounding-merge-provider.js";
 
 /** Remote effects happen only after the durable dispatch claim commits. */
 export class GroundingFinalizationService extends GroundingCompletionService {
   private readonly provider: GroundingMergeProvider;
   constructor(deps: GroundingCompletionDependencies & { mergeProvider?: GroundingMergeProvider }) {
     super(deps); this.provider = deps.mergeProvider ?? githubGroundingMergeProvider;
+  }
+  protected override async mergedOnGithub(remote: MergeIdentity, token: string) {
+    // A read that fails proves nothing, so the head stays refused.
+    try { return matchesGroundingMerge(remote, await this.provider.read(remote, token)); }
+    catch { return false; }
+  }
+  /**
+   * A reservation whose dispatch was refused over the review is cancelled:
+   * while it stands, the review lock can be neither released nor taken, which
+   * is the way out the refusal names. Nothing was sent for it.
+   */
+  protected async refuseDispatch(error: unknown, taskId: string, actor: Actor, key: string): Promise<never> {
+    if (error instanceof ReviewedMergeRefused) await this.cancelMerge(taskId, actor, key, error.code).catch(() => undefined);
+    throw error;
   }
   async dispatchMerge(taskId: string, actor: Actor, key: string, afterCommit?: GroundingAfterCommit) {
     const dispatch = await this.transaction(async db => {
@@ -32,6 +46,7 @@ export class GroundingFinalizationService extends GroundingCompletionService {
       const token = await groundingMergeConsent(db, actor, task.project.teamId);
       const identity = mergeIdentitySchema.parse({ repo: operation.repo, prNumber: operation.prNumber, headSha: operation.headSha, method: operation.mergeMethod });
       const currentHead = await this.requestHead(request)({ actor, teamId: task.project.teamId, repo: identity.repo, prNumber: identity.prNumber, db });
+      await this.assertReviewedHead(db, task, actor, request, currentHead);
       if (currentHead !== identity.headSha || (decision.ciHeadSha !== null && decision.ciHeadSha !== currentHead)) mismatch();
       let alreadyMerged = false;
       let dispatchDecision: Prisma.InputJsonValue | undefined;
@@ -50,7 +65,7 @@ export class GroundingFinalizationService extends GroundingCompletionService {
       // The authorization sample is fresh through the last awaited dispatch write.
       if (decision.expiresAt !== null && this.time() >= decision.expiresAt) throw new GroundingDecisionError("grounding_finalization_pending");
       return { identity, token, alreadyMerged };
-    });
+    }).catch(error => this.refuseDispatch(error, taskId, actor, key));
     if ("historical" in dispatch) return dispatch.historical;
     if (!dispatch.identity) return this.recoverMerge(taskId, actor, key, afterCommit);
     try { if (!dispatch.alreadyMerged) await this.provider.merge(dispatch.identity, dispatch.token); }

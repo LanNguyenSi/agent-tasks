@@ -223,6 +223,35 @@ it.each(["expiry", "peer_trust", "head", "consent", "authority"])("GROUP fresh %
   expect(f.seed.merge).not.toHaveBeenCalled();
 });
 
+const REVIEW = { reviewedPrNumber: 42, reviewedHeadSha: "a".repeat(40), reviewPinnedAt: new Date(0) };
+const staleReviews = [
+  { code: "reviewed_pr_changed", stale: { ...REVIEW, reviewedPrNumber: 41 } },
+  { code: "reviewed_head_changed", stale: { ...REVIEW, reviewedHeadSha: "c".repeat(40) } },
+  { code: "reviewed_head_unknown", stale: { ...REVIEW, reviewedHeadSha: null } },
+];
+async function review(member: "seed" | "peer", data: typeof REVIEW | typeof staleReviews[number]["stale"]) { await store.db.task.update({ where: { id: f[member].taskId }, data }); }
+
+for (const member of ["seed", "peer"] as const) it.each(staleReviews)(`GROUP the ${member}'s own review record refuses the shared merge with $code`, async ({ code, stale }) => {
+  await f.evidence();
+  await review("seed", REVIEW); await review("peer", REVIEW); await review(member, stale);
+  const before = await f.snapshot();
+  await expect(f.reserve()).rejects.toMatchObject({ code, status: 409 });
+  expect(await f.snapshot()).toEqual(before);
+  expect(f.seed.merge).not.toHaveBeenCalled();
+});
+
+it("GROUP a peer's review record is checked again at the dispatch, and the refusal gives every reservation up", async () => {
+  await review("seed", REVIEW); await review("peer", REVIEW);
+  await reserve();
+  // The fence keeps the record from changing now, so a reservation that predates the check is arranged past its triggers.
+  await store.db.$transaction([store.db.$executeRaw`SET LOCAL session_replication_role = replica`, store.db.task.update({ where: { id: f.peer.taskId }, data: { reviewedHeadSha: "c".repeat(40) } })]);
+  await expect(f.dispatch()).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  const after = await f.snapshot();
+  expect(after.group?.state).toBe("CANCELLED"); expect(after.fence?.ownerId).toBeNull();
+  expect(after.seed.cohort?.reservationId).toBeNull(); expect(after.peer.cohort?.reservationId).toBeNull();
+  expect(f.seed.merge).not.toHaveBeenCalled();
+});
+
 it("GROUP peer CI failure is evaluated through the original completion gate", async () => {
   const definition = defaultWorkflowDefinition();
   for (const edge of definition.transitions) edge.requires = ["ciGreen"];
