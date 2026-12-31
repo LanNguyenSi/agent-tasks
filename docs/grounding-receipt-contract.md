@@ -473,6 +473,11 @@ until normal cache refresh. OFF, legacy or grounding-only overrides do not
 skip CI, merge consent or ordinary transition requirements. `prMerged` is
 discharged only by exact merged proof.
 
+Before these gates and the receipt are judged, the reservation and the dispatch
+compare each participant's pull request number and head with the record of its
+own review lock, and refuse a difference with `409` ([rule and
+exceptions](agent-workflow.md#server-side-pr-lifecycle)).
+
 Dispatch rechecks all participants' current authority, gates, context, head,
 trust and receipt freshness before durable RESERVED-to-DISPATCHED
 compare-and-set claims. Expiry during awaited dispatch writes aborts the local
@@ -514,6 +519,9 @@ records the decision and releases reservations and the fence. A repeated
 cancellation returns its stored result; a changed reason conflicts. Dispatch
 and cancellation have one serialized winner. DISPATCHED groups cannot be
 cancelled even when the PR appears open, and TTL expiry never unlocks them.
+A dispatch refused over the review record cancels its reservation itself, with
+the refusal's code as the reason, so that the review lock can be released and
+taken again ([details](agent-workflow.md#server-side-pr-lifecycle)).
 
 ### Repository exclusion
 

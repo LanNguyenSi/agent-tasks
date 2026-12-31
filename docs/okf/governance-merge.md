@@ -80,8 +80,9 @@ this, and a finished task repeats its recorded merge only for the pinned number.
 The merge of an enrolled task is bound to the pin of its review lock by one
 check, `assertReviewedHead` in `grounding-completion.ts`. `decide` asks it for
 every remote merge, so the single and the grouped service, the reservation and
-the dispatch, and every group member by its own pin pass it, before the receipt
-is judged; the head a reservation stores and the head a dispatch sends are
+the dispatch, and every group member by its own pin pass it, before the
+completion gates and the receipt are judged and after the 403 for a foreign
+deliverable (`refuseForeignMerge`); the head a reservation stores and the head a dispatch sends are
 checked once more, because they are separate reads. The refusals are those of
 the legacy merge (`reviewed_pr_changed`, `reviewed_head_changed`,
 `reviewed_head_unknown`, all 409). Not bound: `work_finish`,

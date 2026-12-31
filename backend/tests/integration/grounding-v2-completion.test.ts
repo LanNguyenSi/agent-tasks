@@ -291,6 +291,29 @@ for (const kind of ["single", "grouped"] as const) it.each(staleReviews)(`a ${ki
   expect(after.task?.status).toBe("review"); expect(f.merge).not.toHaveBeenCalled();
 });
 
+it("a refused dispatch still answers over the review when its reservation cannot be cancelled, and the repeated request cancels it", async () => {
+  await setup("task_merge"); await f.evidence("merge");
+  await f.service.reserveMerge(f.taskId, actor, "operation", mergeInput);
+  await makeStale("reviewed_head_changed", pastFence);
+  vi.spyOn(audit, "logGroundingDecision").mockRejectedValueOnce(new Error("database unavailable"));
+  await expect(f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  expect((await snapshot()).operations).toMatchObject([{ state: "RESERVED" }]);
+  await expect(f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  expect((await snapshot()).operations).toMatchObject([{ state: "CANCELLED" }]); expect(f.merge).not.toHaveBeenCalled();
+});
+
+it.each(["reservation", "dispatch"] as const)("a moved head whose CI is red is refused over the review, not over the CI, at the %s", async phase => {
+  await setup("task_merge", ["ciGreen"]); await store.db.task.update({ where: { id: f.taskId }, data: PIN });
+  const ci = vi.spyOn(checks, "fetchCheckRunStatus").mockResolvedValue({ state: "success", sha: f.head, total: 1, successful: 1, failing: 0, pending: 0 });
+  await f.evidence("merge");
+  if (phase === "dispatch") await f.service.reserveMerge(f.taskId, actor, "operation", mergeInput);
+  f.head = MOVED; ci.mockResolvedValue({ state: "failing", sha: MOVED, total: 1, successful: 0, failing: 1, pending: 0 });
+  await expect(phase === "reservation" ? f.service.reserveMerge(f.taskId, actor, "operation", mergeInput) : f.service.dispatchMerge(f.taskId, actor, "operation")).rejects.toMatchObject({ code: "reviewed_head_changed" });
+  const after = await snapshot();
+  expect(after.operations.map(operation => operation.state)).toEqual(phase === "reservation" ? [] : ["CANCELLED"]);
+  expect(after.cohort?.reservationId).toBeNull(); expect(f.merge).not.toHaveBeenCalled();
+});
+
 for (const kind of ["single", "grouped"] as const) it.each(["reservation", "dispatch"] as const)(`a ${kind} merge whose head moves between the reads of the %s is refused`, async phase => {
   await mergeFixture(kind, "OFF");
   await setup("task_merge"); await store.db.task.update({ where: { id: f.taskId }, data: PIN });
@@ -321,10 +344,26 @@ it("the lock on a grounded task records the head of a deliverable in another rep
   expect((await lock("claim")).status).toBe(200);
   expect(await f.task()).toMatchObject({ reviewedPrNumber: 42, reviewedHeadSha: f.head });
   expect(fetcher.mock.calls.map(([url, init]) => [String(url), new Headers(init?.headers).get("Authorization")])).toEqual([["https://api.github.com/repos/acme/repo/pulls/42", "Bearer test-only"]]);
-  await f.evidence("approve");
+  // Also with a stale record the answer is the foreign repository.
+  f.head = MOVED; await f.evidence("approve");
   const response = await a.fetch(request({ outcome: "approve", autoMerge: true }));
   expect({ status: response.status, body: await response.json() }).toMatchObject({ status: 403, body: { message: expect.stringContaining("foreign to this project") } });
   expect(f.merge).not.toHaveBeenCalled();
+});
+
+it("a failed enrolment lookup does not read the head of a deliverable in another repository: the lock is taken without one", async () => {
+  const { fetcher, lock } = await lockable();
+  await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: "acme/home" } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: "acme/repo" } });
+  const failed = vi.fn();
+  harness.db = store.db.$extends({ query: { groundingCohort: { async findUnique({ args, query }) {
+    // Only the lookup of the lock asks for the task id alone.
+    if (args.select && Object.keys(args.select).join() === "taskId") { failed(); throw new Error("database unavailable"); }
+    return query(args);
+  } } } }) as unknown as PrismaClient;
+  try { expect((await lock("claim")).status).toBe(200); } finally { harness.db = store.db; }
+  expect(failed).toHaveBeenCalledOnce(); expect(fetcher).not.toHaveBeenCalled();
+  expect(await f.task()).toMatchObject({ reviewClaimedByAgentId: ids.agent, reviewedPrNumber: 42, reviewedHeadSha: null, reviewPinnedAt: expect.any(Date) });
 });
 
 it("after a refusal over a moved head, releasing and retaking the lock lets the grounded merge through at the new head", async () => {

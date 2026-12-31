@@ -15,6 +15,13 @@ export async function completionGates(db: Prisma.TransactionClient, task: Ground
 export async function taskMergeCompletionGates(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, target: GroundingTarget, definition: unknown, authority: GroundingAuthority, remote: boolean, headProvider: GroundingHeadProvider) {
   return evaluateCompletionGates(db, task, actor, target, definition, authority, remote, headProvider, "allowAgentPrMerge");
 }
+function hasForeignDeliverable(task: GroundingTask) {
+  return task.deliverableRepo !== null && task.deliverableRepo !== task.project.githubRepo;
+}
+/** No remote merge of a deliverable in another repository, whatever its review recorded. The caller asks this before the review and the gates. */
+export function refuseForeignMerge(task: GroundingTask) {
+  if (hasForeignDeliverable(task)) throw new GroundingAccessError("forbidden", 403, "The task's PR lives in a repository foreign to this project, so this project's delegation cannot merge it");
+}
 async function evaluateCompletionGates(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, target: GroundingTarget, definition: unknown, authority: GroundingAuthority, remote: boolean, headProvider: GroundingHeadProvider, consent: "allowAgentPrCreate" | "allowAgentPrMerge") {
   // The edge is looked up in the sanitized view the target was chosen from, so
   // a legacy start edge remapped from backlog to open is found with its gates.
@@ -24,8 +31,7 @@ async function evaluateCompletionGates(db: Prisma.TransactionClient, task: Groun
   const edge = parsed.data.transitions.find(t => t.from === target.from && t.to === target.to);
   if (!edge) throw new GroundingAccessError("bad_state", 409);
   if (edge.requiredRole && !await authority.hasRole(actor, task.projectId, edge.requiredRole, db)) throw new GroundingAccessError("forbidden", 403, roleRefusal(target.to, edge.requiredRole));
-  const foreign = task.deliverableRepo !== null && task.deliverableRepo !== task.project.githubRepo;
-  if (remote && foreign) throw new GroundingAccessError("forbidden", 403, "The task's PR lives in a repository foreign to this project, so this project's delegation cannot merge it");
+  const foreign = hasForeignDeliverable(task);
   // Local foreign-deliverable behavior preserves the existing explicit skip.
   const skipped = foreign ? (edge.requires ?? []).filter(r => GITHUB_BACKED_RULES.has(r as TransitionRule)) : [];
   const rules = (edge.requires ?? []).filter(r => !skipped.includes(r) && !(remote && r === "prMerged"));

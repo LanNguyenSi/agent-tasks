@@ -13,7 +13,7 @@ import type { GroundingAttemptsConfig } from "./grounding-attempts.js";
 import { requireGroundingCohort } from "./grounding-cohort.js";
 import { groundingTransaction, lockGroundingTask, assertNoGroundingReservation, invalidateGroundingContext, GroundingDecisionError } from "./grounding-transaction.js";
 import { operationRequest, operationFingerprint, groundingActorId, operationAccess, findOperation, type OperationInput, type OperationRequest, type GroundingRouteTransport, routeTransportFingerprint } from "./grounding-operations.js";
-import { completionGates, taskMergeCompletionGates } from "./grounding-completion-gates.js";
+import { completionGates, refuseForeignMerge, taskMergeCompletionGates } from "./grounding-completion-gates.js";
 import { fetchTaskMergeHead, requireTaskMergeActor, resolveTaskMergeTarget } from "./grounding-context.js";
 import { evaluateGroundingGate } from "./gates/grounding-gate.js";
 import { getGroundingClient, type GroundingClient } from "./grounding-client.js";
@@ -90,7 +90,7 @@ export class GroundingCompletionService {
    * Binds the merge of an enrolled task to its review (services/review-pin.ts):
    * the task's PR number and `head` have to be the recorded ones. `decide` asks
    * it for every merge, single or grouped, at the reservation and again at the
-   * dispatch, before the receipt is judged; each of those also asks it for the
+   * dispatch, before the transition's gates and the receipt are judged; each of those also asks it for the
    * head it reserves or sends, which it reads separately. A pull request GitHub
    * already merged at `head` is not refused over the head: nothing is merged
    * any more, the task only records it.
@@ -179,8 +179,11 @@ export class GroundingCompletionService {
         const approval = checkReviewApprovalGate(task, actor, task.project);
         if (!approval.allowed) forbidden(terminalWithoutReviewMessage());
       }
+      if (remote) {
+        refuseForeignMerge(task);
+        await this.assertReviewedHead(db, task, actor, request, head);
+      }
       ({ skippedRules, ciHeadSha } = await (standalone ? taskMergeCompletionGates : completionGates)(db, task, actor, target, definition, this.authority, remote, head));
-      if (remote) await this.assertReviewedHead(db, task, actor, request, head);
       data = { status: target.to, ...clearReview, ...(isTerminalState(def, target.to) ? clearWork : {}), ...(request.result !== null ? { result: request.result } : {}) };
     } else if (request.action === "request_changes") {
       if (!isReviewState(def, task.status)) badState();
