@@ -302,6 +302,19 @@ it("GROUP cancel reserved group invalidates evidence, releases all reservations 
   expect(f.seed.merge).not.toHaveBeenCalled();
 });
 
+it("GROUP a guard peer's request after a merge by hand cancels the whole group and releases the repository fence", async () => {
+  await reserve(); f.seed.proof = { ...f.seed.proof, merged: true, mergeCommitSha: "b".repeat(40) };
+  // The peer's attempts went with the cancel, so its own new merge needs a fresh receipt.
+  await expect(f.service.reserveMerge(f.peer.taskId, actor, "peer")).rejects.toMatchObject({ code: "grounding_required" });
+  const after = await f.snapshot();
+  expect(after.group?.state).toBe("CANCELLED"); expect(after.fence?.ownerId).toBeNull();
+  for (const member of [after.seed, after.peer]) {
+    expect(member.cohort?.reservationId).toBeNull();
+    expect(member.operations).toMatchObject([{ state: "CANCELLED", result: { reason: "merged_outside" } }]);
+  }
+  expect(f.seed.merge).not.toHaveBeenCalled();
+});
+
 it("GROUP cancel refuses dispatched group with uncertain remote result", async () => {
   await uncertain(); const before = await f.snapshot();
   await expect(f.service.cancelMerge(f.seed.taskId, actor, "group", "cancel")).rejects.toMatchObject({ code: "grounding_finalization_pending" });
@@ -322,9 +335,15 @@ it("GROUP old single-task reservation cannot dispatch; already-dispatched legacy
   const configured = new GroundingGithubMergeService({ db: store.db, config: { audience: "consumer.test", trust: () => old.issuer.trust }, now: () => old.now, headProvider: old.headProvider, mergeProvider: { merge: old.merge, read: old.read } });
   await expect(configured.dispatchMerge(old.taskId, actor, "old")).rejects.toMatchObject({ code: "grounding_finalization_pending" });
   expect(old.merge).not.toHaveBeenCalled();
+  // Merged by hand, the same key gives the old reservation up.
+  old.proof = { ...old.proof, merged: true, mergeCommitSha: "b".repeat(40) };
+  await expect(configured.dispatchMerge(old.taskId, actor, "old")).rejects.toMatchObject({ code: "grounding_finalization_pending" });
+  expect((await old.snapshot()).operations).toMatchObject([{ state: "CANCELLED" }]);
+  old.proof = { ...old.proof, merged: false, mergeCommitSha: null };
+  await old.evidence("merge"); await old.service.reserveMerge(old.taskId, actor, "older");
   old.merge.mockRejectedValueOnce(new Error("response lost"));
-  await old.service.dispatchMerge(old.taskId, actor, "old");
+  await old.service.dispatchMerge(old.taskId, actor, "older");
   old.proof = { ...old.proof, merged: true, mergeCommitSha: "b".repeat(40) }; old.now += 10000;
-  expect(await configured.dispatchMerge(old.taskId, actor, "old")).toMatchObject({ status: "done" });
+  expect(await configured.dispatchMerge(old.taskId, actor, "older")).toMatchObject({ status: "done" });
   expect(old.merge).toHaveBeenCalledTimes(1);
 });

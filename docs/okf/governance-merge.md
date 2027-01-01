@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2026-12-31T10:54:35Z
+timestamp: 2027-01-01T09:00:52Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts
@@ -91,6 +91,10 @@ merged at the head read now (`mergedOnGithub`, for the head comparison only).
 `recoverMerge` does not ask it. A dispatch refused by it cancels the
 reservation (`refuseDispatch`), since a reserved task cannot release its review
 lock, which is the way out: release the lock and take it again.
+A reservation that was never sent and whose pull request was merged by hand is
+cancelled as `merged_outside` (`cancelMergedOutside`), by the next merge or
+finish request of the same actor or by a dispatch refused for good; see
+[the contract](../grounding-receipt-contract.md).
 
 The configured GitHub merge service uses one durable group for the requested
 PR. It acquires a fence for the canonical, case-insensitive repository before
@@ -132,7 +136,9 @@ the winner can send the remote merge with the expected source SHA. The
 repository fence remains active across network I/O and local recovery; context,
 membership and binding changes that could alter the decision are excluded by
 the database backstop. A timeout, missing proof or an open PR after dispatch
-keeps the operation pending. Expiry never unlocks the fence.
+keeps the operation pending. Expiry never unlocks the fence. A group that is
+still RESERVED when its pull request was merged by hand is cancelled as a
+whole, with its fence, by that same check.
 
 Retry with the original actor, idempotency key and canonical request. A changed
 actor or request conflicts. Recovery rechecks current authority and delegation,
@@ -148,6 +154,7 @@ replay or recover its existing operation; a bare `autoMergeSha` cannot create
 one. Only a wholly RESERVED, provably undispatched group can be cancelled, with
 the original actor's current authority and a nonblank reason. Cancellation and
 dispatch serialize, and a new operation needs a new key and evidence decision.
+For a pull request merged by hand the service cancels by itself.
 
 Configured fresh remote merges on an unprovisioned task require explicit
 server enrollment when the task's own project is selected by `creationPolicy`

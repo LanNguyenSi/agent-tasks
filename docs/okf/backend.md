@@ -91,7 +91,7 @@ signs no head, and the reserved head is still sent to GitHub as the expected
 `sha`), compares the stored PR URL with the effective repository
 case-insensitively and the PR number exactly (`githubPrUrlMatches` in
 `grounding-github-fence.ts`), claims one durable dispatch and uses read-only recovery after uncertain effects.
-Undispatched reservations can be audited-cancelled. The shared context mutation
+Undispatched reservations can be audited-cancelled; the service does so itself, as `merged_outside`, when the pull request was merged by hand. The shared context mutation
 helper locks parent projects then sorted tasks, rejects unresolved reservations
 and commits actual writes, invalidation and audit together. Unprovisioned local
 completion and other context writers remain separate from these APIs; a

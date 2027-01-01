@@ -142,6 +142,7 @@ export class GroundingGithubMergeService extends GroundingFinalizationService {
     const request = operationRequest({ ...input, action: input.action ?? "merge" });
     if (!["finish", "approve", "merge"].includes(request.action)) throw new GroundingAccessError("bad_state", 409);
     if (request.route?.kind === "github_merge" && request.route.transport.body.idempotencyKey !== key) throw new GroundingDecisionError("grounding_operation_conflict");
+    await this.cancelMergedOutside(taskId, actor, { ownKey: key });
     return this.transaction(async db => {
       const previous = await findOperation(db, taskId, key, actor, request);
       if (previous) {
@@ -202,7 +203,7 @@ export class GroundingGithubMergeService extends GroundingFinalizationService {
   }
 
   override async dispatchMerge(taskId: string, actor: Actor, key: string, afterCommit?: GroundingAfterCommit) {
-    if (!await this.deps.db.groundingGithubMergeGroup.findUnique({ where: { seedTaskId_key: { seedTaskId: taskId, key } } })) return super.recoverMerge(taskId, actor, key, afterCommit);
+    if (!await this.deps.db.groundingGithubMergeGroup.findUnique({ where: { seedTaskId_key: { seedTaskId: taskId, key } } })) return super.recoverMerge(taskId, actor, key, afterCommit).catch(error => this.refuseDispatch(error, taskId, actor, key));
     const dispatch = await this.transaction(async db => {
       const { group, members } = await this.load(db, taskId, actor, key);
       if (completed(group.state)) return { historical: group.result };

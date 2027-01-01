@@ -3,7 +3,7 @@ type: runbook
 title: "Reconciling a task whose PR merged but the record is stuck open"
 description: "Recover a configured merge with its original operation and exact GitHub proof; retain the separate historical task lifecycle repair flow."
 tags: [reconcile, task-lifecycle, idempotency, runbook]
-timestamp: 2026-12-31T10:54:35Z
+timestamp: 2027-01-01T09:00:52Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/services/default-workflow.ts
@@ -57,7 +57,10 @@ for hold and readiness semantics.
    merged state and source head, plus a valid separate merge commit. Missing,
    mismatched or ambiguous proof stays pending, even when GitHub currently
    shows an open PR. A crash between the dispatch claim and network send is
-   also uncertain.
+   also uncertain. A reservation that was never sent is not recovered this way:
+   when the pull request was merged by hand, the next merge or finish request of
+   the same actor cancels it (`merged_outside`), and the merge is then recorded
+   through a new request, or through the same key while that one can still do it.
 4. On matching proof, the service commits the seed's stored task and route
    effects, guard evidence decisions, audits and reservation releases together.
    Guard peers retain their status, claims and signals. A database failure
@@ -76,7 +79,10 @@ Only a wholly RESERVED, provably undispatched operation can use the server's
 current authority and a nonblank reason. It atomically invalidates the attempt,
 records cancellation and releases the reservation. A DISPATCHED operation
 cannot be cancelled by this API; time passing or an open-PR read does not prove
-that no remote effect occurred.
+that no remote effect occurred. Nobody has to call it for a reservation that
+was never sent and whose pull request was merged by hand: repeat the merge or
+finish request as the originating actor. While the pull request is open, the
+reservation stays.
 
 If no durable operation exists, use the ordinary authorized completion flow.
 For an external cohort, bind the authoritative PR before obtaining an attempt
