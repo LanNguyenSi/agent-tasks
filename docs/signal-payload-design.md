@@ -30,9 +30,9 @@ for the full contract, headers, and HMAC verification.
 | Type | Trigger | Recipient |
 |---|---|---|
 | `review_needed` | Task transitions to `review` | Eligible reviewers (excl. assignee) |
-| `changes_requested` | A review asks for changes, on `/finish`, `/review`, a GitHub review or `/transition` ([decision signals](#decision-signals-on-transition)) | Original assignee |
+| `changes_requested` | A review asks for changes, on `/finish`, `/review` or `/transition`; a review on GitHub sends none ([decision signals](#decision-signals-on-transition)) | Original assignee |
 | `task_approved` | A review approves, on `/finish`, `/review` or `/transition` ([decision signals](#decision-signals-on-transition)) | Original assignee |
-| `task_available` | Single create or batch import of an `open` task, or a `/transition` or human `PATCH` to `open` from another status; not a `backlog` promote, a claim release, `task_abandon` or a task created from a GitHub issue (see [events.md](events.md#signal-types)) | Eligible agents in the team |
+| `task_available` | Single create or batch import of an `open` task, a task created from a GitHub issue, or a `/transition` or human `PATCH` to `open` from another status; not a `backlog` promote, a claim release, or `task_abandon` (see [events.md](events.md#signal-types)) | Eligible agents in the team |
 | `task_force_transitioned` | Admin force-transitions past a failed gate | The claimant + reviewer the task had before the transition (excluding the forcing admin) |
 | `self_merge_notice` | A task of an `AWAITS_CONFIRMATION` project ends without a distinct reviewer, or its PR is merged through agent-tasks | All human team members, excluding the acting human |
 

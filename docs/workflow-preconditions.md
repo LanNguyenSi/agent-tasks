@@ -395,7 +395,8 @@ Rules:
 - Such a transition needs a `forceReason` that is not blank. Without one the
   answer is `400 bad_request`, naming the field and the skipped gates, and
   nothing is written. A forced transition that skips nothing needs no reason,
-  is recorded as `task.transitioned` and sends no signal.
+  is recorded as `task.transitioned` and sends no `task_force_transitioned`;
+  out of review it sends the decision signal that an unforced move sends.
 - A transition that skipped a gate emits a `task_force_transitioned` signal to
   the claimant and reviewer the task had before it, also when it cleared their
   claims (both human and agent, deduplicated, excluding the forcing admin).
