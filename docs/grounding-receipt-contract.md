@@ -523,6 +523,18 @@ A dispatch refused over the review record cancels its reservation itself, with
 the refusal's code as the reason, so that the review lock can be released and
 taken again ([details](agent-workflow.md#server-side-pr-lifecycle)).
 
+A reservation that is still RESERVED while GitHub reports its pull request as
+merged, at whatever head (a merge by hand), is cancelled with the reason
+`merged_outside`. One method of the finalization service does this for the
+single and the grouped path: before a new merge reservation, before a local
+finish or approval, before request-changes, and after a refused dispatch. It
+reads the stored operation under the task lock, reads GitHub outside the
+transaction with the actor's merge consent, and cancels through `cancelMerge`,
+which checks the state and the actor again under the lock. Through any member
+it cancels the whole group and releases the fence. The reservation stays when
+the operation is DISPATCHED, when the pull request is open or cannot be read,
+and for another actor.
+
 ### Repository exclusion
 
 `GroundingGithubRepositoryFence` stores a canonical, case-insensitive GitHub

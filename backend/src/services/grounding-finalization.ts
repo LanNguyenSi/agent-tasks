@@ -3,7 +3,7 @@ import { readGroundingRoutePlan } from "./grounding-route-effects.js";
 import { logGroundingDecision } from "./audit.js";
 import type { Actor } from "../types/auth.js";
 import { GroundingCompletionService, groundingDecisionDigest, ReviewedMergeRefused, type GroundingCompletionDependencies, type GroundingAfterCommit, type GroundingDecision } from "./grounding-completion.js";
-import { operationAccess, findOperation, operationRequest, type OperationInput } from "./grounding-operations.js";
+import { operationAccess, findOperation, checkOperationActor, operationRequest, type OperationInput } from "./grounding-operations.js";
 import { lockGroundingTask, invalidateGroundingContext, GroundingDecisionError } from "./grounding-transaction.js";
 import { canonicalGroundingJson, groundingWorkflow, projectGroundingContext, GroundingAccessError, mismatch } from "./grounding-context.js";
 import { githubPrUrlMatches } from "./grounding-github-fence.js";
@@ -21,13 +21,59 @@ export class GroundingFinalizationService extends GroundingCompletionService {
     catch { return false; }
   }
   /**
+   * The one place that gives up a reservation because its pull request was
+   * merged on GitHub without it. Only while the reservation is still RESERVED
+   * under the task lock, so no merge call has gone out, for the actor who made
+   * it, and only when GitHub reports the pull request as merged, at whatever
+   * head. Otherwise it stays, also when GitHub cannot be read. It never throws:
+   * the request that asked answers as it would without it. `cancelMerge` checks
+   * the state and the actor again under the lock.
+   */
+  protected async cancelMergedOutside(taskId: string, actor: Actor): Promise<void> {
+    try {
+      // A task that holds nothing, the ordinary case, takes no lock here.
+      if (!(await this.deps.db.groundingCohort.findUnique({ where: { taskId }, select: { reservationId: true } }))?.reservationId) return;
+      const held = await this.transaction(async db => {
+        const task = await lockGroundingTask(db, taskId); await operationAccess(db, task, actor, this.authority);
+        const operation = (await db.groundingCohort.findUnique({ where: { taskId }, include: { reservation: true } }))?.reservation;
+        if (!operation || operation.state !== "RESERVED") return null;
+        checkOperationActor(operation, actor);
+        const token = await groundingMergeConsent(db, actor, task.project.teamId);
+        const identity = mergeIdentitySchema.parse({ repo: operation.repo, prNumber: operation.prNumber, headSha: operation.headSha, method: operation.mergeMethod });
+        // A group is cancelled as a whole, under its seed: a guard member's own key names no group.
+        const group = (await db.groundingGithubMergeMember.findUnique({ where: { operationId: operation.id }, include: { group: true } }))?.group;
+        return { identity, token, seedTaskId: group?.seedTaskId ?? taskId, key: group?.key ?? operation.key };
+      });
+      if (!held) return;
+      const proof = await this.provider.read(held.identity, held.token);
+      // The full proof of a merge, at whatever head it has.
+      if (!matchesGroundingMerge({ ...held.identity, headSha: proof.headSha }, proof)) return;
+      await this.cancelMerge(held.seedTaskId, actor, held.key, "merged_outside");
+    } catch { /* The reservation stays. */ }
+  }
+  /**
    * A reservation whose dispatch was refused over the review is cancelled:
    * while it stands, the review lock can be neither released nor taken, which
-   * is the way out the refusal names. Nothing was sent for it.
+   * is the way out the refusal names. Nothing was sent for it. After any other
+   * refusal it is given up only when the pull request is merged already.
    */
   protected async refuseDispatch(error: unknown, taskId: string, actor: Actor, key: string): Promise<never> {
     if (error instanceof ReviewedMergeRefused) await this.cancelMerge(taskId, actor, key, error.code).catch(() => undefined);
+    await this.cancelMergedOutside(taskId, actor);
     throw error;
+  }
+  override async complete(taskId: string, actor: Actor, key: string, input: OperationInput, afterCommit?: GroundingAfterCommit) {
+    await this.cancelMergedOutside(taskId, actor);
+    return super.complete(taskId, actor, key, input, afterCommit);
+  }
+  override async dispose(taskId: string, actor: Actor, key: string, input: OperationInput, afterCommit?: GroundingAfterCommit) {
+    // Of the dispositions only this one is a finish request.
+    if (input.action === "request_changes") await this.cancelMergedOutside(taskId, actor);
+    return super.dispose(taskId, actor, key, input, afterCommit);
+  }
+  override async reserveMerge(taskId: string, actor: Actor, key: string, input: Omit<OperationInput, "action"> & { action?: "finish" | "approve" | "merge" } = {}) {
+    await this.cancelMergedOutside(taskId, actor);
+    return super.reserveMerge(taskId, actor, key, input);
   }
   async dispatchMerge(taskId: string, actor: Actor, key: string, afterCommit?: GroundingAfterCommit) {
     const dispatch = await this.transaction(async db => {

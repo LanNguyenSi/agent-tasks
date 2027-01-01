@@ -302,6 +302,111 @@ it("a refused dispatch still answers over the review when its reservation cannot
   expect((await snapshot()).operations).toMatchObject([{ state: "CANCELLED" }]); expect(f.merge).not.toHaveBeenCalled();
 });
 
+/** The pull request merged on GitHub without agent-tasks, at the reserved head or at one pushed since. */
+function mergeByHand(head = f.head) {
+  f.head = head; f.proof = { ...f.proof, headSha: head, merged: true, mergeCommitSha: "d".repeat(40) };
+}
+const reserve = (key: string, by: Parameters<typeof f.service.reserveMerge>[1] = actor) => f.service.reserveMerge(f.taskId, by, key, mergeInput);
+const dispatch = (key: string, by: Parameters<typeof f.service.dispatchMerge>[1] = actor) => f.service.dispatchMerge(f.taskId, by, key);
+/** A merge reserved under the key "operation" whose call has not gone out. */
+async function unsent(kind: "single" | "grouped") {
+  await mergeFixture(kind, "EXTERNAL_V1");
+  await setup("task_merge"); await f.evidence("merge"); await reserve("operation");
+}
+for (const kind of ["single", "grouped"] as const) it.each([
+  { by: "operation", at: "a later head", head: MOVED, expired: false, answer: "grounding_receipt_mismatch" },
+  { by: "operation", at: "the reserved head, the receipt expired", head: undefined, expired: true, answer: "grounding_receipt_stale" },
+  { by: "after", at: "a later head", head: MOVED, expired: false, answer: "grounding_required" },
+  { by: "after", at: "the reserved head", head: undefined, expired: false, answer: "grounding_required" },
+])(`a ${kind} reservation never sent, merged by hand at $at, is given up by the next request with the key $by, and the task then records the merge`, async ({ by, head, expired, answer }) => {
+  await unsent(kind);
+  mergeByHand(head); if (expired) f.now += 100000;
+  await expect(by === "operation" ? dispatch(by) : reserve(by)).rejects.toMatchObject({ code: answer });
+  const given = await snapshot();
+  expect(given.cohort?.reservationId).toBeNull(); expect(given.operations).toMatchObject([{ state: "CANCELLED", result: { reason: "merged_outside" } }]);
+  await f.evidence("merge"); await reserve("after");
+  expect(await dispatch("after")).toMatchObject({ status: "done" });
+  expect(f.merge).not.toHaveBeenCalled();
+});
+
+for (const kind of ["single", "grouped"] as const) it.each([
+  // `reads` counts the GitHub reads of the request with a new key: none for a sent merge or an actor who may not cancel.
+  { kept: "the merge call went out", reads: 0, sameKey: { resolves: { pending: true } } },
+  { kept: "the pull request is open", reads: 1, sameKey: { rejects: "grounding_receipt_mismatch" } },
+  { kept: "GitHub cannot be read", reads: 1, sameKey: { rejects: "grounding_receipt_mismatch" } },
+  { kept: "another actor asks", reads: 0, sameKey: { rejects: "forbidden" } },
+  { kept: "the actor's token is revoked", reads: 0, sameKey: { rejects: "forbidden" } },
+])(`a ${kind} reservation stays when $kept`, async ({ kept, reads, sameKey }) => {
+  await unsent(kind);
+  if (kept === "the merge call went out") { f.merge.mockRejectedValueOnce(new Error("uncertain")); expect(await dispatch("operation")).toMatchObject({ pending: true }); }
+  mergeByHand(MOVED);
+  if (kept === "the pull request is open") f.proof = { ...f.proof, merged: false, mergeCommitSha: null };
+  if (kept === "GitHub cannot be read") f.read.mockRejectedValue(new Error("GitHub down"));
+  const by = kept === "another actor asks" ? { type: "human" as const, userId: ids.user } : actor;
+  if (kept === "the actor's token is revoked") await store.db.agentToken.update({ where: { id: ids.agent }, data: { revokedAt: new Date() } });
+  const before = await snapshot(); f.read.mockClear();
+  await expect(reserve("after", by)).rejects.toBeInstanceOf(Error);
+  expect(f.read).toHaveBeenCalledTimes(reads); expect(await snapshot()).toEqual(before);
+  if (sameKey.resolves) expect(await dispatch("operation", by)).toMatchObject(sameKey.resolves);
+  else await expect(dispatch("operation", by)).rejects.toMatchObject({ code: sameKey.rejects });
+  expect(await snapshot()).toEqual(before);
+});
+
+it.each(["single", "grouped"] as const)("a %s dispatch that overtakes the GitHub read of a cancel keeps its reservation", async kind => {
+  await unsent(kind); mergeByHand();
+  const gate = barrier(); const merged = f.proof;
+  f.read.mockImplementationOnce(async () => { await gate.wait(); return merged; })
+    .mockImplementationOnce(async () => merged)
+    .mockRejectedValueOnce(new Error("GitHub down"));
+  const next = expect(reserve("after")).rejects.toBeInstanceOf(Error);
+  await gate.reached;
+  try { expect(await f.make(store.connect()).dispatchMerge(f.taskId, actor, "operation")).toMatchObject({ pending: true }); }
+  finally { gate.release(); }
+  await next;
+  const after = await snapshot();
+  expect(after.cohort?.reservationId).not.toBeNull(); expect(after.operations).toMatchObject([{ state: "DISPATCHED" }]);
+});
+
+it("the merge route answers the refusal, then the cancelled operation, and a new key records a merge made by hand", async () => {
+  await setup("task_merge"); await f.evidence("merge"); await reserve("operation"); mergeByHand(MOVED);
+  const a = app();
+  const refused = await a.fetch(request({}, "merge"));
+  expect({ status: refused.status, body: await refused.json() }).toMatchObject({ status: 409, body: { error: "grounding_receipt_mismatch" } });
+  const repeated = await a.fetch(request({}, "merge"));
+  expect({ status: repeated.status, body: await repeated.json() }).toMatchObject({ status: 409, body: { state: "CANCELLED", reason: "merged_outside" } });
+  await f.evidence("merge");
+  expect((await a.fetch(request({}, "merge", "after"))).status).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "done", autoMergeSha: "d".repeat(40) }); expect(f.merge).not.toHaveBeenCalled();
+});
+
+it.each([
+  { send: "a plain approval", endpoint: "finish", body: { outcome: "approve" }, status: 409, error: "grounding_required", state: "CANCELLED" },
+  { send: "request_changes", endpoint: "finish", body: { outcome: "request_changes" }, status: 200, error: undefined, state: "CANCELLED" },
+  { send: "abandon, which finishes nothing", endpoint: "abandon", body: {}, status: 409, error: "grounding_finalization_pending", state: "RESERVED" },
+])("a reservation never sent on a pull request merged by hand, met by $send, is then $state", async ({ endpoint, body, status, error, state }) => {
+  await setup("mode_b_review"); await f.evidence("approve");
+  await f.service.reserveMerge(f.taskId, actor, "operation", { action: "approve" }); mergeByHand(MOVED);
+  const response = await app().fetch(request(body, endpoint, "after"));
+  expect(response.status).toBe(status); if (error) expect(await response.json()).toMatchObject({ error });
+  expect((await snapshot()).operations.find(operation => operation.key === "operation")?.state).toBe(state);
+  expect(f.merge).not.toHaveBeenCalled();
+});
+
+// With CI failing on both: only the foreign deliverable has its GitHub gates skipped.
+it.each([
+  { repository: "another than the project's", home: "acme/home", status: 200 },
+  { repository: "the project's own", home: "acme/repo", status: 409 },
+])("a local finish of an enrolled task whose deliverableRepo is $repository answers $status", async ({ home, status }) => {
+  await setup("self_approve", ["ciGreen"]);
+  await store.db.project.update({ where: { id: f.projectId }, data: { githubRepo: home } });
+  await store.db.task.update({ where: { id: f.taskId }, data: { deliverableRepo: "acme/repo" } });
+  vi.spyOn(checks, "fetchCheckRunStatus").mockResolvedValue({ state: "failing", sha: f.head, total: 1, successful: 0, failing: 1, pending: 0 });
+  await f.evidence("approve");
+  const response = await app().fetch(request({ outcome: "approve" }));
+  expect(response.status).toBe(status);
+  if (status === 409) expect(await response.json()).toMatchObject({ error: "precondition_failed" });
+});
+
 it.each(["reservation", "dispatch"] as const)("a moved head whose CI is red is refused over the review, not over the CI, at the %s", async phase => {
   await setup("task_merge", ["ciGreen"]); await store.db.task.update({ where: { id: f.taskId }, data: PIN });
   const ci = vi.spyOn(checks, "fetchCheckRunStatus").mockResolvedValue({ state: "success", sha: f.head, total: 1, successful: 1, failing: 0, pending: 0 });
