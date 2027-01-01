@@ -19,6 +19,7 @@ import { defaultWorkflowDefinition } from "../../src/services/default-workflow.j
 import { createSessionToken } from "../../src/services/session.js";
 import { reserveTaskForMerge } from "../../src/services/task-status-cas.js";
 import { MERGE_RESERVATION_TTL_MS } from "../../src/services/task-merge-reservation.js";
+import { logger } from "../../src/lib/logger.js";
 
 let store: Awaited<ReturnType<typeof completionStore>>;
 let f: Awaited<ReturnType<typeof completionFixture>>;
@@ -345,8 +346,12 @@ for (const kind of ["single", "grouped"] as const) it.each([
   const by = kept === "another actor asks" ? { type: "human" as const, userId: ids.user } : actor;
   if (kept === "the actor's token is revoked") await store.db.agentToken.update({ where: { id: ids.agent }, data: { revokedAt: new Date() } });
   const before = await snapshot(); f.read.mockClear();
+  const warn = vi.spyOn(logger, "warn");
   await expect(reserve("after", by)).rejects.toBeInstanceOf(Error);
   expect(f.read).toHaveBeenCalledTimes(reads); expect(await snapshot()).toEqual(before);
+  // Only a failure nobody expects is logged, by its code alone.
+  expect(warn.mock.calls.filter(([fields]) => (fields as { component?: string }).component === "grounding-finalization")).toEqual(
+    kept === "GitHub cannot be read" ? [[{ component: "grounding-finalization", taskId: f.taskId, code: "Error" }, expect.any(String)]] : []);
   if (sameKey.resolves) expect(await dispatch("operation", by)).toMatchObject(sameKey.resolves);
   else await expect(dispatch("operation", by)).rejects.toMatchObject({ code: sameKey.rejects });
   expect(await snapshot()).toEqual(before);
@@ -367,6 +372,46 @@ it.each(["single", "grouped"] as const)("a %s dispatch that overtakes the GitHub
   expect(after.cohort?.reservationId).not.toBeNull(); expect(after.operations).toMatchObject([{ state: "DISPATCHED" }]);
 });
 
+for (const kind of ["single", "grouped"] as const) it.each(["head", "pull request"])(`a ${kind} dispatch that fails on reading the %s keeps its reservation, and the same key then records the merge made by hand`, async failed => {
+  await unsent(kind); mergeByHand();
+  (failed === "head" ? f.headProvider : f.read).mockRejectedValueOnce(new Error("GitHub down"));
+  await expect(dispatch("operation")).rejects.toMatchObject({ code: "grounding_verification_unavailable" });
+  expect((await snapshot()).operations).toMatchObject([{ state: "RESERVED" }]);
+  expect(await dispatch("operation")).toMatchObject({ status: "done" });
+  expect(f.merge).not.toHaveBeenCalled();
+});
+
+// A CI run that cannot be read and one that failed answer alike, so only a merge at another head gives up.
+for (const kind of ["single", "grouped"] as const) it.each([
+  { at: "the reserved head", head: undefined, state: "RESERVED" },
+  { at: "a later head", head: MOVED, state: "CANCELLED" },
+])(`a ${kind} dispatch refused over CI with the pull request merged by hand at $at leaves the reservation $state`, async ({ head, state }) => {
+  await mergeFixture(kind, "EXTERNAL_V1"); await setup("task_merge", ["ciGreen"]);
+  const ci = vi.spyOn(checks, "fetchCheckRunStatus").mockResolvedValue({ state: "success", sha: f.head, total: 1, successful: 1, failing: 0, pending: 0 });
+  await f.evidence("merge"); await reserve("operation"); mergeByHand(head);
+  ci.mockRejectedValueOnce(new Error("GitHub down"));
+  await expect(dispatch("operation")).rejects.toMatchObject({ code: "precondition_failed" });
+  expect((await snapshot()).operations).toMatchObject([{ state }]);
+  if (state === "RESERVED") expect(await dispatch("operation")).toMatchObject({ status: "done" });
+});
+
+for (const kind of ["single", "grouped"] as const) it.each(["reserve", "complete", "request_changes"])(`a ${kind} reservation is not given up by %s under its own key, which can still record the merge made by hand`, async again => {
+  await unsent(kind); mergeByHand();
+  if (again === "reserve") expect(await reserve("operation")).toMatchObject({ state: "RESERVED" });
+  else await expect(again === "complete" ? f.service.complete(f.taskId, actor, "operation", { action: "approve" }) : f.service.dispose(f.taskId, actor, "operation", { action: "request_changes" })).rejects.toBeInstanceOf(Error);
+  expect(await dispatch("operation")).toMatchObject({ status: "done" });
+  expect(f.merge).not.toHaveBeenCalled();
+});
+
+it("the merge route answers 503 to a failed GitHub read and then records, under the same key, a merge made by hand", async () => {
+  await setup("task_merge"); await f.evidence("merge"); await reserve("operation"); mergeByHand();
+  f.read.mockRejectedValueOnce(new Error("GitHub down"));
+  const a = app();
+  expect((await a.fetch(request({}, "merge"))).status).toBe(503);
+  expect((await a.fetch(request({}, "merge"))).status).toBe(200);
+  expect(await f.task()).toMatchObject({ status: "done", autoMergeSha: "d".repeat(40) }); expect(f.merge).not.toHaveBeenCalled();
+});
+
 it("the merge route answers the refusal, then the cancelled operation, and a new key records a merge made by hand", async () => {
   await setup("task_merge"); await f.evidence("merge"); await reserve("operation"); mergeByHand(MOVED);
   const a = app();
@@ -383,6 +428,10 @@ it.each([
   { send: "a plain approval", endpoint: "finish", body: { outcome: "approve" }, status: 409, error: "grounding_required", state: "CANCELLED" },
   { send: "request_changes", endpoint: "finish", body: { outcome: "request_changes" }, status: 200, error: undefined, state: "CANCELLED" },
   { send: "abandon, which finishes nothing", endpoint: "abandon", body: {}, status: 409, error: "grounding_finalization_pending", state: "RESERVED" },
+  { send: "a direct /review approve", endpoint: "review", body: { action: "approve" }, status: 409, error: "grounding_required", state: "CANCELLED" },
+  { send: "a direct /transition to done", endpoint: "transition", body: { status: "done" }, status: 409, error: "grounding_required", state: "CANCELLED" },
+  { send: "a direct /review request_changes", endpoint: "review", body: { action: "request_changes" }, status: 409, error: "grounding_finalization_pending", state: "RESERVED" },
+  { send: "a direct /transition to in_progress", endpoint: "transition", body: { status: "in_progress" }, status: 409, error: "grounding_finalization_pending", state: "RESERVED" },
 ])("a reservation never sent on a pull request merged by hand, met by $send, is then $state", async ({ endpoint, body, status, error, state }) => {
   await setup("mode_b_review"); await f.evidence("approve");
   await f.service.reserveMerge(f.taskId, actor, "operation", { action: "approve" }); mergeByHand(MOVED);

@@ -142,7 +142,7 @@ export class GroundingGithubMergeService extends GroundingFinalizationService {
     const request = operationRequest({ ...input, action: input.action ?? "merge" });
     if (!["finish", "approve", "merge"].includes(request.action)) throw new GroundingAccessError("bad_state", 409);
     if (request.route?.kind === "github_merge" && request.route.transport.body.idempotencyKey !== key) throw new GroundingDecisionError("grounding_operation_conflict");
-    await this.cancelMergedOutside(taskId, actor);
+    await this.cancelMergedOutside(taskId, actor, { ownKey: key });
     return this.transaction(async db => {
       const previous = await findOperation(db, taskId, key, actor, request);
       if (previous) {
