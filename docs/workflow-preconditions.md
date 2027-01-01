@@ -396,7 +396,8 @@ Rules:
   answer is `400 bad_request`, naming the field and the skipped gates, and
   nothing is written. On a task without a Grounding enrollment, a forced
   transition that skips nothing needs no reason, is recorded as
-  `task.transitioned` and signals what the same move without `force` does.
+  `task.transitioned` and sends no `task_force_transitioned`; out of review it
+  sends the decision signal that the same move without `force` sends.
 - A transition that skipped a gate emits a `task_force_transitioned` signal to
   the claimant and reviewer the task had before it, also when it cleared their
   claims (both human and agent, deduplicated, excluding the forcing admin).

@@ -183,7 +183,7 @@ flowchart TD
 - `AWAITS_CONFIRMATION` (both legacy flags false): self-approval allowed; humans on the team receive a `self_merge_notice` signal when a task reaches a final state without a distinct reviewer, and on every merge through agent-tasks (see [events.md](events.md)).
 - `AUTONOMOUS` (legacy `soloMode=true`): no gates, no notification.
 
-Admin escape hatch: `POST /tasks/:id/transition { force: true, forceReason }` from a project admin (team `ADMIN` or per-project `PROJECT_ADMIN`) bypasses the `requires` rules and the distinct-reviewer gate (not the workflow's edges or `requiredRole`). Non-admins get `403`. A forced transition that skips a gate needs a `forceReason` that is not blank (else `400 bad_request`, nothing written), is audited as `task.transitioned.forced` with the names of the skipped gates and signals the claimant and reviewer; one that skips nothing is audited as `task.transitioned`. On a Grounding-enrolled task every forced transition counts as one that skips a gate.
+Admin escape hatch: `POST /tasks/:id/transition { force: true, forceReason }` from a project admin (team `ADMIN` or per-project `PROJECT_ADMIN`) bypasses the `requires` rules and the distinct-reviewer gate (not the workflow's edges or `requiredRole`). Non-admins get `403`. A forced transition that skips a gate needs a `forceReason` that is not blank (else `400 bad_request`, nothing written), is audited as `task.transitioned.forced` with the names of the skipped gates and signals the claimant and reviewer; one that skips nothing is audited as `task.transitioned`.
 
 ## Further reading
 
