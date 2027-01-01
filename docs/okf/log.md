@@ -1,3 +1,5 @@
+- 2027-01-01T10:21:15Z, Read seven docs in full against the code after a return from review to the initial state releases the work claim; every statement holds. Re-stamped: claim-model.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
+
 - 2027-01-01T09:00:54Z, Read three docs in full against the code after unsent merge reservations are given up; every statement holds. Re-stamped: governance-merge.md, reconcile-done-but-open.md, signals-and-notification-delivery.md.
 
 - 2027-01-01T08:13:49Z, the repository check of an import has an order and a limit of 20 repositories, and a blank stored branch name counts as none at start (`backend/src/routes/tasks.ts`, `backend/src/routes/grounding-creation.ts`, `mcp-server/src/errors.ts`, `mcp-server/src/tools.ts`): the docs were read in full against the change, their claims hold. Re-stamped: architecture.md, auth.md, backend.md, cli.md, confidence-scorer.md, mcp-server.md, permissions-model.md, task-lifecycle.md.
