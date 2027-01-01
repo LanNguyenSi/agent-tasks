@@ -399,18 +399,18 @@ export class GroundingCompletionService {
   }
 }
 
-/**
- * Stores the answer of a work start the task router served for a direct route
- * request, so that the same Idempotency-Key is answered from it. Runs in the
- * transaction of the claim write: the operation exists exactly when the claim
- * does.
- */
 /** The route that released a work claim, named as the task router names it in `task.released`. */
 function releaseVia(request: OperationRequest): string {
   if (request.route?.kind === "direct") return `task_${request.route.transport.endpoint}`;
   return request.route?.kind === "self_approve_finish" ? "task_finish_self_approve" : "task_finish";
 }
 
+/**
+ * Stores the answer of a work start the task router served for a direct route
+ * request, so that the same Idempotency-Key is answered from it. Runs in the
+ * transaction of the claim write: the operation exists exactly when the claim
+ * does.
+ */
 export async function recordWorkStartOperation(db: Prisma.TransactionClient, input: {
   taskId: string; actor: Actor; key: string; transport: GroundingRouteTransport; from: string; to: string; answer: object;
 }) {
