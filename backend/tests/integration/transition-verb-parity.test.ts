@@ -18,11 +18,14 @@
  * sweeps the claim-scope rule of a move to the initial state over the claims the
  * agent holds, its scopes and the state it leaves.
  *
+ * Another holds what the work claimant is told when /transition moves a task
+ * out of review, with and without an enrollment.
+ *
  * The last table holds every route that ends a task, and whether the team's
  * humans are told where the merge awaits confirmation.
  *
- * Access checks, workflow resolution, the claim transaction, the force
- * signal and the self-merge notice run for real; only the outer boundaries (audit, the other signals,
+ * Access checks, workflow resolution, the claim transaction, the force and
+ * review decision signals and the self-merge notice run for real; only the outer boundaries (audit, the other signals,
  * GitHub, the grounding ledger) are replaced.
  */
 import { randomUUID } from "node:crypto";
@@ -53,11 +56,15 @@ vi.mock("../../src/services/audit.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/audit.js")>()),
   logAuditEvent: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("../../src/services/review-signal.js", () => ({
-  emitReviewSignal: vi.fn().mockResolvedValue(undefined),
-  emitChangesRequestedSignal: vi.fn().mockResolvedValue(undefined),
-  emitTaskApprovedSignal: vi.fn().mockResolvedValue(undefined),
-}));
+// The decision signals write their rows for real; the spies only let a test wait for them.
+vi.mock("../../src/services/review-signal.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/services/review-signal.js")>();
+  return {
+    emitReviewSignal: vi.fn().mockResolvedValue(undefined),
+    emitChangesRequestedSignal: vi.fn(real.emitChangesRequestedSignal),
+    emitTaskApprovedSignal: vi.fn(real.emitTaskApprovedSignal),
+  };
+});
 vi.mock("../../src/services/task-signal.js", () => ({
   emitTaskAvailableSignal: vi.fn().mockResolvedValue(undefined),
 }));
@@ -95,7 +102,7 @@ import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-
 import { logAuditEvent } from "../../src/services/audit.js";
 import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
 import { emitTaskAvailableSignal } from "../../src/services/task-signal.js";
-import { emitChangesRequestedSignal } from "../../src/services/review-signal.js";
+import { emitChangesRequestedSignal, emitTaskApprovedSignal } from "../../src/services/review-signal.js";
 import { NO_CLAIM_ON_TASK_MESSAGE } from "../../src/services/claim-refusal-texts.js";
 import { performPrMerge } from "../../src/services/github-merge.js";
 import { githubRouter } from "../../src/routes/github.js";
@@ -751,9 +758,9 @@ const BACK: BackRow[] = [
   { name: "/review request_changes by the reviewer", by: "caller", path: "review", body: { action: "request_changes" },
     work: "other", review: "caller", via: "task_review", told: true },
   { name: "/transition by the reviewer", by: "caller", path: "transition", body: { status: "open" },
-    work: "other", review: "caller", via: "task_transition" },
+    work: "other", review: "caller", via: "task_transition", told: true },
   { name: "/transition by a human of a task a human claims", by: "admin", path: "transition", body: { status: "open" },
-    work: "admin", via: "task_transition" },
+    work: "admin", via: "task_transition", told: true },
   { name: "a forced /transition past an unmet rule", by: "admin", path: "transition",
     body: { status: "open", force: true, forceReason: "sent back by hand" },
     workflow: GATED_RETURN, task: { status: "review", branchName: "feat/x" }, work: "other", via: "task_transition" },
@@ -778,7 +785,7 @@ describe("a return from review to the initial state", () => {
       payload: { actorType: by === "admin" ? "human" : "agent", claimType: "work", via, priorHolder: holder },
     }]);
     expect(vi.mocked(emitChangesRequestedSignal).mock.calls.map(([, , userId, agentId]) => [userId, agentId])).toEqual(
-      told ? [[null, holder.id]] : [],
+      told ? [holder.type === "human" ? [holder.id, null] : [null, holder.id]] : [],
     );
 
     const again = await send(world, seed.work!, "start", {});
@@ -993,6 +1000,7 @@ describe("a task enrolled in Grounding", () => {
   const worker: Actor = completionActor;
   const reviewer: Actor = { ...completionActor, tokenId: REVIEWER };
   const human: Actor = { type: "human", userId: ids.user, teamId: ids.team };
+  const bystander = randomUUID();
   const DISCARDED_IS_TERMINAL = { ...NO_REVIEW, states: [...states("backlog", "open", "in_progress", "done"), { name: "abandoned", label: "abandoned", terminal: true }] };
 
   beforeAll(async () => {
@@ -1000,7 +1008,6 @@ describe("a task enrolled in Grounding", () => {
     shared.db = enrolled.db;
     await enrolled.db.agentToken.create({ data: { id: REVIEWER, teamId: ids.team, createdById: ids.user, name: "Reviewer", tokenHash: REVIEWER, scopes: completionActor.scopes } });
     // A second human: the acting one is never told.
-    const bystander = randomUUID();
     await enrolled.db.user.create({ data: { id: bystander, login: `bystander-${bystander}` } });
     await enrolled.db.teamMember.create({ data: { teamId: ids.team, userId: bystander, role: "HUMAN_MEMBER" } });
   }, 60000);
@@ -1160,6 +1167,110 @@ describe("a task enrolled in Grounding", () => {
     expect(await generation()).toBe(before + superseded);
   });
 
+  // What the work claimant, as read before the write, is told about a move out
+  // of review on /transition. `twin` is the /review decision of the same move:
+  // its signal on a second task has to be the same one.
+  const TWO_REVIEWS = {
+    initialState: "open",
+    states: states("open", "in_progress", "review", "qa", "done"),
+    transitions: [
+      { from: "open", to: "in_progress" }, { from: "in_progress", to: "review" }, { from: "review", to: "qa" },
+      { from: "review", to: "done" }, { from: "qa", to: "done" },
+    ],
+  };
+  const DISCARD_FROM_REVIEW = {
+    ...BRANCH_GATED_START,
+    states: [...BRANCH_GATED_START.states, { name: "abandoned", label: "abandoned", terminal: true }],
+    transitions: [...BRANCH_GATED_START.transitions, { from: "review", to: "abandoned" }],
+  };
+  type Told = { type: "task_approved" | "changes_requested" | "task_force_transitioned"; to: "agent" | "human" };
+  interface DecisionRow {
+    name: string;
+    by: Actor;
+    to: string;
+    force?: true;
+    workflow?: Record<string, unknown>;
+    task?: Prisma.TaskUncheckedUpdateInput;
+    twin?: "approve" | "request_changes";
+    told: Told[];
+    /** Where an enrolled task differs. */
+    enrolled?: Told[];
+  }
+  const locked = inReviewBy(REVIEWER);
+  const changes = (to: Told["to"] = "agent"): Told => ({ type: "changes_requested", to });
+  const approved = (to: Told["to"] = "agent"): Told => ({ type: "task_approved", to });
+  const forced: Told = { type: "task_force_transitioned", to: "agent" };
+  const DECISIONS: DecisionRow[] = [
+    { name: "a reviewer requests changes", by: reviewer, to: "in_progress", task: locked, twin: "request_changes", told: [changes()] },
+    { name: "a reviewer approves", by: reviewer, to: "done", task: locked, twin: "approve", told: [approved()] },
+    { name: "a human requests changes of a task a human claims", by: human, to: "in_progress",
+      task: { status: "review", claimedByAgentId: null, claimedByUserId: bystander }, twin: "request_changes", told: [changes("human")] },
+    { name: "a human approves a task a human claims", by: human, to: "done",
+      task: { status: "review", claimedByAgentId: null, claimedByUserId: bystander }, twin: "approve", told: [approved("human")] },
+    { name: "the claimant takes back its own submission", by: worker, to: "in_progress", task: { status: "review" }, told: [changes()] },
+    { name: "a return to the initial state releases the claim", by: reviewer, to: "open", task: locked, workflow: WAY_BACK, told: [changes()] },
+    { name: "a task without a claimant", by: human, to: "in_progress", task: { status: "review", claimedByAgentId: null }, told: [] },
+    { name: "an approval without a claimant", by: human, to: "done", task: { status: "review", claimedByAgentId: null }, told: [] },
+    { name: "a move to abandoned", by: reviewer, to: "abandoned", task: locked, workflow: DISCARD_FROM_REVIEW, told: [] },
+    { name: "a move to another review state", by: reviewer, to: "qa", task: locked, workflow: TWO_REVIEWS, told: [] },
+    { name: "an end that no review led to", by: human, to: "done", workflow: NO_REVIEW, told: [] },
+    { name: "a forced move past a rule", by: human, to: "open", force: true, workflow: GATED_RETURN,
+      task: { status: "review", prUrl: null, prNumber: null }, told: [forced] },
+    { name: "a forced approval past a rule", by: human, to: "done", force: true,
+      workflow: { ...BRANCH_GATED_START, transitions: [{ from: "review", to: "done", requires: ["prPresent"] }, ...BRANCH_GATED_START.transitions.filter((t) => !(t.from === "review" && t.to === "done"))] },
+      task: { status: "review", prUrl: null, prNumber: null }, told: [forced] },
+    // Without an enrollment a force that skips nothing marks no force; an enrolled task reports every one.
+    { name: "a force with nothing to skip", by: human, to: "in_progress", force: true, task: { status: "review" }, told: [changes()], enrolled: [forced] },
+  ];
+
+  it.each(DECISIONS.flatMap((row) => [true, false].map((enrollment) => ({ ...row, enrollment, on: enrollment ? "enrolled" : "not enrolled" }))))(
+    "/transition out of review, $name ($on)",
+    async (row) => {
+      const seed = async () => {
+        await enrolled.db.task.updateMany({ data: { claimedByAgentId: null, claimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedByUserId: null } });
+        const f = await completionFixture(enrolled, "OFF");
+        if (!row.enrollment) await enrolled.db.groundingCohort.delete({ where: { taskId: f.taskId } });
+        await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "AWAITS_CONFIRMATION" } });
+        if (row.workflow) {
+          await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: row.workflow as Prisma.InputJsonValue } });
+        }
+        // No pull request number: an end would otherwise read its head from GitHub.
+        await enrolled.db.task.update({ where: { id: f.taskId }, data: { prNumber: null, ...row.task } });
+        return f;
+      };
+      const signals = async (taskId: string) => {
+        for (const emitter of [emitChangesRequestedSignal, emitTaskApprovedSignal, emitForceTransitionedSignal]) {
+          await Promise.all(vi.mocked(emitter).mock.results.map((result) => result.value));
+        }
+        const rows = await enrolled.db.signal.findMany({
+          where: { taskId, type: { in: ["task_approved", "changes_requested", "task_force_transitioned"] } },
+        });
+        // The slug is the one context field that differs between two seeded tasks.
+        return rows.map(({ type, recipientAgentId, recipientUserId, context, acknowledgedAt }) =>
+          ({ type, recipientAgentId, recipientUserId, context: { ...(context as object), projectSlug: undefined }, acknowledgedAt }));
+      };
+      shared.githubToken = null;
+      const f = await seed();
+
+      const res = await send(f, { by: row.by, path: "/transition", body: { status: row.to, ...(row.force ? { force: true, forceReason: "by hand" } : {}) } });
+
+      expect(res.status, await res.clone().text()).toBe(200);
+      const sent = await signals(f.taskId);
+      const claimant = (to: Told["to"]) => to === "agent"
+        ? { recipientAgentId: ids.agent, recipientUserId: null }
+        : { recipientAgentId: null, recipientUserId: bystander };
+      expect(sent).toMatchObject(((row.enrollment && row.enrolled) || row.told).map(({ type, to }) => (
+        { type, ...claimant(to), context: { taskTitle: "Exact task", taskStatus: row.to }, acknowledgedAt: null }
+      )));
+      if (row.twin) {
+        const second = await seed();
+        const decided = await send(second, { by: row.by, path: "/review", body: { action: row.twin } });
+        expect(decided.status, await decided.clone().text()).toBe(200);
+        expect(sent).toEqual(await signals(second.taskId));
+      }
+    },
+  );
+
   // The writers of the PR link. A PATCH that moves a task into or out of review
   // and relinks it is written by the REST handler only without an enrollment.
   it.each<[string, Actor, "PATCH" | undefined, string, Record<string, unknown>, Prisma.TaskUncheckedUpdateInput?]>([
@@ -1258,9 +1369,9 @@ describe("a task enrolled in Grounding", () => {
       via: "task_finish_self_approve", told: true },
     { name: "/review request_changes by the reviewer", by: reviewer, path: "/review", body: { action: "request_changes" },
       lock: REVIEWER, via: "task_review", told: true },
-    { name: "/transition by the reviewer", by: reviewer, path: "/transition", body: { status: "open" }, lock: REVIEWER, via: "task_transition" },
-    { name: "/transition by the author", by: worker, path: "/transition", body: { status: "open" }, via: "task_transition" },
-    { name: "/transition by a human", by: human, path: "/transition", body: { status: "open" }, via: "task_transition" },
+    { name: "/transition by the reviewer", by: reviewer, path: "/transition", body: { status: "open" }, lock: REVIEWER, via: "task_transition", told: true },
+    { name: "/transition by the author", by: worker, path: "/transition", body: { status: "open" }, via: "task_transition", told: true },
+    { name: "/transition by a human", by: human, path: "/transition", body: { status: "open" }, via: "task_transition", told: true },
     { name: "a forced /transition", by: human, path: "/transition", body: { status: "open", force: true, forceReason: "sent back by hand" }, via: "task_transition" },
     { name: "a PATCH by a human", by: human, method: "PATCH", body: { status: "open" }, via: "task_patch" },
   ];

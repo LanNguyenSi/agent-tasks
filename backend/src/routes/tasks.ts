@@ -91,6 +91,7 @@ import {
   terminalStates,
   reviewStates,
   requestChangesTarget,
+  reviewDecisionSignal,
   terminalTargetFrom,
   isKnownState,
   type WorkflowDefinitionShape,
@@ -8781,7 +8782,8 @@ taskRouter.post(
     // which the compare-and-swap held to: the write clears them on a terminal
     // target. Safe to fire before review-signal emission below because
     // signals are independent.
-    if (bypassedGates.length > 0 && actor.type === "human") {
+    const sendsForceSignal = bypassedGates.length > 0 && actor.type === "human";
+    if (sendsForceSignal) {
       void emitForceTransitionedSignal({
         taskId: task.id,
         projectId: task.projectId,
@@ -8792,6 +8794,17 @@ taskRouter.post(
         claimsBeforeWrite: task,
         forcedByUserId: actor.userId,
       });
+    }
+
+    // A move out of review is a review decision: tell the claimant as read
+    // before the write, as /review does.
+    const decisionSignal = reviewDecisionSignal(effectiveDef, previousStatus, status, sendsForceSignal);
+    if (decisionSignal) {
+      const reviewerName = actor.type === "agent"
+        ? (await prisma.agentToken.findUnique({ where: { id: actor.tokenId }, select: { name: true } }))?.name ?? "Agent"
+        : (await prisma.user.findUnique({ where: { id: actor.userId }, select: { name: true } }))?.name ?? "Reviewer";
+      const emit = decisionSignal === "task_approved" ? emitTaskApprovedSignal : emitChangesRequestedSignal;
+      void emit(task.id, task.projectId, task.claimedByUserId, task.claimedByAgentId, reviewerName);
     }
 
     // Emit review signal when entering review state

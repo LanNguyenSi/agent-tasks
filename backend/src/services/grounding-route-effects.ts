@@ -10,7 +10,7 @@ import { bulkAcknowledgeWhere } from "./signal.js";
 import { canonicalGroundingJson, GroundingAccessError, groundingWorkflow, mismatch, type GroundingTask } from "./grounding-context.js";
 import type { GroundingDecision } from "./grounding-completion.js";
 import type { OperationRequest } from "./grounding-operations.js";
-import { isReviewState, isTerminalState } from "./default-workflow.js";
+import { isReviewState, isTerminalState, reviewDecisionSignal } from "./default-workflow.js";
 import { canonicalGithubRepo, sameGithubPrUrl } from "./grounding-github-fence.js";
 import { advanceResponseFields, decideAdvance, GroundingAdvanceRefused } from "./task-advance.js";
 import type { AuditAction } from "./audit.js";
@@ -167,6 +167,8 @@ async function buildDirectPlan(db: Prisma.TransactionClient, task: GroundingTask
     if (task.claimedByAgentId || task.claimedByUserId) plan.signals.push({ type: body.action === "approve" ? "task_approved" : "changes_requested", recipientAgentId: task.claimedByAgentId, recipientUserId: task.claimedByUserId, context: { ...context, ...(body.comment ? { reviewComment: body.comment } : {}) } });
     plan.audits.push({ action: "task.reviewed", payload: { reviewAction: body.action, from: decision.from, to: decision.to, actorType: actor.type, reviewerId: actorId } });
   } else {
+    const decisionSignal = direct.descriptor.endpoint === "transition" ? reviewDecisionSignal(resolved.def, decision.from, decision.to, direct.force) : null;
+    if (decisionSignal && (task.claimedByAgentId || task.claimedByUserId)) plan.signals.push({ type: decisionSignal, recipientAgentId: task.claimedByAgentId, recipientUserId: task.claimedByUserId, context });
     plan.audits.push({ action: direct.force ? "task.transitioned.forced" : resolved.special ?? "task.transitioned", payload: { from: decision.from, to: decision.to, actorType: actor.type, via: direct.advance ? "task_advance" : direct.descriptor.endpoint, ...(direct.force ? { forceReason: request.overrideReason } : {}) } });
     // The advance response, stored with the operation so a same-key replay returns it unchanged.
     if (direct.advance) plan.response = advanceResponseFields(resolved.def, decision.from, decision.to);

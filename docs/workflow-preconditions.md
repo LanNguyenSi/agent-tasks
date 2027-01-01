@@ -394,17 +394,20 @@ Rules:
   next to `forceReason`.
 - Such a transition needs a `forceReason` that is not blank. Without one the
   answer is `400 bad_request`, naming the field and the skipped gates, and
-  nothing is written. A forced transition that skips nothing needs no reason,
-  is recorded as `task.transitioned` and sends no signal.
+  nothing is written. On a task without a Grounding enrollment, a forced
+  transition that skips nothing needs no reason, is recorded as
+  `task.transitioned` and sends no `task_force_transitioned`; out of review it
+  sends the decision signal that the same move without `force` sends.
 - A transition that skipped a gate emits a `task_force_transitioned` signal to
   the claimant and reviewer the task had before it, also when it cleared their
   claims (both human and agent, deduplicated, excluding the forcing admin).
   Agents polling the inbox see the override on the next poll so they can
   re-fetch the task instead of acting on stale state.
 - A task enrolled in Grounding takes its own route: there every forced
-  transition needs a reason, is recorded as `task.transitioned.forced` and is
-  signalled. See [signal-payload-design.md](signal-payload-design.md) for
-  the payload shape.
+  transition, also one that skips nothing, needs a reason, is recorded as
+  `task.transitioned.forced` and sends `task_force_transitioned`.
+  [signal-payload-design.md](signal-payload-design.md) has the payload shape
+  and says which decision signal a move out of review sends.
 
 ### Forcing a transition from the UI
 
