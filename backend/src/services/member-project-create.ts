@@ -10,15 +10,17 @@
  *
  * A creator must not hold a pooled connection behind someone else's lock: with
  * many creators at once the pool would be theirs, and every other request
- * would wait with them. So the wait for the row is short (a removal holds the
- * row for a few milliseconds, more is a stuck writer), the wait for a
- * connection is limited too, and both end as `busy`, which the routes answer
- * as a conflict to try again.
+ * would wait with them. So every lock wait of the transaction is short (a
+ * removal holds the row for a few milliseconds, more is a stuck writer), the
+ * wait for a connection is limited too, and both end as `busy`, which the
+ * routes answer as a conflict to try again. The insert waits as well, behind an
+ * uncommitted project of the same team and slug.
  */
 import { Prisma, type Project } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
+import { hasSqlstate } from "../lib/sqlstate.js";
 
-/** Longest wait for the creator's team row, and for a connection to run the transaction on. */
+/** Longest lock wait of any statement of the creation transaction. */
 export const PROJECT_CREATE_LOCK_TIMEOUT_MS = 100;
 const PROJECT_CREATE_CONNECTION_WAIT_MS = 1000;
 /** What a caller is told to wait before it tries again after `busy`. */
@@ -27,9 +29,9 @@ export const PROJECT_CREATE_RETRY_AFTER_SECONDS = 1;
 export type CreateProjectAsMemberResult =
   | { ok: true; project: Project }
   /**
-   * `not_member`: no team row. `busy`: the row stayed locked by another writer
-   * beyond the limit. `slug_taken`: a concurrent create took the slug between
-   * the caller's check and this insert.
+   * `not_member`: no team row. `busy`: a lock of another writer was held
+   * beyond the limit, or no connection came free. `slug_taken`: a concurrent
+   * create took the slug between the caller's check and this insert.
    */
   | { ok: false; reason: "not_member" | "busy" | "slug_taken" };
 
@@ -46,9 +48,9 @@ export async function createProjectAsMember(
       return { ok: true, project: await tx.project.create({ data }) } as const;
     }, { maxWait: PROJECT_CREATE_CONNECTION_WAIT_MS, timeout: 10000 });
   } catch (err) {
+    // lock_not_available: a lock wait of some statement ran into the limit.
+    if (hasSqlstate(err, "55P03")) return { ok: false, reason: "busy" };
     if (err instanceof Prisma.PrismaClientKnownRequestError) {
-      // lock_not_available: the wait for the team row ran into the limit.
-      if (err.code === "P2010" && String(err.meta?.code) === "55P03") return { ok: false, reason: "busy" };
       // No connection became free in time.
       if (err.code === "P2028" && err.message.includes("Unable to start a transaction")) return { ok: false, reason: "busy" };
       // The unique index on (teamId, slug) lost against a concurrent create; any other unique index is not this.

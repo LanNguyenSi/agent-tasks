@@ -1,3 +1,5 @@
+- 2027-01-01T07:26:50Z, a lock timeout anywhere in project creation answers 409 (`backend/src/services/member-project-create.ts`, `backend/src/lib/sqlstate.ts`, `backend/src/lib/error-handler.ts`): `backend.md` describes it, its other claims were read against the change and hold. Re-stamped: backend.md.
+
 - 2026-12-31T11:14:26Z, Re-verified the docs that cite the Grounding merge services and the review record
 
 - 2026-12-31T10:54:35Z, Re-verified the docs that cite routes/tasks.ts; only a comment changed there
