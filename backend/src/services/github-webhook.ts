@@ -35,7 +35,7 @@ import {
   type WorkflowDefinitionShape,
 } from "./default-workflow.js";
 import { taskStatusByWorkflow } from "./workflow-status-filter.js";
-import { clearAllClaims, clearReview } from "./task-claim-fields.js";
+import { clearAllClaims, clearReview, reviewReturnRelease, workReleasedPayload, type WorkClaim } from "./task-claim-fields.js";
 import { clearPinOnReopen, clearReviewPin } from "./review-pin.js";
 import { isTrustedReviewer, ownRepoHeadBranch } from "./github-webhook-trust.js";
 import { judgePrLink, prLinkReposWhere } from "./pr-fields.js";
@@ -272,8 +272,9 @@ async function reportUnmatchedMerge(input: {
 /** How many times a webhook write re-reads and re-decides after losing a race. */
 const WEBHOOK_WRITE_ATTEMPTS = 3;
 
-interface WebhookStatusRow {
+interface WebhookStatusRow extends WorkClaim {
   id: string;
+  projectId: string;
   status: string;
   statusVersion: number;
 }
@@ -310,8 +311,10 @@ interface WebhookStatusWrite {
  * an active claim again once its workflow stops treating that status as
  * terminal. A write out of a review-like state into a non-terminal one clears
  * the review claim and the record of the reviewed head, like request_changes:
- * the work claim stays. A write that reopens an abandoned task drops that
- * record and the recorded merge.
+ * the work claim stays, except on the way back to the initial state, where it
+ * is released (`reviewReturnRelease`) on the condition that it is still the one
+ * the row was read with, and audited as `task.released`. A write that reopens
+ * an abandoned task drops that record and the recorded merge.
  */
 async function writeWebhookStatus(
   task: WebhookStatusRow,
@@ -324,19 +327,26 @@ async function writeWebhookStatus(
     if (target === null || target === current.status) {
       return { written: false, from: current.status, to: null };
     }
+    const returned = reviewReturnRelease(definition, current.status, target, current);
     const released = isTerminalState(definition, target)
       ? clearAllClaims
       : isReviewState(definition, current.status)
-        ? { ...clearReview, ...clearReviewPin }
+        ? { ...clearReview, ...clearReviewPin, ...returned?.data }
         : clearPinOnReopen(definition, current.status, target);
     const result = await prisma.task.updateMany({
-      where: { id: current.id, ...taskStatusVersionWhere(current) },
+      where: { id: current.id, ...taskStatusVersionWhere(current), ...returned?.where },
       data: { status: target, ...STATUS_VERSION_BUMP, ...released },
     });
-    if (result.count === 1) return { written: true, from: current.status, to: target };
+    if (result.count === 1) {
+      const payload = returned && workReleasedPayload(current, "webhook", "github_webhook");
+      if (payload) {
+        await logAuditEvent({ action: "task.released", projectId: current.projectId, taskId: current.id, payload });
+      }
+      return { written: true, from: current.status, to: target };
+    }
     const fresh = await prisma.task.findUnique({
       where: { id: task.id },
-      select: { id: true, status: true, statusVersion: true },
+      select: { id: true, projectId: true, status: true, statusVersion: true, claimedByUserId: true, claimedByAgentId: true },
     });
     if (!fresh) return { written: false, from: current.status, to: null };
     current = fresh;

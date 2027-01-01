@@ -4,6 +4,7 @@ All notable changes to `@agent-tasks/mcp-server` are documented here.
 
 ## Unreleased
 
+- `task_finish` tool text and `workflow_primer`: where a custom workflow sends `request_changes` back to its initial state `open`, the backend now releases the work claim, and the task is started again with `task_start`. Text only, no behavior change in the server. Upgrade note: an agent that resumed with `task_finish` or `task_submit_pr` after such a return calls `task_start` first.
 - A missing branch at the start now names the one call that meets it: a `task_start` refused for `branchPresent` alone recommends `task_start` again with `branchName` (it used to recommend `task_submit_pr`, which needs a claim the refused start did not give). The `branchPresent` corrective and `workflow_primer` say the same.
 - `pull_requests_create` tool text: the agent must hold the task's work claim and the task must be in a work state, because the backend now answers `403` or `409` otherwise; a `409` that names a created pull request is recorded with `task_submit_pr`. Text only, no behavior change in the server.
 - `review_approve` and `review_request_changes` tool text: an agent must hold the task's review claim before the call, because the backend now answers `403` without it in every governance mode. Text only, no behavior change in the server.

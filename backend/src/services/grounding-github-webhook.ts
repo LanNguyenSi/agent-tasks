@@ -12,6 +12,7 @@ import { logger } from "../lib/logger.js";
 import { GroundingReceiptVerificationError } from "./grounding-receipt.js";
 import { GroundingDecisionError, groundingTransaction, lockGroundingProjects, lockGroundingTaskUnderProject } from "./grounding-transaction.js";
 import { applyGithubObservedContext, type GithubObservedContextChange } from "./grounding-github-observation-context.js";
+import { reviewReturnRelease } from "./task-claim-fields.js";
 import { pickMergeTargetStatus } from "./github-webhook.js";
 import { isTrustedReviewer, ownRepoHeadBranch, type ReviewAuthor } from "./github-webhook-trust.js";
 import { createInitialStatus } from "./task-status-input.js";
@@ -290,7 +291,7 @@ export class GroundingGithubWebhookService {
           // workflow without one leaves the status alone (the observation is
           // still recorded below).
           const target = requestChangesTarget(def, task.status);
-          if (target) changes.push({ task, patch: { status: target }, endsReview: true });
+          if (target) changes.push({ task, patch: { status: target }, endsReview: true, release: reviewReturnRelease(def, task.status, target, task) });
           else logger.warn({ component: "grounding-github-webhook", taskId: task.id, status: task.status, deliveryId: event.deliveryId }, "review changes requested but the task's workflow has no non-terminal edge out of its review state; status left as is");
         }
       } else if (event.kind === "pr_reopened" && match.strength === "EXACT" && await this.changedHead(tx, task, event)) {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A task that comes back from review to the initial state of its workflow can be started again.** `request_changes` and every other move from a review state to the initial state moved the status but left the author's work claim in place. The claim is now released with the same write, on `/finish`, `/review`, `/transition` (forced too), `PATCH`, both GitHub webhook receivers and grounding-enrolled tasks, and `task.released` names the previous claimant. The write is bound to the claim it read, so a claim that changed meanwhile is not released unseen. `/finish` and `/review` still send `changes_requested` to the previous claimant. A return to any other state keeps the claim, as in the built-in workflow. **Upgrade note:** this applies only to custom workflows with an edge from a review state to the initial state. A client that resumed with `task_finish` or `task_submit_pr` after such a return now calls `task_start` first. Tasks that already sit in the initial state keep their claim; release it with `task_abandon` or as a project admin with `/admin-release`.
+
 ### Added
 
 - **Every client can start a task with its branch in one call.** `agent-tasks tasks start <id>` takes `--branch <name>`, and the hosted MCP endpoint (`POST /api/mcp`) has a new `tasks_start` tool with an optional `branchName`; both post to `POST /api/tasks/:id/start`, as `task_start` of the MCP server package already did, and `tasks_claim` is unchanged. A task of a workflow that requires a branch on the start edge, such as the `branch-pr-merge-gated` template, no longer needs the branch recorded first. The template's instruction for an open task and the `branchPresent` refusal name that call (a workflow saved earlier keeps its old instruction). **Deprecated:** an agent's `PATCH /api/tasks/:id` of `branchName` alone before the claim still works in this release; send `branchName` with the start instead.

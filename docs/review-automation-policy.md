@@ -21,7 +21,7 @@ This page describes the legacy webhook handlers. When the backend runs with `GRO
 | GitHub event | Action | Preconditions | Status transition | Other side effects | Audit event |
 |---|---|---|---|---|---|
 | `pull_request_review` | `submitted` (approved) | Any | **No auto-transition** | Add timeline entry: "Review approved by {reviewer}" | `task.reviewed` (event `review_approved`) |
-| `pull_request_review` | `submitted` (changes_requested) | Task is `review`, [counted reviewer](webhook-setup.md#which-reviews-count) | `review → in_progress`; the review claim is cleared, the work claim stays | Add timeline entry: "Changes requested by {reviewer}" | `task.reviewed` (event `changes_requested`) |
+| `pull_request_review` | `submitted` (changes_requested) | Task is `review`, [counted reviewer](webhook-setup.md#which-reviews-count) | `review → in_progress`; the review claim is cleared, the work claim stays (released when a custom workflow sends the task back to its initial state) | Add timeline entry: "Changes requested by {reviewer}" | `task.reviewed` (event `changes_requested`) |
 | `pull_request_review` | `submitted` (changes_requested) | Any other reviewer | None | Add timeline entry: "Changes requested by {reviewer} (not a counted reviewer, task not changed)" | `task.reviewed` (event `changes_requested_not_counted`) |
 | `pull_request_review` | `submitted` (commented) | Any | None | Add timeline entry: "Review comment by {reviewer}" | `task.reviewed` (event `review_commented`) |
 | `pull_request_review` | `dismissed` | Any | None | Add timeline entry: "Review dismissed for {reviewer}" | `task.reviewed` (event `review_dismissed`) |

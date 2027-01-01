@@ -704,7 +704,7 @@ function buildServer(token: string): McpServer {
     "review_request_changes",
     {
       description:
-        "Request changes on a task in review. Moves the task back to the claimant with the comment attached. The claimant receives a changes_requested signal. Requires the task to be in 'review' state and the actor to hold the review lock.",
+        "Request changes on a task in review. Moves the task back with the comment attached. The claimant receives a changes_requested signal and keeps the work claim, unless a custom workflow moves the task back to its initial state: then the claim is released and the task is started again. Requires the task to be in 'review' state and the actor to hold the review lock.",
       inputSchema: {
         taskId: uuid(),
         comment: z.string().max(5000).optional(),

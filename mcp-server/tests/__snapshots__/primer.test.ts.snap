@@ -13,7 +13,7 @@ Per-state agent guidance from this project's own workflow when it defines one, o
 
 ## Canonical flows
 Work: task_pickup -> task_start (author-claim, open -> in_progress) -> implement the change, run \`gh pr create\` -> task_submit_pr (records branchName/prUrl/prNumber) -> task_finish (advances to review or done, depending on the workflow).
-Review: task_pickup (kind: "review") -> task_start (review-claim, no state change) -> task_finish { outcome: "approve" | "request_changes" }. approve moves the task to done; request_changes returns it to in_progress and keeps the work claim for the original author.
+Review: task_pickup (kind: "review") -> task_start (review-claim, no state change) -> task_finish { outcome: "approve" | "request_changes" }. approve moves the task to done; request_changes returns it to in_progress and keeps the work claim for the original author (a return to open releases it).
 Several work stages (a custom workflow such as the AI Coding Agent Pipeline template): task_start lands in the first stage (pass branchName to task_start when a later stage needs a branch), task_advance moves the task one forward edge at a time (keeping the claim), and task_finish moves it into review from the stage with an edge there. task_start's advanceTargets lists the stages task_advance can reach; expectedFinishState is null while a finish is refused. The four-state default has nothing to advance. On a Grounding-provisioned task task_advance runs through the Grounding mutation protocol with the same checks; a failed gate there is 409 precondition_failed whose message names the edge and the rules that failed, without detail.failed.
 
 ## Claim model

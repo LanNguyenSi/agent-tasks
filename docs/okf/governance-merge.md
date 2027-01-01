@@ -258,7 +258,7 @@ task by branch name, and a `changes_requested` review that is not counted is
 observed with `reason: reviewer_not_counted` and changes nothing (a held task or
 an invalid enrollment stays pending under its own reason). A counted one moves
 only an exactly bound task out of a review state, clearing the review claim and
-keeping the work claim. An actual
+keeping the work claim (released when the target is the initial state). An actual
 binding change invalidates assessment context in the same transaction and
 conflicts with an active reservation. An identical binding leaves the current
 attempt intact. Review changes requested and an observed changed source head on
@@ -356,7 +356,8 @@ none. A dispatch error in the route is logged with the delivery id, the event
 and the repo;
 `pull_request_review` records `approved`, `commented` and `dismissed` as
 timeline entries and moves a task in `review` back to `in_progress`, clearing
-the review claim and keeping the work claim, on a `changes_requested` review
+the review claim and keeping the work claim (released when the target is the
+initial state), on a `changes_requested` review
 from a counted reviewer (`isTrustedReviewer`: `author_association` `OWNER`,
 `MEMBER` or `COLLABORATOR`, or a member of the project's team with that GitHub
 user id connected); any other `changes_requested` review is a timeline entry

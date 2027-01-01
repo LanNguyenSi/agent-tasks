@@ -282,7 +282,7 @@ it("a return to the initial state releases the work claim and supersedes the att
   expect(after.task).toMatchObject({ claimedByAgentId: null, claimedAt: null });
   expect(after.attempts.map(a => a.state)).toEqual(["SUPERSEDED"]);
   expect(after.binding!.contextRevision).toBe(before.binding!.contextRevision + 1);
-  expect(after.audit.filter(a => a.action === "task.released").map(a => a.payload)).toEqual([{ actorType: "agent", claimType: "work", via: "task_transition" }]);
+  expect(after.audit.filter(a => a.action === "task.released").map(a => a.payload)).toEqual([{ actorType: "agent", claimType: "work", via: "task_transition", priorHolder: { type: "agent", id: before.task.claimedByAgentId } }]);
 });
 // A custom workflow may end a task straight from its initial state: a completion, which no work start serves.
 it("an agent ends a task from the initial state only with the work claim", async () => {
