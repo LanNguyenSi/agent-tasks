@@ -104,7 +104,7 @@ import {
   isStatusOfKind,
   loadWorkflowRows,
 } from "../services/workflow-status-filter.js";
-import { clearAllClaims, clearReview, clearWork } from "../services/task-claim-fields.js";
+import { clearAllClaims, clearReview, clearWork, reviewReturnRelease, workReleasedPayload, type WorkClaim } from "../services/task-claim-fields.js";
 import {
   createInitialStatus,
   createStatusVocabulary,
@@ -2855,6 +2855,23 @@ function finishClaimRefusal(
 }
 
 /**
+ * The `task.released` event of a work claim that a move gave up. `task` is the
+ * row as read before the write, which held the claim columns, so it names the
+ * previous claimant. A task without one records nothing.
+ */
+function auditWorkRelease(actor: Actor, task: WorkClaim & { id: string; projectId: string }, via: string): void {
+  const payload = workReleasedPayload(task, actor.type, via);
+  if (!payload) return;
+  void logAuditEvent({
+    action: "task.released",
+    actorId: actor.type === "human" ? actor.userId : undefined,
+    projectId: task.projectId,
+    taskId: task.id,
+    payload,
+  });
+}
+
+/**
  * The refusal for a work claimant without the review lock that moves its own
  * task out of review. Under a required distinct reviewer that is a 403, with or
  * without a reviewer on the task. In a project that allows self-review it is a
@@ -3826,11 +3843,13 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       reviewAutoMergeSha = mergeResult.sha;
     }
 
+    const returned = reviewReturnRelease(effectiveDefinition, task.status, targetStatus, task);
     const updateData: Prisma.TaskUncheckedUpdateInput = {
       status: targetStatus,
       reviewClaimedByUserId: null,
       reviewClaimedByAgentId: null,
       reviewClaimedAt: null,
+      ...returned?.data,
       ...(outcome === "request_changes" ? clearReviewPin : {}),
       ...(result !== undefined ? { result } : {}),
       ...(reviewAutoMergeSha !== null ? { autoMergeSha: reviewAutoMergeSha } : {}),
@@ -3842,9 +3861,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       updateData.claimedByAgentId = null;
       updateData.claimedAt = null;
     }
-    // On request_changes we intentionally keep claimedBy* so the original
-    // author resumes ownership automatically and the hard-limit still
-    // reflects their active claim.
+    // On request_changes the original author keeps claimedBy* and resumes,
+    // unless the task goes back to the initial state (`reviewReturnRelease`).
 
     // Compare-and-swap: the write lands only while the row still has the
     // status, status version, work claim and review lock this branch validated
@@ -3861,6 +3879,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     );
     if (!reviewWrite.ok) return reviewWrite.response;
     const updated = reviewWrite.task;
+    if (returned) auditWorkRelease(actor, task, "task_finish");
 
     if (outcome === "approve" && isTerminalState(effectiveDefinition, targetStatus)) {
       await acknowledgeSignalsForTask(task.id);
@@ -4115,6 +4134,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     // autoMerge that is the pull request just merged and its final head.
     const selfApprPin = selfApprOutcome === "approve" ? await readApprovalPin(task, actor) : null;
 
+    const selfApprReturned = reviewReturnRelease(effectiveDefinition, task.status, selfApprTargetStatus, task);
     const selfApprUpdateData: Prisma.TaskUncheckedUpdateInput = {
       status: selfApprTargetStatus,
       // Clear the review claim slot even though it was never set — keeps the
@@ -4122,6 +4142,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       reviewClaimedByUserId: null,
       reviewClaimedByAgentId: null,
       reviewClaimedAt: null,
+      ...selfApprReturned?.data,
       ...(selfApprOutcome === "request_changes" ? clearReviewPin : selfApprPin),
       ...(selfApprResult !== undefined ? { result: selfApprResult } : {}),
       ...(selfApprAutoMergeSha !== null ? { autoMergeSha: selfApprAutoMergeSha } : {}),
@@ -4133,7 +4154,8 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
       selfApprUpdateData.claimedByAgentId = null;
       selfApprUpdateData.claimedAt = null;
     }
-    // On request_changes keep claimedBy* so the author resumes ownership.
+    // On request_changes the author keeps claimedBy* and resumes, unless the
+    // task goes back to the initial state (`reviewReturnRelease`).
 
     // Compare-and-swap, same as the review-finish write above.
     const selfApprWrite = await writeStatusCas(
@@ -4148,6 +4170,7 @@ taskRouter.post("/tasks/:id/finish", async (c) => {
     );
     if (!selfApprWrite.ok) return selfApprWrite.response;
     const selfApprUpdated = selfApprWrite.task;
+    if (selfApprReturned) auditWorkRelease(actor, task, "task_finish_self_approve");
 
     if (selfApprOutcome === "approve" && isTerminalState(effectiveDefinition, selfApprTargetStatus)) {
       await acknowledgeSignalsForTask(task.id);
@@ -6003,6 +6026,7 @@ taskRouter.patch("/tasks/:id", async (c) => {
   const previousStatus = task.status;
   let didStatusChange = false;
   let statusClaimPatch: Record<string, unknown> = {};
+  let patchReturned: ReturnType<typeof reviewReturnRelease> = null;
   // Set when the write approves the task without a review lock.
   let approvalPin: Awaited<ReturnType<typeof readApprovalPin>> = null;
   let isTerminalTransition = false;
@@ -6321,6 +6345,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
         );
         statusClaimPatch = { ...statusClaimPatch, ...approvalPin };
       }
+      patchReturned = reviewReturnRelease(effectiveDef, previousStatus, targetStatus, task);
+      statusClaimPatch = { ...statusClaimPatch, ...patchReturned?.data };
       if (isWorkMove(effectiveDef, previousStatus)) {
         statusClaimPatch = { ...statusClaimPatch, ...recordWorkActors(task, actor) };
       }
@@ -6456,6 +6482,8 @@ taskRouter.patch("/tasks/:id", async (c) => {
       },
     });
   }
+
+  if (patchReturned) auditWorkRelease(actor, task, "task_patch");
 
   if (isTerminalTransition) {
     await acknowledgeSignalsForTask(task.id);
@@ -8638,16 +8666,19 @@ taskRouter.post(
     //    finished task.
     //
     // 2. Non-terminal exit from a review state (e.g. review -> in_progress):
-    //    clear the review-claim only — work-claim is kept so the author can
-    //    resume. Mirrors task_finish request_changes which also nulls
-    //    reviewClaimedBy*/At; without this a raw /transition kickback leaves a
-    //    stale review-claim until cleared elsewhere.
+    //    clear the review-claim — work-claim is kept so the author can
+    //    resume, except on the way back to the initial state, where
+    //    `reviewReturnRelease` releases it whoever makes the move. Mirrors
+    //    task_finish request_changes which also nulls reviewClaimedBy*/At;
+    //    without this a raw /transition kickback leaves a stale review-claim
+    //    until cleared elsewhere.
     //
     // 3. An agent that moves its own claimed task back to the initial state
     //    (`isReturnByAgent`, which asked for the claim scope): clear the work-claim,
     //    as task_abandon does. Left there, it makes every later start answer 409.
     //
     // 4. All other non-terminal transitions: leave both claims untouched.
+    const returned = reviewReturnRelease(effectiveDef, previousStatus, status, task);
     const isTerminal = isTerminalState(effectiveDef, status);
     // `status !== previousStatus` keeps a (custom-workflow) review->review
     // self-loop in branch 4: it is not actually LEAVING review, so the
@@ -8692,6 +8723,7 @@ taskRouter.post(
               }
             : {}),
         ...(isReturnByAgent ? clearWork : {}),
+        ...returned?.data,
         ...clearPinOnReopen(effectiveDef, previousStatus, status),
         ...(!force && isWorkMove(effectiveDef, previousStatus) ? recordWorkActors(task, actor) : {}),
       },
@@ -8741,14 +8773,7 @@ taskRouter.post(
       },
     });
 
-    if (isReturnByAgent) {
-      void logAuditEvent({
-        action: "task.released",
-        projectId: task.projectId,
-        taskId: task.id,
-        payload: { actorType: actor.type, claimType: "work", via: "task_transition" },
-      });
-    }
+    if (isReturnByAgent || returned) auditWorkRelease(actor, task, "task_transition");
 
     // Notify the task's claimant and active reviewer when an admin has
     // bypassed one or more gates, so the override is visible without reading
@@ -8884,6 +8909,7 @@ taskRouter.post(
     // comment included (a stale "[Approved]" note must not outlive a review
     // that did not happen). The comment is created after the write so the
     // response, re-read at the end, includes it.
+    const returned = reviewReturnRelease(effectiveDef, task.status, newStatus, task);
     const updated = await prisma.$transaction(async (tx) => {
       const written = await casUpdateTaskStatus(
         tx,
@@ -8891,9 +8917,11 @@ taskRouter.post(
         {
           status: newStatus,
           // A terminal landing drops both claims, as the raw transition and
-          // task_finish do; request-changes keeps the work claim so the
-          // author can resume and clears only the review lock.
+          // task_finish do. Request-changes clears the review lock and keeps
+          // the work claim so the author can resume, except on the way back to
+          // the initial state (`reviewReturnRelease`).
           ...(isTerminalState(effectiveDef, newStatus) ? clearAllClaims : clearReview),
+          ...returned?.data,
           ...(action === "request_changes" ? clearReviewPin : approvalPin),
           updatedAt: new Date(),
         },
@@ -8915,6 +8943,7 @@ taskRouter.post(
       return tx.task.findUnique({ where: { id: task.id }, include: taskInclude });
     });
     if (!updated) return conflictOrMergeInProgress(c, task.id, STATUS_CHANGED_CONFLICT_MESSAGE);
+    if (returned) auditWorkRelease(actor, task, "task_review");
 
     // Ack BEFORE emitting `task_approved` below, which is deliberately
     // emitted against a terminal task and must survive.

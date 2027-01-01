@@ -3,7 +3,7 @@ type: runbook
 title: "Reconciling a task whose PR merged but the record is stuck open"
 description: "Recover a configured merge with its original operation and exact GitHub proof; retain the separate historical task lifecycle repair flow."
 tags: [reconcile, task-lifecycle, idempotency, runbook]
-timestamp: 2027-01-01T09:00:52Z
+timestamp: 2027-01-01T10:21:12Z
 sources:
   - backend/src/routes/tasks.ts
   - backend/src/services/default-workflow.ts
@@ -61,6 +61,9 @@ for hold and readiness semantics.
    when the pull request was merged by hand, the next merge or finish request of
    the same actor cancels it (`merged_outside`), and the merge is then recorded
    through a new request, or through the same key while that one can still do it.
+   When `precondition_failed` persists, the same key keeps the reservation: a
+   merge or finish under a new `Idempotency-Key` gives it up, and the merge is
+   recorded once CI passes.
 4. On matching proof, the service commits the seed's stored task and route
    effects, guard evidence decisions, audits and reservation releases together.
    Guard peers retain their status, claims and signals. A database failure

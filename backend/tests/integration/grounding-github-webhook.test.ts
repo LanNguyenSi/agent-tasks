@@ -369,6 +369,15 @@ it("HOOK changes requested moves a review task along the workflow's request-chan
   expect(await reload(legacy.id)).toMatchObject({ status: "working", claimedByAgentId: ids.agent, claimedAt: legacy.claimedAt, reviewClaimedByUserId: null, reviewClaimedByAgentId: null, reviewClaimedAt: null, ...UNPINNED });
 });
 
+it("HOOK changes requested on the way back to the initial state releases the work claim and audits who held it", async () => {
+  await customWorkflow([{ from: "queued", to: "working" }, { from: "working", to: "checking" }, { from: "checking", to: "shipped" }, { from: "checking", to: "queued" }]);
+  const legacy = await bothClaims("checking");
+  expect((await request(payload("changes_requested"))).status).toBe(200);
+  expect(await reload(legacy.id)).toMatchObject({ status: "queued", ...NO_CLAIMS });
+  const released = await store.db.auditLog.findMany({ where: { taskId: legacy.id, action: "task.released" } });
+  expect(released.map(event => event.payload)).toEqual([{ actorType: "webhook", claimType: "work", via: "github_webhook", priorHolder: { type: "agent", id: ids.agent } }]);
+});
+
 it("HOOK changes requested on a built-in review task still returns it to in_progress", async () => {
   const legacy = await unprovisioned("review");
   expect((await request(payload("changes_requested"))).status).toBe(200);

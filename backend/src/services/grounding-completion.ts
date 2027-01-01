@@ -1,5 +1,5 @@
 import { GroundingPrLinkRefused, judgePrLink, keepStoredLink } from "./pr-fields.js";
-import { clearWork, clearReview } from "./task-claim-fields.js";
+import { clearWork, clearReview, reviewReturnRelease, workReleasedPayload } from "./task-claim-fields.js";
 import { checkReviewedHeadKnown, checkReviewedPr, clearPinOnReopen, clearReviewPin, reviewedHeadChanged, type ReviewPinRefusal } from "./review-pin.js";
 import { readDirectDescriptor, requireDirectActor, resolveDirectGroundingTarget } from "./grounding-direct-context.js";
 import { changesDirectContext, readDirectOperation } from "./grounding-direct-input.js";
@@ -141,6 +141,8 @@ export class GroundingCompletionService {
     let data: GroundingDecision["data"];
     let skippedRules: string[] = [];
     let ciHeadSha: string | null = null;
+    // A return from review to the initial state, by a direct move or a request for changes.
+    let returned: ReturnType<typeof reviewReturnRelease> = null;
     if (direct && directResolved) {
       if (remote) badState();
       if (direct.descriptor.endpoint === "patch" && "deliverableRepo" in direct.body && direct.body.deliverableRepo !== undefined && !await this.authority.hasRole(actor, task.projectId, "ADMIN", db)) forbidden();
@@ -157,8 +159,10 @@ export class GroundingCompletionService {
       if (direct.descriptor.endpoint === "review" && (direct.body as { action: string }).action !== (success ? "approve" : "request_changes")) badState();
       target = success ? directResolved.target : null;
       if (!direct.force && !directResolved.special) ({ skippedRules, ciHeadSha } = await completionGates(db, pendingTask, actor, directResolved.target, definition, this.authority, false, head));
+      returned = reviewReturnRelease(def, task.status, directResolved.target.to, task);
       data = { ...(!success && direct.descriptor.endpoint === "patch" ? patched : {}), status: directResolved.target.to,
         ...(directResolved.releasesWork ? clearWork : {}),
+        ...returned?.data,
         ...(direct.descriptor.endpoint === "review" ? clearReview : directResolved.terminal ? { ...clearWork, ...clearReview } : isReviewState(def, task.status) && task.status !== directResolved.target.to ? clearReview : {}),
       };
       if (direct.descriptor.endpoint === "patch") {
@@ -197,7 +201,8 @@ export class GroundingCompletionService {
       if (!to || isTerminalState(def, to) || isReviewState(def, to)) badState();
       const edge = { workflowId, from: task.status, to, action: "approve" as const };
       ({ skippedRules, ciHeadSha } = await completionGates(db, task, actor, edge, definition, this.authority, false, this.head));
-      data = { status: to, ...clearReview, ...(request.route && request.result !== null ? { result: request.result } : {}) };
+      returned = reviewReturnRelease(def, task.status, to, task);
+      data = { status: to, ...clearReview, ...returned?.data, ...(request.route && request.result !== null ? { result: request.result } : {}) };
     } else if (request.action === "creator_abandon") {
       // No route builds this action (callers exist only in tests), so no
       // finalDisposition write is wired here. A real creator-abandon goes
@@ -229,7 +234,7 @@ export class GroundingCompletionService {
     }
     // A move out of the initial state or a work state is work; a backlog move, a restore, a forced move and a review decision are not.
     const isWorkMove = (success || request.action === "transition") && !isReviewState(def, task.status) && !isTerminalState(def, task.status) && !directResolved?.special && !direct?.force;
-    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(task, actor) : {}), ...(directResolved?.releasesWork ? { releasesWork: true as const } : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
+    const decision: GroundingDecision = { ...(isWorkMove ? recordWorkActors(task, actor) : {}), ...(returned || directResolved?.releasesWork ? { releasesWork: true as const } : {}), action: request.action, mode: cohort.mode, protected: cohort.protected, from: task.status, to: data.status,
       target, data, localDigest: groundingDecisionDigest(task, cohort, definition, target), contextDigest: groundingDecisionDigest(task, cohort, definition, target),
       receiptId: null, attemptId: null, contextRevision: null, expiresAt: null, overrideReason: request.overrideReason, reason: request.reason, skippedRules, ciHeadSha };
     if (!success || request.overrideReason !== null || !cohort.protected) return decision;
@@ -268,7 +273,8 @@ export class GroundingCompletionService {
   protected async record(db: Prisma.TransactionClient, task: GroundingTask, actor: Actor, key: string, request: OperationRequest, decision: GroundingDecision, remote?: MergeIdentity, guardOnly = false) {
     const routePlan = guardOnly ? undefined : await buildGroundingRoutePlan(db, task, actor, request, decision, Boolean(remote));
     // The audit row the task router writes for the same release.
-    if (routePlan && decision.releasesWork) routePlan.audits.push({ action: "task.released", payload: { actorType: actor.type, claimType: "work", via: "task_transition" } });
+    const released = decision.releasesWork ? workReleasedPayload(task, actor.type, releaseVia(request)) : null;
+    if (routePlan && released) routePlan.audits.push({ action: "task.released", payload: released });
     if (routePlan) decision = { ...decision, routePlan };
     const operation = await db.groundingOperation.create({ data: { taskId: task.id, key, actorType: actor.type, actorId: groundingActorId(actor), fingerprint: operationFingerprint(request), request: request as Prisma.InputJsonObject,
       decision: decision as unknown as Prisma.InputJsonValue, state: remote ? "RESERVED" : "COMPLETED", ...(remote ? { repo: remote.repo, prNumber: remote.prNumber, headSha: remote.headSha, mergeMethod: remote.method } : {}) } });
@@ -399,6 +405,12 @@ export class GroundingCompletionService {
  * transaction of the claim write: the operation exists exactly when the claim
  * does.
  */
+/** The route that released a work claim, named as the task router names it in `task.released`. */
+function releaseVia(request: OperationRequest): string {
+  if (request.route?.kind === "direct") return `task_${request.route.transport.endpoint}`;
+  return request.route?.kind === "self_approve_finish" ? "task_finish_self_approve" : "task_finish";
+}
+
 export async function recordWorkStartOperation(db: Prisma.TransactionClient, input: {
   taskId: string; actor: Actor; key: string; transport: GroundingRouteTransport; from: string; to: string; answer: object;
 }) {

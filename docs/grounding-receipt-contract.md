@@ -104,7 +104,7 @@ An authoritatively provisioned task uses the direct adapter before the historica
 
 The server validates the selector against the currently locked task, workflow, actor, role and review gates, then persists that descriptor on the attempt. Receipt ingest reauthorizes the stored descriptor; it never accepts a caller-selected semantic action or a descriptor from another endpoint. A direct attempt therefore cannot be used by the v2 attempt path, and a v2 attempt cannot complete a direct operation. On `review`, an agent needs the review lock of the task for the attempt, the receipt upload and the decision, in every governance mode, and is refused with 403 without it.
 
-An agent's `transition` is held to the claim rules of the task router (see [Agents on `/transition`](workflow-preconditions.md#agents-on-transition)); a human session needs no claim. A work start, which is an edge from the initial state into a work state, and any move out of backlog are served by the task router's own start path: it asks for `tasks:claim`, a single active claim, a promoted task, no unresolved blocker, the confidence threshold and the edge's gates, takes the work claim and supersedes an active attempt as the direct disposition does. With an `Idempotency-Key` it stores its answer under the key in the same transaction, so a same-key retry, also one that runs alongside the first request, gets that answer. Every other agent move asks for its claim at the attempt, the receipt upload and under the task lock: the work claim out of a work state (a return to the initial state releases it and needs `tasks:claim`), the work claim or the review lock out of review with the distinct-reviewer and reviewer-lock rules of the task router, and the work claim alone (no `tasks:claim`, single-claim, blocker or confidence check) to end a task straight from the initial state.
+An agent's `transition` is held to the claim rules of the task router (see [Agents on `/transition`](workflow-preconditions.md#agents-on-transition)); a human session needs no claim. A work start, which is an edge from the initial state into a work state, and any move out of backlog are served by the task router's own start path: it asks for `tasks:claim`, a single active claim, a promoted task, no unresolved blocker, the confidence threshold and the edge's gates, takes the work claim and supersedes an active attempt as the direct disposition does. With an `Idempotency-Key` it stores its answer under the key in the same transaction, so a same-key retry, also one that runs alongside the first request, gets that answer. Every other agent move asks for its claim at the attempt, the receipt upload and under the task lock: the work claim out of a work state (a return to the initial state releases it and needs `tasks:claim`; a move from review to the initial state releases the author's work claim on every route, also when the holder of the review lock alone makes it, who needs no `tasks:claim`), the work claim or the review lock out of review with the distinct-reviewer and reviewer-lock rules of the task router, and the work claim alone (no `tasks:claim`, single-claim, blocker or confidence check) to end a task straight from the initial state.
 
 Positive transition, review approval and status-patch operations require an `Idempotency-Key`. The completion service chooses the workflow-semantic decision and atomically commits the required receipt consumption, task change, operation history, audit and route effects. A direct `force` is limited to a human project administrator on `transition` and needs a nonblank `forceReason`; it remains subject to the ordinary authorization and state checks. Receipt-free override and non-success decisions never create a producer receipt. Request-changes, abandon, backlog discard and similar dispositions are not success targets.
 
@@ -387,7 +387,8 @@ contains a backend wrapper-session reference.
 checks project write authority, agent transition scope, claims, workflow roles,
 review governance and transition rules, then owns the task/claim effect.
 A review handoff retains the work claimant; terminal completion clears both
-claims. External completion reprojects current context, invokes C01 with current
+claims, and a move from review to the initial state releases the work claim.
+External completion reprojects current context, invokes C01 with current
 trust and time, and atomically persists receipt consumption, task changes, an
 immutable operation result and mandatory audit. Expiry during awaited local
 writes aborts the whole transaction. A missing active receipt returns
@@ -418,7 +419,8 @@ carry their reason in the operation and mandatory audit.
 
 `dispose` accepts only `request_changes`, `abandon`, `release`,
 `creator_abandon` or `reopen`. Request-changes requires the review holder, clears
-the review claim and retains the author on the semantic return-to-work edge.
+the review claim and retains the author on the semantic return-to-work edge,
+unless that edge leads to the initial state: then the work claim is released.
 Abandon requires a current work/review claim and resets work to the initial
 state; a work author cannot abandon while awaiting review. Release requires the
 work holder and refuses to orphan a reviewer. Creator-abandon requires an agent
@@ -534,7 +536,10 @@ cancels the reservation of the request's own key before that request is judged,
 and never after a dispatch refused with `grounding_verification_unavailable`:
 the same key can still record the merge then. After `precondition_failed`, which
 a CI read that failed also produces, it cancels only a merge at another head
-than the reserved one. An unexpected error in the check is logged by its code. It
+than the reserved one. When `precondition_failed` persists, a merge or finish by
+the same actor under a new `Idempotency-Key` gives the reservation up, and the
+merge is recorded once CI passes (with a fresh attempt where the task needs a
+receipt). An unexpected error in the check is logged by its code. It
 reads the stored operation under the task lock, reads GitHub outside the
 transaction with the actor's merge consent, and cancels through `cancelMerge`,
 which checks the state and the actor again under the lock. Through any member
@@ -661,8 +666,9 @@ qualified fork refs. Actual binding changes and context invalidation
 commit together, or collide with an active reservation. No-op binding updates
 and comments leave attempts intact. Review changes requested from a counted
 reviewer clear the review claim and preserve the work claim while moving review
-back to work and invalidating context; from any other reviewer they change
-nothing. Reopen records an
+back to work and invalidating context (where the way back is the initial state,
+the work claim is released too, with `task.released`); from any other reviewer
+they change nothing. Reopen records an
 observation; it invalidates when an observed changed head alters an active
 CODE_HEAD assessment context, not merely because a new delivery arrived. It
 does not invent a new task status.

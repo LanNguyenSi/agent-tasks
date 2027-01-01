@@ -9,6 +9,9 @@
  * A task enrolled in Grounding takes its own routes; a third table holds the
  * distinct-reviewer rule and the work-actor record there.
  *
+ * Every way back from review to the initial state releases the work claim, with
+ * and without an enrollment, and the task can be started again.
+ *
  * A second table holds what only /transition can do: the uses by a human
  * session, which needs no claim, and the edges no verb takes. An admin's forced
  * move has its own table: what it marks as bypassed and whom it tells. Another
@@ -92,6 +95,7 @@ import { createGroundingTaskCompletionRouter } from "../../src/routes/grounding-
 import { logAuditEvent } from "../../src/services/audit.js";
 import { emitForceTransitionedSignal } from "../../src/services/force-transition-signal.js";
 import { emitTaskAvailableSignal } from "../../src/services/task-signal.js";
+import { emitChangesRequestedSignal } from "../../src/services/review-signal.js";
 import { NO_CLAIM_ON_TASK_MESSAGE } from "../../src/services/claim-refusal-texts.js";
 import { performPrMerge } from "../../src/services/github-merge.js";
 import { githubRouter } from "../../src/routes/github.js";
@@ -322,10 +326,11 @@ async function seedWorld(seed: Seed) {
       }))
       .sort((a, b) => String(a.to).localeCompare(String(b.to)));
   };
-  return { taskId, projectId, caller, admin, read, workers, forceSignals };
+  return { taskId, projectId, caller, other, admin, read, workers, forceSignals };
 }
 
-async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" | "admin", path: string, body: Record<string, unknown>) {
+/** One request on the task router; without a `path`, a PATCH of the task. */
+async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" | "other" | "admin", path: string, body: Record<string, unknown>) {
   const app = new Hono<{ Variables: AppVariables }>();
   app.use("*", async (c, next) => {
     c.set("actor", world[by]);
@@ -333,8 +338,8 @@ async function send(world: Awaited<ReturnType<typeof seedWorld>>, by: "caller" |
     await next();
   });
   app.route("/", taskRouter);
-  return app.request(`/tasks/${world.taskId}/${path}`, {
-    method: "POST",
+  return app.request(`/tasks/${world.taskId}${path ? `/${path}` : ""}`, {
+    method: path ? "POST" : "PATCH",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -484,9 +489,9 @@ const PARITY: ParityRow[] = [
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", code: 403, error: "forbidden" },
   { name: "review -> in_progress by the work claimant under a distinct reviewer that holds the lock", to: "in_progress", verb: "finish", body: REQUEST_CHANGES,
     project: DISTINCT_REVIEWER, task: inReview, work: "caller", review: "other", code: 403, error: "forbidden" },
-  { name: "review -> open by the reviewer with the lock, without the claim scope, keeps the author's claim", to: "open", verb: "finish", body: REQUEST_CHANGES,
+  { name: "review -> open by the reviewer with the lock, without the claim scope, releases the author's claim", to: "open", verb: "finish", body: REQUEST_CHANGES,
     project: DISTINCT_REVIEWER, workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, work: "other", review: "caller",
-    code: 200, after: { status: "open", work: "other" } },
+    code: 200, after: { status: "open", work: null } },
   { name: "in_progress -> review while the human who created the token holds the work claim", to: "review", verb: "finish",
     task: inProgress, work: "admin", code: 403, error: "forbidden" },
   { name: "open -> in_progress over a branch-gated edge with a recorded branch", to: "in_progress", verb: "start",
@@ -605,6 +610,8 @@ const TRANSITION_ONLY: TransitionRow[] = [
   { name: "an agent that requests changes is not recorded as a worker", by: "caller", body: { status: "in_progress" },
     project: DISTINCT_REVIEWER, task: inReview, work: "other", worked: ["other"], review: "caller",
     code: 200, after: { status: "in_progress", work: "other" }, workers: ["other"] },
+  { name: "the review lock returns a task nobody holds the work claim of, with no claim scope", by: "caller", body: { status: "open" },
+    workflow: LOOPED, scopes: NO_CLAIM_SCOPE, task: inReview, review: "caller", code: 200, after: { status: "open", work: null } },
   { name: "a review lock survives an edge from review to itself", by: "caller", body: { status: "review" },
     workflow: { ...BRANCH_GATED_START, transitions: [...BRANCH_GATED_START.transitions, { from: "review", to: "review" }] },
     task: inReview, work: "other", review: "caller", code: 200, after: { status: "review", work: "other", review: "caller" } },
@@ -687,10 +694,10 @@ const TO_INITIAL: ReturnRow[] = [
   { from: "in_progress", holds: "the work claim", scoped: moved(null), unscoped: needsClaimScope },
   { from: "in_progress", holds: "the review lock", scoped: holdsNoClaim, unscoped: holdsNoClaim },
   { from: "in_progress", holds: "both", scoped: moved(null, "caller"), unscoped: needsClaimScope },
-  // Review is left with either claim, and the lock ends with it.
+  // Review is left with either claim, and both claims end with the move to the initial state.
   { from: "review", holds: "none", scoped: holdsNoClaim, unscoped: holdsNoClaim },
   { from: "review", holds: "the work claim", scoped: moved(null), unscoped: needsClaimScope },
-  { from: "review", holds: "the review lock", scoped: moved("other"), unscoped: moved("other") },
+  { from: "review", holds: "the review lock", scoped: moved(null), unscoped: moved(null) },
   { from: "review", holds: "both", scoped: moved(null), unscoped: needsClaimScope },
   // A terminal state has no claim rule beyond the scope for giving up the work claim.
   { from: "done", holds: "none", scoped: moved("other"), unscoped: moved("other") },
@@ -713,6 +720,73 @@ describe("an agent's move to the initial state on /transition", () => {
 });
 
 const events = () => vi.mocked(logAuditEvent).mock.calls.map(([event]) => ({ action: event.action, payload: event.payload }));
+
+/** The only way back from review is the initial state; a start leads into the first work state. */
+const WAY_BACK = { ...BRANCH_GATED_START, transitions: [...BRANCH_GATED_START.transitions, { from: "review", to: "open" }] };
+/** A way back to the initial state that asks for a pull request, so an admin has something to force past. */
+const GATED_RETURN = {
+  ...BRANCH_GATED_START,
+  transitions: [{ from: "review", to: "open", requires: ["prPresent"] }, ...BRANCH_GATED_START.transitions],
+};
+
+interface BackRow extends Seed {
+  name: string;
+  by: "caller" | "admin";
+  /** The route of the request; empty for a PATCH. */
+  path: string;
+  body: Record<string, unknown>;
+  /** How the release names the route. */
+  via: string;
+  /** Who held the work claim, and starts the task again. */
+  work: "caller" | "other" | "admin";
+  /** Whether the route tells the claimant that changes were requested. */
+  told?: true;
+}
+
+const BACK: BackRow[] = [
+  { name: "/finish request_changes by the reviewer", by: "caller", path: "finish", body: REQUEST_CHANGES,
+    work: "other", review: "caller", via: "task_finish", told: true },
+  { name: "/finish request_changes by the author without a reviewer", by: "caller", path: "finish", body: REQUEST_CHANGES,
+    work: "caller", via: "task_finish_self_approve", told: true },
+  { name: "/review request_changes by the reviewer", by: "caller", path: "review", body: { action: "request_changes" },
+    work: "other", review: "caller", via: "task_review", told: true },
+  { name: "/transition by the reviewer", by: "caller", path: "transition", body: { status: "open" },
+    work: "other", review: "caller", via: "task_transition" },
+  { name: "/transition by a human of a task a human claims", by: "admin", path: "transition", body: { status: "open" },
+    work: "admin", via: "task_transition" },
+  { name: "a forced /transition past an unmet rule", by: "admin", path: "transition",
+    body: { status: "open", force: true, forceReason: "sent back by hand" },
+    workflow: GATED_RETURN, task: { status: "review", branchName: "feat/x" }, work: "other", via: "task_transition" },
+  { name: "a PATCH by a human", by: "admin", path: "", body: { status: "open" }, work: "other", via: "task_patch" },
+];
+
+describe("a return from review to the initial state", () => {
+  it.each(BACK)("by $name releases the work claim, and the task starts again", async ({ name: _name, by, path, body, via, told, ...seed }) => {
+    const world = await seedWorld({ workflow: WAY_BACK, task: inReview, ...seed });
+    const holder = seed.work === "admin"
+      ? { type: "human", id: (world.admin as Extract<Actor, { type: "human" }>).userId }
+      : { type: "agent", id: world[seed.work as "caller" | "other"].tokenId };
+
+    const res = await send(world, by, path, body);
+
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await world.read()).toMatchObject({ status: "open", work: null, review: null });
+    expect((await db.task.findUniqueOrThrow({ where: { id: world.taskId } })).claimedAt).toBeNull();
+    const released = events().filter((event) => event.action === "task.released");
+    expect(released).toEqual([{
+      action: "task.released",
+      payload: { actorType: by === "admin" ? "human" : "agent", claimType: "work", via, priorHolder: holder },
+    }]);
+    expect(vi.mocked(emitChangesRequestedSignal).mock.calls.map(([, , userId, agentId]) => [userId, agentId])).toEqual(
+      told ? [[null, holder.id]] : [],
+    );
+
+    const again = await send(world, seed.work!, "start", {});
+
+    expect(again.status, await again.clone().text()).toBe(200);
+    expect(await world.read()).toMatchObject({ status: "in_progress", work: seed.work });
+  });
+});
 
 /** A way back out of review that asks for a branch; taking it releases the review lock. */
 const GATED_KICKBACK = {
@@ -1164,6 +1238,54 @@ describe("a task enrolled in Grounding", () => {
       expect(answer.message).toContain(row.message);
       expect(await f.task()).toEqual(before);
     });
+  });
+
+  interface EnrolledBackRow {
+    name: string;
+    by: Actor;
+    method?: "PATCH";
+    path?: string;
+    body: Record<string, unknown>;
+    /** The agent holding the review lock, if any. */
+    lock?: string;
+    via: string;
+    told?: true;
+  }
+  const BACK_ENROLLED: EnrolledBackRow[] = [
+    { name: "/finish request_changes by the reviewer", by: reviewer, path: "/finish", body: { outcome: "request_changes" },
+      lock: REVIEWER, via: "task_finish", told: true },
+    { name: "/finish request_changes by the author without a reviewer", by: worker, path: "/finish", body: { outcome: "request_changes" },
+      via: "task_finish_self_approve", told: true },
+    { name: "/review request_changes by the reviewer", by: reviewer, path: "/review", body: { action: "request_changes" },
+      lock: REVIEWER, via: "task_review", told: true },
+    { name: "/transition by the reviewer", by: reviewer, path: "/transition", body: { status: "open" }, lock: REVIEWER, via: "task_transition" },
+    { name: "/transition by the author", by: worker, path: "/transition", body: { status: "open" }, via: "task_transition" },
+    { name: "/transition by a human", by: human, path: "/transition", body: { status: "open" }, via: "task_transition" },
+    { name: "a forced /transition", by: human, path: "/transition", body: { status: "open", force: true, forceReason: "sent back by hand" }, via: "task_transition" },
+    { name: "a PATCH by a human", by: human, method: "PATCH", body: { status: "open" }, via: "task_patch" },
+  ];
+
+  it.each(BACK_ENROLLED)("a return from review to the initial state by $name releases the work claim, and the task starts again", async (row) => {
+    const f = await completionFixture(enrolled, "OFF");
+    await enrolled.db.project.update({ where: { id: f.projectId }, data: { governanceMode: "AWAITS_CONFIRMATION" } });
+    await enrolled.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: WAY_BACK as Prisma.InputJsonValue } });
+    await enrolled.db.task.update({ where: { id: f.taskId }, data: { status: "review", claimedAt: new Date(), reviewClaimedByAgentId: row.lock ?? null } });
+
+    const res = await send(f, row);
+
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await f.task()).toMatchObject({ status: "open", claimedByAgentId: null, claimedByUserId: null, claimedAt: null, reviewClaimedByAgentId: null });
+    const released = await enrolled.db.auditLog.findMany({ where: { taskId: f.taskId, action: "task.released" } });
+    expect(released.map((event) => event.payload)).toEqual([
+      { actorType: row.by.type, claimType: "work", via: row.via, priorHolder: { type: "agent", id: ids.agent } },
+    ]);
+    const told = await enrolled.db.signal.findMany({ where: { taskId: f.taskId, type: "changes_requested" } });
+    expect(told.map((signal) => signal.recipientAgentId)).toEqual(row.told ? [ids.agent] : []);
+
+    const again = await send(f, { by: worker, path: "/start", body: {} });
+
+    expect(again.status, await again.clone().text()).toBe(200);
+    expect(await f.task()).toMatchObject({ status: "in_progress", claimedByAgentId: ids.agent });
   });
 
   // The same request on an enrolled task and on a task without an enrollment:

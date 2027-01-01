@@ -1850,6 +1850,77 @@ describe("legacy GitHub webhook status writers do not write over a concurrent ch
     );
   });
 
+  /** A workflow whose only way back from review is the initial state. */
+  async function wayBackIsOpen() {
+    const state = (name: string) => ({ name, label: name, terminal: name === "done" });
+    await db.workflow.create({
+      data: {
+        projectId,
+        name: "Back to open",
+        isDefault: true,
+        definition: {
+          initialState: "open",
+          states: ["open", "in_progress", "review", "done"].map(state),
+          transitions: [
+            { from: "open", to: "in_progress" },
+            { from: "in_progress", to: "review" },
+            { from: "review", to: "open" },
+            { from: "review", to: "done" },
+          ],
+        },
+      },
+    });
+  }
+  async function newAgent() {
+    const id = randomUUID();
+    await db.agentToken.create({ data: { id, teamId, createdById: userId, name: id, tokenHash: id, scopes: ["tasks:claim"] } });
+    return id;
+  }
+  const requestChanges = () =>
+    handlePullRequestReviewEvent({
+      action: "submitted",
+      repository: PR_EVENT_BASE.repository,
+      pull_request: { number: 1, title: "Fix", html_url: MERGE_PR.prUrl, head: { ref: MERGE_PR.branchName } },
+      review: { state: "changes_requested", author_association: "COLLABORATOR", user: { login: "bob" }, html_url: "https://review" },
+    } as never);
+  const releases = async (taskId: string) =>
+    vi.mocked(logAuditEvent).mock.calls.flatMap(([event]) => (event.action === "task.released" && event.taskId === taskId ? [event.payload] : []));
+  const released = (type: "human" | "agent", id: string) => ({ actorType: "webhook", claimType: "work", via: "github_webhook", priorHolder: { type, id } });
+
+  it.each(["human", "agent", "nobody"] as const)("changes requested on the way back to the initial state releases the work claim of %s", async (holder) => {
+    await wayBackIsOpen();
+    const agentId = await newAgent();
+    const claim = holder === "human" ? { claimedByUserId: userId } : holder === "agent" ? { claimedByAgentId: agentId } : {};
+    const taskId = await seedTask({ status: "review", claimedAt: new Date(), ...claim, ...MERGE_PR });
+
+    await requestChanges();
+
+    const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(row).toMatchObject({ status: "open", claimedByUserId: null, claimedByAgentId: null, claimedAt: null });
+    expect(await releases(taskId)).toEqual(
+      holder === "nobody" ? [] : [released(holder, holder === "human" ? userId : agentId)],
+    );
+  });
+
+  // An admin reassign changes neither the status nor its version.
+  it("a work claim handed over between the read and the write is released from its new holder, who the audit names", async () => {
+    await wayBackIsOpen();
+    const agentId = await newAgent();
+    const taskId = await seedTask({ status: "review", claimedByUserId: userId, claimedAt: new Date(), ...MERGE_PR });
+    shared.afterTaskList = {
+      matches: (args) => args.where?.projectId === projectId && args.where?.prNumber !== undefined,
+      run: async () => {
+        await db.task.update({ where: { id: taskId }, data: { claimedByUserId: null, claimedByAgentId: agentId } });
+      },
+    };
+
+    await requestChanges();
+
+    const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(row).toMatchObject({ status: "open", claimedByUserId: null, claimedByAgentId: null, statusVersion: 1 });
+    expect(await releases(taskId)).toEqual([released("agent", agentId)]);
+  });
+
   it("changes requested: a task approved to done in the window stays done and is not sent back to in_progress", async () => {
     const taskId = await seedTask({ status: "review", claimedByUserId: userId, claimedAt: new Date(), ...MERGE_PR });
     moveAfterPrLookup(taskId, "done");
