@@ -1036,6 +1036,8 @@ describe("POST /tasks/:id/start — optional branchName arg", () => {
     };
     expect(body.error).toBe("precondition_failed");
     expect(body.failed.map((f) => f.rule)).toContain("prPresent");
+    // The caller holds no claim, so it cannot record a PR itself.
+    expect(body.failed[0]).toMatchObject({ rule: "prPresent", message: expect.stringContaining("Ask the operator") });
     // branchPresent must NOT appear in the failed list — the supplied
     // branch made it pass.
     expect(body.failed.map((f) => f.rule)).not.toContain("branchPresent");

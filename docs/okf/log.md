@@ -1,3 +1,5 @@
+- 2027-01-01T08:13:49Z, the repository check of an import has an order and a limit of 20 repositories, and a blank stored branch name counts as none at start (`backend/src/routes/tasks.ts`, `backend/src/routes/grounding-creation.ts`, `mcp-server/src/errors.ts`, `mcp-server/src/tools.ts`): the docs were read in full against the change, their claims hold. Re-stamped: architecture.md, auth.md, backend.md, cli.md, confidence-scorer.md, mcp-server.md, permissions-model.md, task-lifecycle.md.
+
 - 2027-01-01T07:26:50Z, a lock timeout anywhere in project creation answers 409 (`backend/src/services/member-project-create.ts`, `backend/src/lib/sqlstate.ts`, `backend/src/lib/error-handler.ts`): `backend.md` describes it, its other claims were read against the change and hold. Re-stamped: backend.md.
 
 - 2026-12-31T11:14:26Z, Re-verified the docs that cite the Grounding merge services and the review record
