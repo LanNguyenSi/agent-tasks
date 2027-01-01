@@ -14,6 +14,7 @@ All notable changes to `@agent-tasks/mcp-server` are documented here.
 
 ### Fixed
 
+- A `task_start` refused for `prPresent`, alone or with other gates, now says to ask the operator to record the PR on the task or change the gate; it used to name `task_submit_pr`, which needs the claim the start refused. `task_create` and `task_start` tool text: they name the GitHub access check on `deliverableRepo` and say that a blank stored branch name counts as none.
 - `review_claim` tool text: it says that an agent holding an active claim on another task gets `already_claimed`, which the backend now applies to the review claim. `task_pickup` tool text: a task that cannot be started for lack of a start edge is not offered as work. `workflow_primer`: the `already_claimed` entry names the deprecated `tasks_claim` and `review_claim` next to `task_pickup` and `task_start`. Text only, no behavior change in this package.
 - `task_merge` tool text: it said `alreadyMerged` describes the GitHub pull request's own merge state. Outside Grounding the answer is always `false`; with Grounding it is `true` when the pull request was merged before the dispatch. Text only, no behavior change.
 

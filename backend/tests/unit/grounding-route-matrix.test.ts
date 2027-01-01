@@ -863,6 +863,90 @@ it("selected import asks once per distinct repository, and nothing ahead of an u
   expect(await imported.json()).toMatchObject({ created: 3, failed: 0 });
   expect(asked).toEqual([askedFor("acme/other"), askedFor("acme/second")]);
 });
+// `grounding_required` (a start in a review or terminal state) is answered before GitHub is asked.
+const ungroundedSetup = async () => ({
+  pin: (await store.db.workflow.create({ data: { projectId: f.projectId, name: "Pinned", isDefault: false, definition: customDefinition } })).id,
+});
+it.each([
+  ["a review status", () => ({ status: "review" })],
+  ["a terminal status", () => ({ status: "done" })],
+  ["a review state of the pinned workflow only", (pin: string) => ({ status: "checking", workflowId: pin })],
+] as const)("selected single create refuses %s with grounding_required without asking GitHub", async (_name, fields) => {
+  const { pin } = await ungroundedSetup();
+  const count = await createdRows(); const { asked, db } = githubAnswers(404);
+  const response = await app(selected(), db).fetch(createRequest({ title: "Past the start", deliverableRepo: "acme/other", ...fields(pin) }));
+  expect([response.status, (await response.json() as { error: string }).error]).toEqual([409, "grounding_required"]);
+  expect(asked).toEqual([]); expect(await createdRows()).toBe(count);
+});
+it("selected import fails an item past the initial state alone and does not ask about its repository", async () => {
+  const { asked, db } = githubAnswers();
+  const response = await app(selected(), db).fetch(createRequest({ tasks: [
+    { title: "Past the start", status: "review", deliverableRepo: "acme/review" },
+    { title: "Fine", deliverableRepo: "acme/other" },
+  ] }, true));
+  expect(await response.json()).toMatchObject({ created: 1, failed: 1, errors: [{ index: 0, error: expect.stringMatching(/^grounding_required: /) }] });
+  expect(asked).toEqual([askedFor("acme/other")]);
+});
+it("selected import never creates an item it left out of the repository check, also when the workflow changes meanwhile", async () => {
+  const workflow = await store.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: customDefinition } });
+  // While GitHub answers, `checking` becomes a state the initial one leads to, which is no review state.
+  const { db } = githubAnswers(200, () => store.db.workflow.update({ where: { id: workflow.id }, data: { definition: { ...customDefinition, transitions: [...customDefinition.transitions, { from: "queued", to: "checking" }] } } }));
+  const response = await app(selected(), db).fetch(createRequest({ tasks: [
+    { title: "Past the start", status: "checking", deliverableRepo: "acme/unchecked" },
+    { title: "Fine", deliverableRepo: "acme/other" },
+  ] }, true));
+  expect(await response.json()).toMatchObject({ created: 1, failed: 1, errors: [{ index: 0 }] });
+  expect(await store.db.task.count({ where: { deliverableRepo: "acme/unchecked" } })).toBe(0);
+});
+
+// Both import routes: the legacy creator (no policy) and the Grounding creation router.
+const IMPORT_ROUTES = [["legacy", undefined], ["selected", selected]] as const;
+const repos = (count: number) => Array.from({ length: count }, (_, index) => ({ title: `Item ${index}`, deliverableRepo: `acme/repo-${index}` }));
+describe.each(IMPORT_ROUTES)("%s import", (_route, policy) => {
+  const send = (db: PrismaClient, tasks: unknown[]) => { harness.db = store.connect(); return app(policy?.(), db).fetch(createRequest({ tasks }, true)); };
+
+  it.each([
+    ["a NUL byte", "bad\u0000ref"],
+    ["a lone surrogate", "bad\ud800ref"],
+  ])("lets an item with %s in its externalRef fail alone", async (_name, externalRef) => {
+    const { asked } = githubAnswers();
+    const response = await send(store.db, [
+      { title: "Bad", externalRef, deliverableRepo: "acme/other" },
+      { title: "Good", externalRef: "good", deliverableRepo: "acme/other" },
+      { title: "Plain" },
+    ]);
+    expect(await response.json()).toMatchObject({ created: 2, failed: 1, errors: [{ index: 0 }], ids: [{ index: 1 }, { index: 2 }] });
+    expect(response.status).toBe(201); expect(asked).toHaveLength(1);
+  });
+
+  it("reads the externalRefs already taken in its own project only", async () => {
+    const other = await store.db.project.create({ data: { teamId: ids.team, name: "Other", slug: randomUUID() } });
+    await store.db.task.create({ data: { projectId: other.id, title: "Elsewhere", externalRef: "shared" } });
+    const { asked } = githubAnswers();
+    const response = await send(store.db, [{ title: "Here", externalRef: "shared", deliverableRepo: "acme/other" }]);
+    expect(await response.json()).toMatchObject({ created: 1, skipped: 0 });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("takes 20 different repositories, whatever the letter case of a repeat", async () => {
+    const { asked } = githubAnswers();
+    const response = await send(store.db, [...repos(20), { title: "Repeat", deliverableRepo: "ACME/Repo-0" }]);
+    expect(await response.json()).toMatchObject({ created: 21, failed: 0 });
+    expect(asked).toHaveLength(20);
+  });
+
+  it.each([
+    ["21 items to insert", repos(21)],
+    ["a 21st on an item that would be skipped", [...repos(20), { title: "Stored", externalRef: "old", deliverableRepo: "acme/repo-20" }]],
+  ])("refuses more than 20 different repositories with %s before asking GitHub", async (_name, tasks) => {
+    await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
+    const count = await createdRows(); const { asked } = githubAnswers();
+    const response = await send(store.db, tasks);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "too_many_repositories", message: expect.stringContaining("at most 20 different repositories") });
+    expect(asked).toEqual([]); expect(await createdRows()).toBe(count);
+  });
+});
 it("selected creation without deliverableRepo is unchanged for the agent token and a plain member", async () => {
   const audits = await deliverableAudits(); const { asked } = githubAnswers();
   for (const caller of ["agent token", "team HUMAN_MEMBER"] as const) {

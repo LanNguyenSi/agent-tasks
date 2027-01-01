@@ -619,6 +619,9 @@ export const KNOWN_RULE_CORRECTIVES: Record<string, string> = {
   prMerged: "merge the PR first; the check needs the token creator's GitHub delegation (Settings)",
 };
 
+// A refused task_start leaves no claim, and no call records a PR without one.
+const PR_PRESENT_CORRECTIVE_ON_START = "ask the operator to record the PR on the task";
+
 function preconditionFailedError(body: BackendErrorBody, verbContext: string | undefined): TeachingError {
   const rawFailed = Array.isArray(body.failed) ? body.failed : [];
   const rules = rawFailed.map((f) => (typeof f.rule === "string" ? f.rule : "unknown"));
@@ -640,7 +643,8 @@ function preconditionFailedError(body: BackendErrorBody, verbContext: string | u
   const clampedFailed = rawFailed.slice(0, DETAIL_CLAMP).map((f) => {
     const rawRule = typeof f.rule === "string" ? f.rule : "unknown";
     const rawMessage = typeof f.message === "string" ? f.message : "";
-    const corrective = KNOWN_RULE_CORRECTIVES[rawRule];
+    const corrective =
+      verbContext === "task_start" && rawRule === "prPresent" ? PR_PRESENT_CORRECTIVE_ON_START : KNOWN_RULE_CORRECTIVES[rawRule];
     return {
       rule: clamp(rawRule, DETAIL_ENTRY_CHAR_BUDGET),
       message: corrective ?? clamp(rawMessage, DETAIL_ENTRY_CHAR_BUDGET),
@@ -666,14 +670,21 @@ function preconditionFailedError(body: BackendErrorBody, verbContext: string | u
   // A refused task_start leaves no claim, so task_submit_pr is not open to the
   // caller: the branch goes with the start itself.
   const branchOnlyOnStart = verbContext === "task_start" && branchOnly;
-  const recipe = branchOnlyOnStart
+  // Any other PR-field gate on the start needs a PR, which the caller cannot
+  // record without the claim the start refused.
+  const needsPrOnStart = verbContext === "task_start" && needsSubmitPr && !branchOnly;
+  const recipe = needsPrOnStart
+    ? "you hold no claim, so you cannot record a PR: ask the operator to record it on the task or to change the gate, then call task_start again (with branchName if branchPresent failed)"
+    : branchOnlyOnStart
     ? "call task_start again with branchName, the branch you will work on; no PR or other call is needed first"
     : branchOnlyOnAdvance
     ? "push a commit on your branch and open a draft PR (`gh pr create --draft`), call task_submit_pr with the branch/PR metadata, then retry task_advance; or task_abandon and task_start again with branchName"
     : needsSubmitPr
       ? `run \`gh pr create\`, call task_submit_pr with the branch/PR metadata, then retry ${retryVerb}`
       : `wait for the remaining precondition(s) to clear (see error.detail.failed), then retry ${retryVerb}`;
-  const allowedNext = branchOnlyOnStart
+  const allowedNext = needsPrOnStart
+    ? ["tasks_get", "task_pickup"]
+    : branchOnlyOnStart
     ? ["task_start"]
     : branchOnlyOnAdvance
     ? ["task_submit_pr", "task_advance", "task_abandon", "task_start"]

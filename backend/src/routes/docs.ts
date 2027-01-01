@@ -1233,7 +1233,7 @@ export const openApiSpec = {
       post: {
         tags: ["Tasks"],
         summary: "Create task in project",
-        description: "Agent tokens require scope: tasks:create.",
+        description: "Agent tokens require scope: tasks:create. A deliverableRepo is checked against the acting admin's GitHub connection after the role, status, routing, workflowId, dependsOn, externalRef and grounding_required refusals, and before anything is written. The batch import (POST /api/projects/{projectId}/tasks/import) checks the same, once per distinct repository (letter case ignored), and refuses an import that names more than 20 different repositories with 400 too_many_repositories before GitHub is asked.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {

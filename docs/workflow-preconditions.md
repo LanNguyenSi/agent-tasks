@@ -768,7 +768,13 @@ pull request of any repository when no repo is bound. The MCP server has no teac
   github_unavailable`. So an admin without a GitHub connection cannot set the
   field, also not to the project's own repo. On a refusal nothing in the
   request is written or created. On create, GitHub is asked after the role,
-  status, routing, `workflowId`, `dependsOn` and `externalRef` checks. An
+  status, routing, `workflowId`, `dependsOn` and `externalRef` checks, and on
+  the Grounding creation route also after `grounding_required` (a task that
+  would start in a review or terminal state; in an import that item fails
+  alone and its repository is not asked about). An import may name at most 20
+  different repositories (letter case ignored, skipped items count too):
+  more answer `400 too_many_repositories` after the role, status and routing
+  checks and before any request to GitHub, and nothing is created. An
   import asks once per distinct repository (letter case ignored), only for
   the items it would create: an item skipped for its `externalRef` (a repeat
   within the batch, or one already stored) is not asked about. One

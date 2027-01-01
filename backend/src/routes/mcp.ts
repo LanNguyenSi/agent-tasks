@@ -507,7 +507,7 @@ function buildServer(token: string): McpServer {
           .max(255)
           .optional()
           .describe(
-            "Cross-repo deliverable override ('owner/repo'). Set only when this task's legitimate output is a PR in a DIFFERENT repo than the project's linked githubRepo (benchmark/measurement/docs tasks). Only a human project admin may set it, at create or later: an agent token or a non-admin caller that passes it gets 403 and nothing is created, so ask the operator to set it.",
+            "Cross-repo deliverable override ('owner/repo'). Set only when this task's legitimate output is a PR in a DIFFERENT repo than the project's linked githubRepo (benchmark/measurement/docs tasks). Only a human project admin may set it, at create or later: an agent token or a non-admin caller that passes it gets 403 and nothing is created, so ask the operator to set it. The acting admin's own GitHub connection must be able to read the repository, checked at create: else 400 github_repo_invalid, 403 github_not_connected, 422 github_repo_unreadable or 502 github_unavailable, and nothing is created.",
           ),
       },
     },
@@ -550,7 +550,7 @@ function buildServer(token: string): McpServer {
     "tasks_start",
     {
       description:
-        "Begin work on a task. An open task is claimed and moved into its first work stage; a task in review gets the review claim instead. Pass branchName when the workflow requires a branch to start: it is recorded with the claim, so no other call is needed. A task that already has a branch keeps it, and a review claim ignores the value. Fails with already_claimed if an agent holds an active claim on another task.",
+        "Begin work on a task. An open task is claimed and moved into its first work stage; a task in review gets the review claim instead. Pass branchName when the workflow requires a branch to start: it is recorded with the claim, so no other call is needed. A task that already has a branch keeps it (a blank one counts as none), and a review claim ignores the value. Fails with already_claimed if an agent holds an active claim on another task.",
       inputSchema: {
         taskId: uuid(),
         branchName: z.string().trim().min(1).max(255).optional(),
