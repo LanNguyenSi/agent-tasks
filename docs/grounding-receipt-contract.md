@@ -419,7 +419,8 @@ carry their reason in the operation and mandatory audit.
 
 `dispose` accepts only `request_changes`, `abandon`, `release`,
 `creator_abandon` or `reopen`. Request-changes requires the review holder, clears
-the review claim and retains the author on the semantic return-to-work edge.
+the review claim and retains the author on the semantic return-to-work edge,
+unless that edge leads to the initial state: then the work claim is released.
 Abandon requires a current work/review claim and resets work to the initial
 state; a work author cannot abandon while awaiting review. Release requires the
 work holder and refuses to orphan a reviewer. Creator-abandon requires an agent

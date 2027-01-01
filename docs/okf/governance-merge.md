@@ -286,7 +286,7 @@ edge from its current state (`reachableReviewState`, the pick a work-claim
 Legacy webhook
 lookups exclude tasks in a terminal state of their own workflow and `backlog`
 tasks. Each legacy webhook status write is a
-compare-and-swap on the status and status version it read; a write that lost
+compare-and-swap on the status and status version it read, on a return to the initial state also on the work claim; a write that lost
 reads the row again and decides again, so a task another writer already moved
 on is not written over (`workflow-gates.md`). A write into a terminal state
 also clears the work claim and the review claim (`clearAllClaims`), like the
