@@ -5,6 +5,7 @@ import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import { AppError, errorCodeForName } from "./errors.js";
 import { logger } from "./logger.js";
+import { hasSqlstate } from "./sqlstate.js";
 
 const HTTP_ERROR_CODES: Readonly<Record<number, string>> = {
   400: "validation_error",
@@ -47,21 +48,6 @@ const UNSTORABLE_TEXT = {
 } as const;
 
 type UnstorableText = keyof typeof UNSTORABLE_TEXT;
-
-/**
- * A Postgres SQLSTATE arrives either as `P2010` with `meta.code` (raw queries)
- * or inside the message text of an `UnknownRequestError` (model queries), which
- * is the only carrier for it.
- */
-function hasSqlstate(err: Error, sqlstate: string): boolean {
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    return err.code === "P2010" && err.meta?.code === sqlstate;
-  }
-  if (err instanceof Prisma.PrismaClientUnknownRequestError) {
-    return err.message.includes(`code: "${sqlstate}"`);
-  }
-  return false;
-}
 
 /** Prisma itself refused an unpaired surrogate before the query was sent. */
 function isUnpairedSurrogate(err: Error): boolean {

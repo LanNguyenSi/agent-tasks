@@ -2038,9 +2038,10 @@ async function holding(lock: (tx: Tx) => Promise<unknown>, after?: (tx: Tx) => P
   return { pid, release, done };
 }
 
-/** Polls until at least `n` statements wait for some lock. */
-async function waitUntilBlocked(n: number) {
+/** Polls until at least `n` statements wait for some lock, or until `done` says there is nothing left to wait for. */
+async function waitUntilBlocked(n: number, done: () => boolean = () => false) {
   for (let i = 0; i < 200; i++) {
+    if (done()) return;
     const rows = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
     if (Number(rows[0]!.n) >= n) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -2244,31 +2245,51 @@ describe("a removal waits for the writers it meets and then sees what they left"
       ? call(creator, "POST", "/api/projects", { teamId, name: "Late", slug: `late-${U()}` })
       : call(creator, "POST", `/api/teams/${teamId}/sync`);
     // The person's own creation waits for their team row; nobody else's does.
-    if (waits) await waitUntilBlocked(2);
-    else expect((await creating).status).toBe(status);
+    // That wait has a limit, so the creation may also have answered already.
+    if (waits) {
+      let answered = false;
+      void Promise.resolve(creating).finally(() => { answered = true; }).catch(() => undefined);
+      await waitUntilBlocked(2, () => answered);
+    } else expect((await creating).status).toBe(status);
     holder.release();
     await holder.done;
 
     expect((await removal).status).toBe(200);
-    expect((await creating).status).toBe(status);
+    const res = await creating;
+    // The wait over its limit has an answer of its own: 409 to try again, or
+    // for the sync a repository left for the next run.
+    const busyStatus = via === "POST /projects" ? 409 : 200;
+    if (waits && res.status === busyStatus) {
+      if (via === "POST /projects") {
+        expect(res.headers.get("retry-after")).toBe("1");
+        expect(await res.json()).toMatchObject({ error: "conflict", retryAfterSeconds: 1 });
+      } else {
+        expect(await res.json()).toMatchObject({ created: 0, fenced: 1 });
+      }
+    } else expect(res.status).toBe(status);
     expect(await db.project.count({ where: { teamId, id: { not: bound.id } } })).toBe(made);
   });
 
   it.each([
-    { via: "POST /projects" },
-    { via: "the GitHub sync" },
-  ] as const)("$via by a member whose team row another writer holds beyond the wait: no project, told to come back", async ({ via }) => {
+    { via: "POST /projects", held: "their team row" },
+    { via: "the GitHub sync", held: "their team row" },
+    // The insert, not the read of the team row, is the statement that waits.
+    { via: "POST /projects", held: "an uncommitted project of the same slug" },
+  ] as const)("$via by a member while another writer holds $held beyond the wait: no project, told to come back", async ({ via, held }) => {
     const admin = await person("admin");
     const member = await person("member");
     const teamId = await team(admin, [{ id: member.id, role: "HUMAN_MEMBER" }]);
     await db.user.update({ where: { id: member.id }, data: { githubAccessToken: "gho_member" } });
     const fresh = `new-${U()}`;
     gh.listUserRepos.mockResolvedValue([{ id: 1, name: fresh, full_name: `acme/${fresh}`, description: null, archived: false, disabled: false }]);
-    const holder = await holding((tx) => tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${member.id} FOR UPDATE`);
+    const slug = `late-${U()}`;
+    const holder = await holding((tx) => held === "their team row"
+      ? tx.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${teamId} AND "userId" = ${member.id} FOR UPDATE`
+      : tx.project.create({ data: { teamId, name: "First", slug } }));
 
     const started = Date.now();
     const res = via === "POST /projects"
-      ? await call(member, "POST", "/api/projects", { teamId, name: "Late", slug: `late-${U()}` })
+      ? await call(member, "POST", "/api/projects", { teamId, name: "Late", slug })
       : await call(member, "POST", `/api/teams/${teamId}/sync`);
     const took = Date.now() - started;
     holder.release();
@@ -2284,7 +2305,7 @@ describe("a removal waits for the writers it meets and then sees what they left"
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ created: 0, fenced: 1 });
     }
-    expect(await db.project.count({ where: { teamId } })).toBe(0);
+    expect(await db.project.count({ where: { teamId, name: { not: "First" } } })).toBe(0);
   });
 
   it("150 creations at once by a member whose team row is held: each is told to come back, none fails, and another team is still served", async () => {
