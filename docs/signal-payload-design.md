@@ -33,7 +33,7 @@ for the full contract, headers, and HMAC verification.
 | `changes_requested` | A review asks for changes, on `/finish`, `/review` or `/transition`; a review on GitHub sends none ([decision signals](#decision-signals-on-transition)) | Original assignee |
 | `task_approved` | A review approves, on `/finish`, `/review` or `/transition` ([decision signals](#decision-signals-on-transition)) | Original assignee |
 | `task_available` | Single create or batch import of an `open` task, a task created from a GitHub issue, or a `/transition` or human `PATCH` to `open` from another status; not a `backlog` promote, a claim release, or `task_abandon` (see [events.md](events.md#signal-types)) | Eligible agents in the team |
-| `task_force_transitioned` | Admin force-transitions past a failed gate | The claimant + reviewer the task had before the transition (excluding the forcing admin) |
+| `task_force_transitioned` | Admin force-transitions past a failed gate; on a Grounding-enrolled task every forced transition | The claimant + reviewer the task had before the transition (excluding the forcing admin) |
 | `self_merge_notice` | A task of an `AWAITS_CONFIRMATION` project ends without a distinct reviewer, or its PR is merged through agent-tasks | All human team members, excluding the acting human |
 
 Future candidates (not in MVP): `deploy_ready`, `mention`, `dependency_resolved`.
@@ -61,7 +61,8 @@ task every forced move.
 Fired when a project admin calls `POST /tasks/:id/transition {force: true}`
 and the move skips a gate: one or more `requires` rules, or the
 distinct-reviewer gate, listed as `distinct_reviewer` (see
-[workflow-preconditions.md](workflow-preconditions.md)). The purpose
+[workflow-preconditions.md](workflow-preconditions.md)). On a
+Grounding-enrolled task every forced transition fires it. The purpose
 is to make the override visible without reading the audit log — both
 the claimant and the reviewer the task had before the transition are
 notified so the decision isn't silent.
