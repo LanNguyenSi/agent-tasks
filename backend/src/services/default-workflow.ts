@@ -462,6 +462,24 @@ export function requestChangesTarget(def: WorkflowDefinitionShape, fromState: st
 }
 
 /**
+ * The signal about a review decision that a status change on /transition, and
+ * on its Grounding twin, sends the work claimant: `task_approved` out of a
+ * review state into a terminal one other than `abandoned`, `changes_requested`
+ * into a state that is neither review nor terminal, else none. A move that
+ * sends the force signal sends this one not at all.
+ */
+export function reviewDecisionSignal(
+  def: WorkflowDefinitionShape,
+  from: string,
+  to: string,
+  sendsForceSignal: boolean,
+): "task_approved" | "changes_requested" | null {
+  if (sendsForceSignal || !isReviewState(def, from) || isReviewState(def, to)) return null;
+  if (!isTerminalState(def, to)) return "changes_requested";
+  return to === "abandoned" ? null : "task_approved";
+}
+
+/**
  * Gates ("requires") configured on the edge between two states in the given
  * effective definition. Mirrors the lookup `evaluateV2TransitionGates`
  * performs at finish-time (`routes/tasks.ts`), so a caller can preview the

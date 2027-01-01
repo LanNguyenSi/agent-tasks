@@ -71,6 +71,10 @@ Reviewer approves
   → Review lock cleared
 ```
 
+The same two signals are sent when the decision is made with
+`POST /tasks/:id/transition` instead; see
+[decision signals](signal-payload-design.md#decision-signals-on-transition).
+
 ## Future extension points
 
 - **`reviewers` field on Project** — explicit reviewer list per project, overriding team-wide eligibility.
