@@ -887,6 +887,18 @@ it("selected import fails an item past the initial state alone and does not ask 
   expect(await response.json()).toMatchObject({ created: 1, failed: 1, errors: [{ index: 0, error: expect.stringMatching(/^grounding_required: /) }] });
   expect(asked).toEqual([askedFor("acme/other")]);
 });
+it("selected single create answers grounding_required and creates nothing it left unchecked, also when the workflow changes before the create", async () => {
+  const workflow = await store.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: customDefinition } });
+  const { db } = githubAnswers();
+  // Ahead of any create transaction `checking` becomes a state the initial one leads to, which is no review state.
+  const changing = new Proxy(db, { get: (target, property) => property !== "$transaction" ? Reflect.get(target, property) : async (...args: Parameters<typeof target.$transaction>) => {
+    await store.db.workflow.update({ where: { id: workflow.id }, data: { definition: { ...customDefinition, transitions: [...customDefinition.transitions, { from: "queued", to: "checking" }] } } });
+    return target.$transaction(...args);
+  } });
+  const response = await app(selected(), changing).fetch(createRequest({ title: "Past the start", status: "checking", deliverableRepo: "acme/unchecked" }));
+  expect(response.status).toBe(409);
+  expect(await store.db.task.count({ where: { deliverableRepo: "acme/unchecked" } })).toBe(0);
+});
 it("selected import never creates an item it left out of the repository check, also when the workflow changes meanwhile", async () => {
   const workflow = await store.db.workflow.create({ data: { projectId: f.projectId, name: "Custom", isDefault: true, definition: customDefinition } });
   // While GitHub answers, `checking` becomes a state the initial one leads to, which is no review state.
