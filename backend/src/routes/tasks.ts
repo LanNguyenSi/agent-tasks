@@ -585,6 +585,31 @@ const deliverableRepoSchema = z
 /** 403 message of the create routes (single, batch import, grounding router) when a caller that is not a human project admin names deliverableRepo. */
 export const DELIVERABLE_REPO_CREATE_REFUSAL = "Only project admins may set deliverableRepo";
 
+/** The most different repositories one batch import may name in deliverableRepo. */
+const IMPORT_REPOSITORY_LIMIT = 20;
+
+// ASCII letters only: toLowerCase() also folds other characters into ASCII
+// ones (the Kelvin sign into "k"), and a spelling that gets stored must not
+// pass on the check of another.
+const foldRepoName = (repo: string) => repo.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+/**
+ * The 400 of a batch import that names more repositories than one request may
+ * have GitHub asked about (letter case ignored), or null. Every item counts,
+ * also one that would be skipped for its externalRef.
+ */
+export function importRepositoryLimitRefusal(c: Context, items: ReadonlyArray<{ deliverableRepo?: string }>): Response | null {
+  const repos = new Set(items.flatMap(({ deliverableRepo }) => (deliverableRepo === undefined ? [] : [foldRepoName(deliverableRepo)])));
+  if (repos.size <= IMPORT_REPOSITORY_LIMIT) return null;
+  return c.json(
+    {
+      error: "too_many_repositories",
+      message: `An import may name at most ${IMPORT_REPOSITORY_LIMIT} different repositories in deliverableRepo, this one names ${repos.size}. Nothing is created; split the import.`,
+    },
+    400,
+  );
+}
+
 /**
  * The repository check of the create routes (single, batch import, grounding
  * router), with PATCH's answers: the acting admin's own GitHub connection must
@@ -600,10 +625,7 @@ export async function deliverableReposRefusal(
 ): Promise<Response | null> {
   const repos = new Map<string, string>();
   for (const { deliverableRepo } of items) {
-    // ASCII letters only: toLowerCase() also folds other characters into ASCII
-    // ones (the Kelvin sign into "k"), and a spelling that gets stored must not
-    // pass on the check of another.
-    if (deliverableRepo !== undefined) repos.set(deliverableRepo.replace(/[A-Z]/g, (letter) => letter.toLowerCase()), deliverableRepo);
+    if (deliverableRepo !== undefined) repos.set(foldRepoName(deliverableRepo), deliverableRepo);
   }
   for (const repo of repos.values()) {
     const refusal = await githubRepoRefusal(c, userId, repo, "deliverableRepo");
@@ -612,17 +634,24 @@ export async function deliverableReposRefusal(
   return null;
 }
 
+/** A NUL byte or a lone surrogate: text the database cannot be asked about. */
+const isUnstorableRef = (ref: string) => ref.includes("\u0000") || /\p{Cs}/u.test(ref);
+
 /**
  * The externalRefs already taken among the items that name a deliverableRepo.
  * Such an item creates no task, so its repository is not asked about; the
  * caller must then not insert it, also when the stored task is gone by then.
+ * A ref that cannot be stored is left out of the read, which it would fail for
+ * every item: its own insert refuses it.
  */
 export async function takenExternalRefs(
   db: Pick<Prisma.TransactionClient, "task">,
   projectId: string,
   items: ReadonlyArray<{ deliverableRepo?: string; externalRef?: string }>,
 ): Promise<Set<string>> {
-  const refs = items.flatMap(({ deliverableRepo, externalRef }) => (deliverableRepo !== undefined && externalRef !== undefined ? [externalRef] : []));
+  const refs = items.flatMap(({ deliverableRepo, externalRef }) =>
+    deliverableRepo !== undefined && externalRef !== undefined && !isUnstorableRef(externalRef) ? [externalRef] : [],
+  );
   if (refs.length === 0) return new Set();
   const rows = await db.task.findMany({ where: { projectId, externalRef: { in: refs } }, select: { externalRef: true } });
   return new Set(rows.map((row) => row.externalRef!));
@@ -1660,6 +1689,10 @@ taskRouter.post(
       }
     }
 
+    // Bounds the GitHub calls one request makes, so it comes before the first.
+    const limitRefusal = importRepositoryLimitRefusal(c, body.tasks);
+    if (limitRefusal) return limitRefusal;
+
     // Single create's repository check over the items that would be inserted: a
     // repeat within the batch and a stored externalRef are only skipped, so
     // they are not asked about. One repository the admin cannot read refuses
@@ -2535,6 +2568,10 @@ type WorkStartTask = GateTask &
     project: GateProject;
   };
 
+/** The prPresent refusal of a work start: the caller holds no claim to record a PR with. */
+const START_PR_PRESENT_MESSAGE =
+  "No pull request recorded on this task, and an agent records one only while it holds the work claim. Ask the operator to record it on the task (prUrl and prNumber) or to change the gate, then start again.";
+
 /**
  * Decides whether `actor` may take the work claim on `task`, which sits in the
  * initial state, and move it to `target`. Refusals in order: already claimed,
@@ -2636,16 +2673,18 @@ async function decideWorkStart(
   }
   if (gateResult.kind === "precondition") {
     const { failed, ruleErrors } = gateResult;
+    // Nobody here holds the claim yet, and an agent records a PR only with it.
+    const messages = { ...RULE_MESSAGES, prPresent: START_PR_PRESENT_MESSAGE };
     return refuse(
       c.json(
         {
           error: "precondition_failed",
           message: `Transition blocked — ${failed
-            .map((r) => (ruleErrors[r] ? `${RULE_MESSAGES[r]} (${ruleErrors[r]})` : RULE_MESSAGES[r]))
+            .map((r) => (ruleErrors[r] ? `${messages[r]} (${ruleErrors[r]})` : messages[r]))
             .join(" ")}`,
           failed: failed.map((r) => ({
             rule: r,
-            message: RULE_MESSAGES[r],
+            message: messages[r],
             ...(ruleErrors[r] ? { error: ruleErrors[r] } : {}),
           })),
           canForce: false,
@@ -3078,17 +3117,18 @@ taskRouter.post("/tasks/:id/start", answerClaimWriteConflict(async (c) => {
     // same call that claims the task. The DB write happens in the claim
     // write, so a failed gate does NOT leave a stranded branchName on the task.
     //
+    // A stored blank name is none (the branchPresent gate reads it so too).
     // If the task already has a branchName, the supplied value is ignored
     // (idempotent). Overwriting silently would destroy a pre-existing
     // value; rejecting with 409 would surprise callers that don't track
     // whether the field was already set. Same-value re-calls stay safe.
-    const foldedBranchName = task.branchName === null ? providedBranchName : undefined;
+    const foldedBranchName = task.branchName?.trim() ? undefined : providedBranchName;
     const decision = await decideWorkStart(c, {
       task,
       actor,
       definition: effectiveDefinition,
       target: startTarget,
-      branchName: task.branchName ?? foldedBranchName ?? null,
+      branchName: foldedBranchName ?? task.branchName,
       route: "start",
     });
     if (!decision.ok) return decision.response;

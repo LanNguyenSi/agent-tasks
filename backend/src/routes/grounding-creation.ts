@@ -4,7 +4,7 @@ import { zValidate } from "../lib/z-validate.js";
 import { type Signal, type Prisma, type PrismaClient } from "@prisma/client";
 import type { AppVariables } from "../types/hono.js";
 import { maybeDeliverSignalWebhooks } from "../services/signal.js";
-import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, deliverableReposRefusal, importTaskSchema, takenExternalRefs } from "./tasks.js";
+import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, deliverableReposRefusal, importRepositoryLimitRefusal, importTaskSchema, takenExternalRefs } from "./tasks.js";
 import { hasProjectAccess, hasProjectRole } from "../services/team-access.js";
 import { forbidden } from "../middleware/error.js";
 import { GroundingAccessError, groundingAuthority, groundingWorkflow, unavailable } from "../services/grounding-context.js";
@@ -20,6 +20,8 @@ import type { AuditAction } from "../services/audit.js";
 /** Server-owned, explicit selection. No environment, project flag, metadata or other-task inference. */
 export type GroundingCreationPolicy = readonly { projectId: string; subjectMode: "TASK_SPEC" | "CODE_HEAD" }[];
 const policySchema = z.array(z.object({ projectId: z.guid(), subjectMode: z.enum(["TASK_SPEC", "CODE_HEAD"]) }).strict());
+/** The per-item error of a batch import for an item that would start past its initial state. */
+const GROUNDING_REQUIRED_ITEM = "grounding_required: create an initial task, then obtain a direct attempt and complete it";
 export function createGroundingCreationRouter(db: PrismaClient, attempts?: GroundingAttemptsService, policy: GroundingCreationPolicy = []) {
   const router = new Hono<{ Variables: AppVariables }>();
   for (const batch of [false, true]) {
@@ -71,6 +73,8 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           if (body.workflowId && !await client.workflow.findFirst({ where: { id: body.workflowId, projectId: selection.projectId } })) throw new GroundingAccessError("bad_state", 409);
           if (body.dependsOn?.length && await client.task.count({ where: { id: { in: [...new Set(body.dependsOn)] }, projectId: selection.projectId } }) !== new Set(body.dependsOn).size) throw new GroundingAccessError("bad_state", 409);
         };
+        const limitRefusal = batch ? importRepositoryLimitRefusal(c, items) : null;
+        if (limitRefusal) return limitRefusal;
         // The legacy creator's repository check, here ahead of the create transactions: no lock is held while
         // GitHub answers. What a transaction would refuse or skip on a plain read is read first, so GitHub is not
         // asked for it, and checked again under the lock. Only a single create carries references.
@@ -85,7 +89,21 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           refs.add(externalRef);
           return true;
         });
-        const repoRefusal = await deliverableReposRefusal(c, actor.userId, inserted);
+        // A create that starts in a review or terminal state is refused as grounding_required. Judged here too, on
+        // a plain read, so GitHub is not asked for it; such an item is then not created, whatever changes meanwhile.
+        const ungrounded = new Set<unknown>();
+        const named = inserted.filter(({ deliverableRepo }) => deliverableRepo !== undefined);
+        if (named.length > 0) {
+          const workflowId = batch ? undefined : single.workflowId;
+          const { def } = await groundingWorkflow(db, { projectId: selection.projectId, workflowId: workflowId ?? null } as Parameters<typeof groundingWorkflow>[1]);
+          const initialStatus = await createInitialStatus(db, selection.projectId, workflowId);
+          for (const item of named) {
+            const status = item.status ?? initialStatus;
+            if (isReviewState(def, status) || isTerminalState(def, status)) ungrounded.add(item);
+          }
+          if (!batch && ungrounded.size > 0) throw new GroundingReceiptVerificationError("grounding_required");
+        }
+        const repoRefusal = await deliverableReposRefusal(c, actor.userId, inserted.filter(item => !ungrounded.has(item)));
         if (repoRefusal) return repoRefusal;
         const create = async (body: z.infer<typeof createTaskSchema>) => {
           const committed = await groundingTransaction(db, async tx => {
@@ -138,8 +156,9 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
           const body = items[index]!;
           if (body.externalRef && seen.has(body.externalRef)) { skipped.push(body.externalRef); continue; }
           if (body.externalRef) seen.add(body.externalRef);
+          if (ungrounded.has(body)) { errors.push({ index, error: GROUNDING_REQUIRED_ITEM }); continue; }
           try { const row = await create(body); if (row) created.push({ index, id: row.task.id }); else if (body.externalRef) skipped.push(body.externalRef); }
-          catch (error) { errors.push({ index, error: error instanceof GroundingReceiptVerificationError && error.code === "grounding_required" ? "grounding_required: create an initial task, then obtain a direct attempt and complete it" : error instanceof GroundingAccessError ? error.code : "grounding_verification_unavailable" }); }
+          catch (error) { errors.push({ index, error: error instanceof GroundingReceiptVerificationError && error.code === "grounding_required" ? GROUNDING_REQUIRED_ITEM : error instanceof GroundingAccessError ? error.code : "grounding_verification_unavailable" }); }
         }
         return c.json({ created: created.length, skipped: skipped.length, failed: errors.length, ids: created, skippedRefs: skipped, errors }, created.length > 0 ? 201 : errors.length > 0 ? 422 : 200);
       } catch (error) {

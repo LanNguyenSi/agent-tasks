@@ -838,6 +838,24 @@ describe("the audit trail", () => {
     }));
   });
 
+  // A stored blank name is none: the name sent with the start wins over it. Any other stored name stays.
+  it.each([
+    { stored: null, sent: "feat/new", kept: "feat/new" },
+    { stored: "", sent: "feat/new", kept: "feat/new" },
+    { stored: "   ", sent: "feat/new", kept: "feat/new" },
+    { stored: "feat/old", sent: "feat/new", kept: "feat/old" },
+    { stored: "", sent: undefined, kept: "" },
+  ])("/start on a stored branch $stored with $sent keeps $kept", async ({ stored, sent, kept }) => {
+    const world = await expectOutcome({ task: { branchName: stored } }, "caller", "start", { branchName: sent },
+      { code: 200, after: { status: "in_progress", work: "caller" } });
+    expect((await db.task.findUniqueOrThrow({ where: { id: world.taskId } })).branchName).toBe(kept);
+  });
+
+  it("/start passes the branch gate on a blank stored branch with the name sent", async () => {
+    await expectOutcome({ workflow: BRANCH_GATED_START, task: { branchName: " " } }, "caller", "start", { branchName: "feat/new" },
+      { code: 200, after: { status: "in_progress", work: "caller" } });
+  });
+
   it.each([["start", {}], ["transition", { status: "in_progress" }]])("/%s without write access is refused before the start decision records anything", async (path, body) => {
     await expectOutcome({ project: { enforcementMode: "BLOCK" }, foreignViewer: true }, "caller", path, body,
       { code: 403, error: "forbidden", answer: { message: "Requires write access (PROJECT_VIEWER is read-only)" } });

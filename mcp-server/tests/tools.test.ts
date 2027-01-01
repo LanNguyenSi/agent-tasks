@@ -1804,7 +1804,7 @@ describe("buildTools", () => {
     ]);
   });
 
-  it("task_start refused for more than the branch keeps the general recipe", async () => {
+  it("task_start refused for more than the branch asks the operator for the PR", async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ error: "precondition_failed", message: "Transition blocked", failed: [{ rule: "branchPresent", message: "No branch" }, { rule: "prPresent", message: "No PR" }] }), {
         status: 422,
@@ -1813,7 +1813,10 @@ describe("buildTools", () => {
     );
     const err = await tool("task_start").handler({ taskId: TASK_ID } as never).catch((e: Error) => e);
     const parsed = JSON.parse((err as Error).message);
-    expect(parsed.error.allowedNext).toEqual(["task_submit_pr", "task_start"]);
+    expect(parsed.error.recipe).toMatch(/ask the operator to record it on the task/);
+    expect(parsed.error.recipe).not.toContain("task_submit_pr");
+    expect(parsed.error.allowedNext).toEqual(["tasks_get", "task_pickup"]);
+    expect(parsed.error.detail.failed[1]).toEqual({ rule: "prPresent", message: "ask the operator to record the PR on the task" });
   });
 
   it("task_advance maps a 409 advance_ambiguous to its catalog entry with the choices", async () => {

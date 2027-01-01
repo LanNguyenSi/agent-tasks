@@ -3,7 +3,7 @@ type: overview
 title: "agent-tasks system architecture"
 description: "Four independently-deployable components around one PostgreSQL store, with a stdio MCP surface as the agent entry point."
 tags: [architecture, backend, frontend, mcp, monorepo]
-timestamp: 2026-12-31T11:14:26Z
+timestamp: 2027-01-01T08:13:46Z
 sources:
   - backend/src/config/grounding-runtime.ts
   - backend/src/services/grounding-runtime.ts
@@ -133,7 +133,7 @@ routes with the legacy rule (`routes/grounding-github.ts:82`,
 handler's own 403, the attempt and migration routes with a lock-free read
 before the task lock (`grounding-attempts.ts:78`,
 `services/grounding-migration.ts:45`), and the creation router before it looks
-at the `creationPolicy` selection (`routes/grounding-creation.ts:38`). The
+at the `creationPolicy` selection (`routes/grounding-creation.ts:40`). The
 principal differences from the unconfigured app are the boundary and in-scope
 refusals, the refusal of renamed or transferred repository merges and comments, the
 agent-scope admission check that runs first, a transient
