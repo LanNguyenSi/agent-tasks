@@ -769,7 +769,7 @@ export const openApiSpec = {
           forceReason: {
             type: "string",
             maxLength: 500,
-            description: "Required, and not blank, when the forced transition skips a gate",
+            description: "Required, and not blank, when the forced transition skips a gate; on a Grounding-enrolled task on each forced transition",
           },
         },
         required: ["status"],
@@ -1952,7 +1952,7 @@ export const openApiSpec = {
             },
           },
           "400": {
-            description: "The request body is invalid, the workflow has no such transition, or a forced transition that skips a gate has no forceReason",
+            description: "The request body is invalid, the workflow has no such transition, or a forced transition that skips a gate has no forceReason (a Grounding-enrolled task answers 409 for that)",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
@@ -1976,7 +1976,7 @@ export const openApiSpec = {
             },
           },
           "409": {
-            description: "The status changed before the request completed, or (merge_in_progress) a pull request merge holds the task",
+            description: "The status changed before the request completed, a Grounding-enrolled task was forced without a forceReason (bad_state), or (merge_in_progress) a pull request merge holds the task",
             content: {
               "application/json": {
                 schema: { oneOf: [{ $ref: "#/components/schemas/ErrorResponse" }, { $ref: "#/components/schemas/MergeInProgressResponse" }] },

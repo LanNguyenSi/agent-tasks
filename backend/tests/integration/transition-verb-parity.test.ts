@@ -1058,6 +1058,8 @@ describe("a task enrolled in Grounding", () => {
       workflow: DIRECT_CLOSE, task: { status: "open", claimedByAgentId: null, workActors: [WORKER] }, code: 200, status: "done", workers: [WORKER, `user:${ids.user}`], notices: ["task_patch"] },
     { name: "an admin forces it from a work state past another worker", by: human, path: "/transition", body: { status: "done", force: true, forceReason: "closed by hand" }, mode: "AWAITS_CONFIRMATION",
       task: { workActors: [WORKER] }, code: 200, status: "done", workers: [WORKER] },
+    { name: "an admin who worked on it forces it to the end and is reported", by: human, path: "/transition", body: { status: "done", force: true, forceReason: "closed by hand" }, mode: "AWAITS_CONFIRMATION",
+      task: { workActors: [`user:${ids.user}`] }, code: 200, status: "done", workers: [`user:${ids.user}`], notices: ["task_transition"] },
     { name: "the finish of a workflow without a review state is refused", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, code: 403, status: "in_progress", workers: [] },
     { name: "the finish of a workflow without a review state lands where the merge awaits confirmation", by: worker, path: "/finish", body: {}, workflow: NO_REVIEW, mode: "AWAITS_CONFIRMATION",
       code: 200, status: "done", workers: [WORKER], notices: ["task_finish"] },
@@ -1500,6 +1502,15 @@ describe("a task enrolled in Grounding", () => {
       { name: "a return by the claimant releases the claim", ...move("open"), code: 200, after: { status: "open", claimedByAgentId: null, claimedAt: null } },
       { name: "a return without tasks:claim", ...move("open"), by: without("tasks:claim"), code: 403, error: "forbidden", message: "Missing scope: tasks:claim" },
       { name: "a forced move", path: "/transition", body: { status: "open", force: true }, code: 403, error: "forbidden", message: "Only team admins and project admins can force a transition" },
+      // An admin's forced move without a reason: a task without an enrollment
+      // asks for one only when a gate is skipped, an enrolled task on each.
+      ...[{ reason: "missing", body: {} }, { reason: "blank", body: { forceReason: " \n " } }].flatMap(({ reason, body }) => [
+        { name: `a forced move past a rule with a ${reason} reason`, by: human, path: "/transition", body: { status: "review", force: true, ...body },
+          task: { prUrl: null, prNumber: null }, code: 400, error: "bad_request", message: "forceReason is required: this forced transition bypasses prPresent",
+          enrolled: { code: 409, error: "bad_state" } },
+        { name: `a forced move with nothing to skip and a ${reason} reason`, by: human, path: "/transition", body: { status: "review", force: true, ...body },
+          code: 200, after: { status: "review" }, enrolled: { code: 409, error: "bad_state" } },
+      ]),
 
       { name: "a move out of review with neither claim", ...move("in_progress"), task: { ...REVIEW, claimedByAgentId: null }, code: 403, error: "forbidden", message: NO_CLAIM },
       { name: "a claimant that sends its task back under a distinct reviewer", ...move("in_progress"), task: REVIEW, code: 403, error: "forbidden", message: DISTINCT_EXIT },
@@ -1685,6 +1696,9 @@ const NOTICES: NoticeRow[] = [
   { name: "/merge by a distinct reviewer", ...finishing, path: "/merge", body: {},
     task: inReview, work: "other", review: "caller", told: BOTH, via: "task_merge" },
 
+  // A forced move records nobody; the recorded workers decide whether it is reported.
+  { name: "a forced move by a recorded worker", ...moving, by: "admin", body: { status: "done", force: true, forceReason: "closed by hand" },
+    task: inProgress, work: "other", worked: ["admin"], told: ["bystander"], via: "task_transition" },
   { name: "a distinct reviewer's /finish approve", ...finishing, task: inReview, work: "other", review: "caller", told: [] },
   { name: "a distinct reviewer's /transition", ...moving, task: inReview, work: "other", review: "caller", told: [] },
   { name: "PATCH by a human who did not work on it", ...patching, task: inReview, work: "other", told: [] },

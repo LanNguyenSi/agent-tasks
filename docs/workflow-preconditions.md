@@ -398,9 +398,9 @@ Rules:
   with action `task.transitioned.forced`. Its `forcedRules` names everything
   skipped (the unmet rules, and `distinct_reviewer` for the reviewer gate),
   next to `forceReason`.
-- Such a transition needs a `forceReason` that is not blank. Without one the
-  answer is `400 bad_request`, naming the field and the skipped gates, and
-  nothing is written. On a task without a Grounding enrollment, a forced
+- On a task without a Grounding enrollment, such a transition needs a
+  `forceReason` that is not blank. Without one the answer is `400 bad_request`,
+  naming the field and the skipped gates, and nothing is written. A forced
   transition that skips nothing needs no reason, is recorded as
   `task.transitioned` and sends no `task_force_transitioned`; out of review it
   sends the decision signal that the same move without `force` sends.
@@ -409,11 +409,18 @@ Rules:
   claims (both human and agent, deduplicated, excluding the forcing admin).
   Agents polling the inbox see the override on the next poll so they can
   re-fetch the task instead of acting on stale state.
-- A task enrolled in Grounding takes its own route: there every forced
-  transition, also one that skips nothing, needs a reason, is recorded as
+- A task enrolled in Grounding takes its own route: there each forced
+  transition, also one that skips nothing, needs a reason. Without one, missing
+  or blank, the answer is `409 bad_state` and nothing is written (a forced move
+  into a review or terminal state without an `Idempotency-Key` answers
+  `400 grounding_operation_key_required` first). With one it is recorded as
   `task.transitioned.forced` and sends `task_force_transitioned`.
   [signal-payload-design.md](signal-payload-design.md) has the payload shape
   and says which decision signal a move out of review sends.
+- A forced transition records nobody as a worker, enrolled or not. Whether one
+  that ends the task sends a `self_merge_notice` follows
+  [the rule for every end of a task](signal-payload-design.md#self_merge_notice):
+  the recorded workers and the work claim decide.
 
 ### Forcing a transition from the UI
 
