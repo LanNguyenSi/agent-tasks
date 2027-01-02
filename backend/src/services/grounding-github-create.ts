@@ -58,7 +58,12 @@ export class GroundingGithubCreateService {
     if (operation.actorId !== actor.tokenId || operation.actorUserId !== actor.userId || operation.actorTeamId !== actor.teamId) throw new GroundingAccessError("forbidden", 403, KEY_OTHER_ACTOR_REFUSAL);
     if (operation.fingerprint !== fingerprint(request) || canonicalGroundingJson(operation.request) !== canonicalGroundingJson(request)) conflict();
   }
-  private async authorize(db: Prisma.TransactionClient, task: GroundingTask, actor: AgentActor, request: GithubCreateRequest, delegateId?: string) {
+  /**
+   * The one place a token is chosen: the calling actor's own delegation as it
+   * holds now. The delegate stored on an operation records who sent the POST and
+   * is never read here.
+   */
+  private async authorize(db: Prisma.TransactionClient, task: GroundingTask, actor: AgentActor, request: GithubCreateRequest) {
     if (!await groundingAuthority.canWrite(actor, task.projectId, db)) throw new GroundingAccessError("forbidden", 403);
     // Fail closed: with no usable effective repository there is nothing to
     // compare the body-supplied target against (same rule as the legacy creator).
@@ -73,7 +78,7 @@ export class GroundingGithubCreateService {
       throw error;
     }
     if (effectiveRepo !== `${request.owner}/${request.repo}`) throw new GroundingDecisionError("precondition_failed");
-    const chosenId = delegateId ?? (await findDelegationUser(task.project.teamId, "allowAgentPrCreate", { preferUserId: actor.userId, db }))?.userId;
+    const chosenId = (await findDelegationUser(task.project.teamId, "allowAgentPrCreate", { preferUserId: actor.userId, db }))?.userId;
     if (!chosenId) throw new GroundingAccessError("forbidden", 403, CREATE_CONSENT_REFUSAL);
     await db.$queryRaw`SELECT id FROM users WHERE id = ${chosenId} FOR SHARE`;
     await db.$queryRaw`SELECT id FROM team_members WHERE "teamId" = ${task.project.teamId} AND "userId" = ${chosenId} FOR SHARE`;
@@ -92,7 +97,7 @@ export class GroundingGithubCreateService {
     if (task.projectId !== operation.projectId) conflict();
     // An existing operation whose task later lost its repository is refused like
     // a changed one (409), never answered as a no-effect 400.
-    const delegate = await this.authorize(db, task, actor, request, operation.delegateUserId).catch(error => {
+    const delegate = await this.authorize(db, task, actor, request).catch(error => {
       if (error instanceof NoEffectiveRepoError) throw new GroundingDecisionError("precondition_failed");
       throw error;
     });
@@ -136,7 +141,7 @@ export class GroundingGithubCreateService {
       // grant task authority. Compare before every completed-result shortcut.
       if (operation.proofConflict) return operation;
       if (operation.observed && !sameLogical(storedProof.parse(operation.observed), observed)) return this.recordConflict(db, operation, observed, source);
-      await this.authorize(db, task, actor, request, operation.delegateUserId);
+      await this.authorize(db, task, actor, request);
       if (operation.state === "COMPLETED") return operation;
       if (operation.state !== "DISPATCHED") conflict();
       await assertGithubFenceOwned(db, fence(operation, request));
@@ -153,7 +158,7 @@ export class GroundingGithubCreateService {
       const delegate = await this.authorize(db, before, actor, request);
       const owner = await acquireGithubFence(db, { id: randomUUID(), repo: `${request.owner}/${request.repo}`, kind: "PR_CREATE", taskId });
       const task = await lockGroundingTask(db, taskId);
-      await this.authorize(db, task, actor, request, delegate.id);
+      await this.authorize(db, task, actor, request);
       await assertNoGroundingReservation(db, taskId);
       if (await db.groundingOperation.count({ where: { taskId, state: { in: ["RESERVED", "DISPATCHED"] } } })) throw new GroundingDecisionError("grounding_finalization_pending");
       // The claim and state rule of every write of the PR fields, asked once,
@@ -186,7 +191,8 @@ export class GroundingGithubCreateService {
       if (loaded.operation.proofConflict || loaded.operation.state === "COMPLETED") return { ...loaded, post: false };
       if (!["RESERVED", "DISPATCHED"].includes(loaded.operation.state)) conflict();
       const post = loaded.operation.state === "RESERVED";
-      if (post) await db.groundingGithubCreateOperation.update({ where: { id: loaded.operation.id }, data: { state: "DISPATCHED", dispatchedAt: new Date() } });
+      // Winning the dispatch and naming the sender are one write.
+      if (post) await db.groundingGithubCreateOperation.update({ where: { id: loaded.operation.id }, data: { state: "DISPATCHED", dispatchedAt: new Date(), delegateUserId: loaded.delegate.id } });
       return { ...loaded, post };
     });
     if (dispatch.operation.proofConflict) return this.proofConflict(dispatch.operation.id);
