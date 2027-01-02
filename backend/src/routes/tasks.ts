@@ -2263,7 +2263,7 @@ taskRouter.post("/tasks/pickup", async (c) => {
         {
           error: "already_claimed",
           message:
-            "You already hold an active claim. Call task_finish or task_abandon on it before picking up new work.",
+            "You already hold an active claim. Call task_finish or task_abandon on it before picking up new work. A caller without write access to its project hands it back with POST /api/tasks/:id/release (work claim) or /review/release (review claim).",
           activeClaim: { taskId: existing.id, title: existing.title, role },
         },
         409,
@@ -2545,7 +2545,7 @@ function alreadyClaimedResponse(c: Context, { existing, agentId }: ClaimElsewher
     {
       error: "already_claimed",
       message:
-        "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
+        "You already hold an active claim. Call task_finish or task_abandon on it before starting another. A caller without write access to its project hands it back with POST /api/tasks/:id/release (work claim) or /review/release (review claim).",
       activeClaim: { taskId: existing.id, title: existing.title, role },
     },
     409,
@@ -7947,7 +7947,7 @@ taskRouter.post("/tasks/:id/release", answerClaimWriteConflict(async (c) => {
       {
         error: "bad_state",
         message: holdsReviewClaim
-          ? "Cannot release a work claim while the task is in review. You also hold its review claim; use /abandon (task_abandon) to drop both claims."
+          ? "Cannot release a work claim while the task is in review. You also hold its review claim; use /abandon (task_abandon) to drop both claims. Without write access to the project, only the review claim can be dropped, with /review/release."
           : "Cannot release a work claim while the task is in review. Wait for the reviewer to approve or request changes.",
       },
       409,

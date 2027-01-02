@@ -1,3 +1,5 @@
+- 2027-01-02T13:57:07Z, access, hand-back and consent texts Re-stamped: architecture.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, frontend.md, governance-merge.md, mcp-server.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
+
 - 2027-01-02T12:52:58Z, agent-tasks: unstorable externalRef refused early, branch stored during a start kept, refused work start marked in the 422. Claims on creates, starts, claims, signals and MCP advice were read against the change and hold. Re-stamped: architecture.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, governance-merge.md, mcp-server.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
 
 - 2027-01-02T12:35:58Z, a repeated keyed pull request create uses the delegation of its caller (`backend/src/services/grounding-github-create.ts`, `docs/grounding-receipt-contract.md`): the claims were read against the change and hold. Re-stamped: backend.md, claim-model.md, reconcile-done-but-open.md, workflow-gates.md.

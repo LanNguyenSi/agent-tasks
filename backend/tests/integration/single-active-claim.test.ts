@@ -161,7 +161,7 @@ const alreadyClaimed = (taskId: string, role: "author" | "reviewer" = "author") 
   status: 409,
   body: {
     error: "already_claimed",
-    message: "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
+    message: "You already hold an active claim. Call task_finish or task_abandon on it before starting another. A caller without write access to its project hands it back with POST /api/tasks/:id/release (work claim) or /review/release (review claim).",
     activeClaim: { taskId, title: "Add the export button", role },
   },
 });

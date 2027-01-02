@@ -79,7 +79,7 @@ POST /api/tasks/:id/creator-abandon # v2: creator retires their own unclaimed op
 POST /api/tasks/:id/respec         # v2: spec update on an unclaimed open or backlog task; agents: any agent with project write access while in backlog, creator-only from open unless allowNonCreatorRespec; humans: project write access
 POST /api/tasks/:id/submit-pr      # v2: record branchName, prUrl, prNumber on a work-claimed task in a work state; 400 pr_number_mismatch when prUrl and prNumber differ, 400 invalid_pr_url when a github.com prUrl is not a pull request URL
 POST /api/tasks/:id/claim          # Deprecated v1; use /start. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
-POST /api/tasks/:id/release        # v1; agents use /abandon. 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
+POST /api/tasks/:id/release        # v1; agents use /abandon, except a caller without project write access, which cannot abandon and hands a work claim back here (not while the task is in review). 409 claim_write_conflict with Retry-After: 1 when parallel writers made the database undo this write more often than it is retried, nothing was changed, try again
 POST /api/tasks/:id/transition     # v1; validated against the workflow; an agent gets the refusals of the matching v2 verb and takes the work claim when it leaves the initial state, on a Grounding-enrolled task too; agents use /start and /finish. 409 claim_write_conflict with Retry-After: 1 on that claim, as on /start
 GET  /api/tasks/:id/instructions   # Agent context: state, instructions, allowed transitions
 
@@ -183,7 +183,7 @@ flowchart TD
 - `AWAITS_CONFIRMATION` (both legacy flags false): self-approval allowed; humans on the team receive a `self_merge_notice` signal when a task reaches a final state without a distinct reviewer, and on every merge through agent-tasks (see [events.md](events.md)).
 - `AUTONOMOUS` (legacy `soloMode=true`): no gates, no notification.
 
-Admin escape hatch: `POST /tasks/:id/transition { force: true, forceReason }` from a project admin (team `ADMIN` or per-project `PROJECT_ADMIN`) bypasses the `requires` rules and the distinct-reviewer gate (not the workflow's edges or `requiredRole`). Non-admins get `403`. A forced transition that skips a gate needs a `forceReason` that is not blank (else `400 bad_request`, nothing written), is audited as `task.transitioned.forced` with the names of the skipped gates and signals the claimant and reviewer; one that skips nothing is audited as `task.transitioned`.
+Admin escape hatch: `POST /tasks/:id/transition { force: true, forceReason }` from a project admin (team `ADMIN` or per-project `PROJECT_ADMIN`) bypasses the `requires` rules and the distinct-reviewer gate (not the workflow's edges or `requiredRole`). Non-admins get `403`. A forced transition that skips a gate needs a `forceReason` that is not blank (else `400 bad_request`, nothing written), is audited as `task.transitioned.forced` with the names of the skipped gates and signals the claimant and reviewer; one that skips nothing is audited as `task.transitioned`. That is the rule for a task without a Grounding enrollment; an enrolled task asks for a reason on each forced move, see [workflow-preconditions.md](workflow-preconditions.md#forcing-a-transition-past-a-failed-precondition).
 
 ## Further reading
 

@@ -193,7 +193,7 @@ regardless of merge path.
 | `POST /api/tasks/{id}/comments` | `agent-tasks tasks comment <id> "..."` | Add a comment |
 | `POST /api/tasks/{id}/claim` | `agent-tasks tasks claim <id>` (deprecated) | Deprecated v1 claim; use `/start` |
 | `POST /api/tasks/{id}/transition` | `agent-tasks tasks status <id> <status>` (deprecated) | Deprecated v1 status change; an agent is held to the rules of the matching v2 verb. Use `/start` and `/finish` |
-| `POST /api/tasks/{id}/release` | `agent-tasks tasks release <id>` (deprecated) | Deprecated v1 release; use `/abandon` |
+| `POST /api/tasks/{id}/release` | `agent-tasks tasks release <id>` (deprecated) | Deprecated v1 release; use `/abandon`. A caller without write access to the project cannot abandon and hands a work claim back here (not while the task is in review) |
 | `POST /api/tasks/{id}/review` | `agent-tasks review approve/request-changes <id>` (deprecated) | v1 review; use `/finish` with `outcome`. An agent must hold the review lock first (`403 forbidden` without it) |
 | `POST /api/tasks/{id}/review/claim` | `agent-tasks review claim <id>` (deprecated) | v1 review lock; use `/start` |
 | `GET /api/projects/available` | — | Discover accessible projects |
@@ -237,7 +237,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN_B" -d '{"action":"approve"}' \
 
 With the v2 routes the same rule applies at `POST /tasks/{id}/start` on a task in `review`: the work claimant, and everyone else who worked on the task, gets `403 "Cannot review your own task"`, and agent B approves with `POST /tasks/{id}/start` followed by `POST /tasks/{id}/finish` with `{"outcome":"approve"}`.
 
-**Escape hatch:** project admins (team `ADMIN`, or a per-project `PROJECT_ADMIN`) can still pass `force: true` with a `forceReason` on the transition endpoint. The bypass is admin-gated: `force: true` from anyone else is rejected with `403 "Only team admins can force a transition"` (the message names team admins; a `PROJECT_ADMIN` passes the same check), independent of whether the preconditions would have passed. A bypass without a `forceReason` answers `400`; with one it is audit-logged as `task.transitioned.forced`.
+**Escape hatch:** project admins (team `ADMIN`, or a per-project `PROJECT_ADMIN`) can still pass `force: true` with a `forceReason` on the transition endpoint. The bypass is admin-gated: `force: true` from anyone else is rejected with `403 "Only team admins can force a transition"` (the message names team admins; a `PROJECT_ADMIN` passes the same check), independent of whether the preconditions would have passed. A forced move that skips a gate without a `forceReason` answers `400`; with one it is audit-logged as `task.transitioned.forced`. A Grounding-enrolled task asks for a reason on each forced move and answers `409` without one, see [workflow-preconditions.md](workflow-preconditions.md#forcing-a-transition-past-a-failed-precondition).
 
 **Rejected transitions are audit-logged** as `task.review_rejected_self_reviewer` with a `reason` field (`self_review`, `no_work_actor`, `no_review_lock`, or `review_lock_held_by_claimant`; the last one covers a lock held by anyone who worked on the task), an `endpoint` field (`transition`, `patch`, `merge`, `task_merge` or `task_finish`), and — for agent actors — an `agentTokenId` so that attempts to bypass the gate are traceable back to the token.
 

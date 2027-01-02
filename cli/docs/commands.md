@@ -5,7 +5,7 @@ Most commands accept `--json` (machine-readable JSON); many of those also accept
 The CLI has two surfaces:
 
 - **v2 verb API (preferred):** `pickup`, `tasks start`, `tasks finish`, `tasks abandon`, `tasks submit-pr`. These mirror the agent-tasks MCP tools and are the canonical shape for agent automation.
-- **v1 aliases (deprecated):** `tasks claim`, `tasks release`, `tasks status`, `review *`. They still work but emit a one-line stderr deprecation warning. They will be removed in a future release.
+- **v1 aliases (deprecated):** `tasks claim`, `tasks release`, `tasks status`, `review *`. They still work but emit a one-line stderr deprecation warning. They will be removed in a future release. `tasks release` and `review release` are how a caller without project write access hands a claim back, since `tasks abandon` refuses it.
 
 ## Task-id prefixes
 

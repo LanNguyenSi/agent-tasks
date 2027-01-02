@@ -220,7 +220,7 @@ describe("mapBackendError catalog", () => {
   it("already_claimed: the recipe is assembled from all three ALREADY_CLAIMED_CASES (in-progress, work-claim-in-review, review-claim), in order", () => {
     const err = mapBackendError(409, {
       error: "already_claimed",
-      message: "You already hold an active claim. Call task_finish or task_abandon on it before starting another.",
+      message: "You already hold an active claim. Call task_finish or task_abandon on it before starting another. A caller without write access to its project hands it back with POST /api/tasks/:id/release (work claim) or /review/release (review claim).",
       // Mirrors the real backend 409 body shape (backend/src/routes/
       // tasks.ts:1469-1480 / :1688-1699); not itself consumed by
       // alreadyClaimedError's mapping (role alone cannot disambiguate the
@@ -994,7 +994,7 @@ describe("mapBackendError catalog", () => {
     pull_requests_merge: "no detail sent; this verb is refused for: the tasks:transition or github:pr_merge scope, write access to the project of every task linked to the PR, the self-merge, approval and role gates, or allowAgentPrMerge consent (see workflow_primer)",
     task_finish: "no detail sent; this verb is refused for: a missing tasks:transition scope, write access, a work or review claim, review approval, the transition role (autoMerge: github:pr_merge, self-merge gate, allowAgentPrMerge) (see workflow_primer)",
     task_abandon: "no detail sent; this verb is refused for: a missing tasks:claim scope, project write access, or holding neither the work claim nor the review claim (see workflow_primer)",
-    pull_requests_create: "no detail sent; this verb is refused for: a missing tasks:update or github:pr_create scope, project access, or no allowAgentPrCreate consent from the token's creator (a team member with a connected GitHub account) (see workflow_primer)",
+    pull_requests_create: "no detail sent; this verb is refused for: a missing tasks:update or github:pr_create scope, project write access, or no allowAgentPrCreate consent from the token's creator (a team member with GitHub connected) (see workflow_primer)",
     task_grounding_attempt_create: "no detail sent; this verb is refused for: a missing tasks:transition scope, project write access, neither work nor review claim held, or (intent merge) the merge gates (see workflow_primer)",
     task_advance: "no detail sent; this verb is refused for: the edge's requiredRole (a Grounding-provisioned task names no role), write access lost under the task lock, or an Idempotency-Key another caller already used on this task (see workflow_primer)",
   };
