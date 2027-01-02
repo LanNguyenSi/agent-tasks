@@ -16,6 +16,7 @@ import { createSessionToken } from "../../src/services/session.js";
 import { completionFixture, completionStore, completionActor } from "../helpers/grounding-completion-fixtures.js";
 import { ids, session } from "../helpers/grounding-fixtures.js";
 import * as audit from "../../src/services/audit.js";
+import { CREATE_CONSENT_REFUSAL } from "../../src/services/grounding-context.js";
 import { GroundingReceiptVerificationError } from "../../src/services/grounding-receipt.js";
 
 let store: Awaited<ReturnType<typeof completionStore>>;
@@ -589,6 +590,54 @@ it.each([
   expect(c.create).not.toHaveBeenCalled(); expect(await f.snapshot()).toEqual(before);
   expect(await store.db.groundingGithubCreateOperation.count({ where: { taskId: f.taskId } })).toBe(0);
   expect(await store.db.groundingGithubFenceIntent.count({ where: { taskId: f.taskId } })).toBe(0);
+});
+// The stored delegate of an operation is history, never the token of a later
+// call. Rows with another member as delegate are made by changing the stored
+// delegate (and state) of an operation the route itself wrote, so the request
+// fingerprint still matches.
+it.each([
+  ["RESERVED", true], ["DISPATCHED", true], ["COMPLETED", true],
+  ["RESERVED", false], ["DISPATCHED", false], ["COMPLETED", false],
+] as const)("a repeated keyed create of a %s operation stored with another member's delegation, caller consenting=%s, uses only the caller's own", async (state, consenting) => {
+  await inWorkState(f.taskId);
+  const original = await store.db.user.findUniqueOrThrow({ where: { id: ids.user } });
+  const other = await store.db.user.create({ data: { login: randomUUID(), githubAccessToken: "other-member-token", githubConnectedAt: new Date(), allowAgentPrCreate: true } });
+  await store.db.teamMember.create({ data: { teamId: ids.team, userId: other.id, role: "ADMIN" } });
+  try {
+    await store.db.user.update({ where: { id: ids.user }, data: { githubAccessToken: "caller-token", githubConnectedAt: new Date() } });
+    const c = createFixture();
+    if (state !== "COMPLETED") c.create.mockRejectedValueOnce(new Error("lost response"));
+    const post = () => c.a.fetch(request(c.body, "/api/github/pull-requests"));
+    const first = await post(); expect(first.status).toBe(state === "COMPLETED" ? 201 : 202);
+    const saved = await first.json();
+    const where = { taskId_key: { taskId: f.taskId, key: "route-operation" } };
+    await store.db.groundingGithubCreateOperation.update({ where, data: { delegateUserId: other.id, ...(state === "RESERVED" ? { state, dispatchedAt: null } : {}) } });
+    await store.db.user.update({ where: { id: ids.user }, data: { allowAgentPrCreate: consenting } });
+    c.create.mockClear(); c.read.mockClear();
+    const retry = await post();
+    const posted = c.create.mock.calls.map(call => call[1]); const read = c.read.mock.calls.map(call => call[1]);
+    const operation = await store.db.groundingGithubCreateOperation.findUniqueOrThrow({ where });
+    if (!consenting) {
+      expect({ posted, read }).toEqual({ posted: [], read: [] });
+      expect(retry.status).toBe(403); expect(await retry.json()).toEqual({ error: "forbidden", message: CREATE_CONSENT_REFUSAL });
+      expect(operation).toMatchObject({ state, delegateUserId: other.id });
+      return;
+    }
+    // Only a never-dispatched operation is posted; the others are found again by their marker.
+    expect({ posted, read }).toEqual(state === "RESERVED" ? { posted: ["caller-token"], read: [] } : { posted: [], read: ["caller-token"] });
+    expect(retry.status).toBe(201);
+    if (state === "COMPLETED") expect(await retry.json()).toEqual(saved);
+    // The stored delegate and the audit entry name whoever sent the POST.
+    const sender = state === "RESERVED" ? ids.user : other.id;
+    expect(operation).toMatchObject({ state: "COMPLETED", delegateUserId: sender });
+    const audits = await store.db.auditLog.findMany({ where: { taskId: f.taskId, action: "github.pr_created" } });
+    // A completed operation was audited before its delegate was changed here.
+    expect(audits.map(entry => entry.actorId)).toEqual([state === "COMPLETED" ? ids.user : sender]);
+    expect(audits[0]!.payload).toMatchObject({ delegatedUserId: state === "COMPLETED" ? ids.user : sender });
+  } finally {
+    await store.db.user.update({ where: { id: ids.user }, data: { githubAccessToken: original.githubAccessToken, githubConnectedAt: original.githubConnectedAt } });
+    await store.db.teamMember.delete({ where: { teamId_userId: { teamId: ids.team, userId: other.id } } });
+  }
 });
 it("a replay of a completed grouped create answers although the task moved on", async () => {
   await inWorkState(f.taskId);

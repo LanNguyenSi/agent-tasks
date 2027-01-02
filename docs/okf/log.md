@@ -1,3 +1,5 @@
+- 2027-01-02T12:35:58Z, a repeated keyed pull request create uses the delegation of its caller (`backend/src/services/grounding-github-create.ts`, `docs/grounding-receipt-contract.md`): the claims were read against the change and hold. Re-stamped: backend.md, claim-model.md, reconcile-done-but-open.md, workflow-gates.md.
+
 - 2027-01-01T10:53:48Z, after /transition began to send the review decision signals; the source changes since the last stamp were read for each doc. Re-stamped: architecture.md, auth.md, backend.md, claim-model.md, cli.md, confidence-scorer.md, deploy.md, governance-merge.md, mcp-server.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.
 
 - 2027-01-01T10:21:15Z, Read seven docs in full against the code after a return from review to the initial state releases the work claim; every statement holds. Re-stamped: claim-model.md, governance-merge.md, permissions-model.md, reconcile-done-but-open.md, signals-and-notification-delivery.md, task-lifecycle.md, workflow-gates.md.

@@ -579,8 +579,11 @@ does not activate a product lane.
 
 `GroundingGithubCreateService.createOrResume(taskId, actor, key, request)`
 requires an agent with `tasks:update`, `github:pr_create`, current project
-access and eligible creation delegation of the acting user, which is recorded
-with the intent and used again by later calls. It normalizes repository identity
+access and eligible creation delegation of the acting user. Every call,
+including a retry and a replay, uses the delegation the calling actor holds at
+that moment and answers 403 without one. The delegate stored with the operation
+records the member whose token sent the POST and never selects a token. The
+service normalizes repository identity
 and request defaults, then persists the original actor, key, request
 fingerprint and task-bound PR_CREATE intent before remote dispatch. A changed
 actor or request conflicts; a repeated request revalidates current authority.
