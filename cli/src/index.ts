@@ -39,14 +39,18 @@ function getMode(opts: { json?: boolean; quiet?: boolean }): OutputMode {
   return "table";
 }
 
+// The two release aliases stay the only way to hand a claim back for a caller
+// that `tasks abandon` refuses.
+const NO_WRITE_ACCESS_NOTE = " Without project write access, keep using this command: abandon is refused.";
+
 // Single warning per process — repeated calls (e.g. piped scripts looping over
 // many ids) shouldn't spam stderr more than once.
 const warnedDeprecations = new Set<string>();
-function warnDeprecated(oldCmd: string, newCmd: string): void {
+function warnDeprecated(oldCmd: string, newCmd: string, note = ""): void {
   if (warnedDeprecations.has(oldCmd)) return;
   warnedDeprecations.add(oldCmd);
   process.stderr.write(
-    `[deprecated] '${oldCmd}' is a v1 alias; use '${newCmd}' (v2 verb API). Aliases will be removed in a future release.\n`,
+    `[deprecated] '${oldCmd}' is a v1 alias; use '${newCmd}' (v2 verb API). Aliases will be removed in a future release.${note}\n`,
   );
 }
 
@@ -616,7 +620,7 @@ tasks
   .option("--quiet", "Only task ID")
   .action(async (taskId, opts) => {
     const mode = getMode(opts);
-    warnDeprecated("tasks release", "tasks abandon");
+    warnDeprecated("tasks release", "tasks abandon", NO_WRITE_ACCESS_NOTE);
     const config = loadConfig();
     const resolvedId = await resolveTaskId(config, taskId);
     const task = await api.releaseTask(config, resolvedId);
@@ -941,7 +945,7 @@ review
   .command("release <task-id>")
   .description("[deprecated] Release the review lock: use 'tasks abandon' (v2), or keep this command without project write access")
   .action(async (taskId) => {
-    warnDeprecated("review release", "tasks abandon");
+    warnDeprecated("review release", "tasks abandon", NO_WRITE_ACCESS_NOTE);
     const config = loadConfig();
     await api.releaseReview(config, taskId);
     console.log("Review lock released.");
