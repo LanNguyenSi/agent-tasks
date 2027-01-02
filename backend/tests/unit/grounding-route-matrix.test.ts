@@ -969,10 +969,11 @@ describe.each(IMPORT_ROUTES)("%s single create", (_route, policy) => {
   it.each(UNSTORABLE_REFS)("refuses %s in externalRef without asking GitHub, with and without deliverableRepo", async (_name, externalRef, message) => {
     const count = await createdRows(); const { asked, db } = githubAnswers(500);
     for (const field of [{ deliverableRepo: "acme/other" }, {}]) {
-      harness.db = store.connect();
       const response = await app(policy?.(), db).fetch(createRequest({ title: "Bad", externalRef, ...field }));
       expect([response.status, await response.json()]).toEqual([400, { error: "validation_error", message }]);
     }
+    // Prisma fails the disconnect of a client whose last query held a lone surrogate.
+    await harness.db!.task.count();
     expect(asked).toEqual([]); expect(await createdRows()).toBe(count);
   });
 });
