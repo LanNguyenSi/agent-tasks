@@ -3,7 +3,7 @@ type: invariant
 title: "Governance, grouped merges and webhook observations"
 description: "Governance gates apply before grouped GitHub merges; configured webhooks preserve protected completion as a pending observation."
 tags: [governance, merge, self-merge, distinct-reviewer, webhook]
-timestamp: 2027-01-01T10:53:45Z
+timestamp: 2027-01-02T12:52:55Z
 sources:
   - backend/src/lib/governance-mode.ts
   - backend/src/services/review-gate.ts

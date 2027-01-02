@@ -454,8 +454,8 @@ describe("mapBackendError catalog", () => {
   // A refused start leaves no claim, so the caller cannot record a PR: the
   // advice names the operator, never task_submit_pr.
   it.each([
-    { failed: ["prPresent"], allowedNext: ["tasks_get", "task_pickup"] },
-    { failed: ["branchPresent", "ciGreen"], allowedNext: ["tasks_get", "task_pickup"] },
+    { failed: ["prPresent"], allowedNext: ["task_start", "tasks_get", "task_pickup"] },
+    { failed: ["branchPresent", "ciGreen"], allowedNext: ["task_start", "tasks_get", "task_pickup"] },
   ])("precondition_failed from task_start with $failed: ask the operator, no task_submit_pr", ({ failed, allowedNext }) => {
     const err = mapBackendError(422, { error: "precondition_failed", failed: failed.map((rule) => ({ rule })) }, "task_start");
     expect(err.error.recipe).toMatch(/ask the operator to record it on the task/);
@@ -466,6 +466,24 @@ describe("mapBackendError catalog", () => {
       expect(detailFailed.find((f) => f.rule === "prPresent")?.message).toBe("ask the operator to record the PR on the task");
     }
     assertAllowedNextRegistered(err, registered);
+  });
+
+  // The backend marks a refused work start whichever route asked; without the
+  // mark (an older backend) the verb alone decides.
+  it.each([
+    { verb: "tasks_claim", failed: ["prPresent"] },
+    { verb: "tasks_claim", failed: ["branchPresent"] },
+    { verb: "tasks_claim", failed: ["ciGreen"] },
+    { verb: "tasks_transition", failed: ["prPresent", "ciGreen"] },
+    { verb: "tasks_transition", failed: ["branchPresent"] },
+  ])("precondition_failed: a marked start through $verb with $failed advises as task_start does", ({ verb, failed }) => {
+    const body = { error: "precondition_failed", failed: failed.map((rule) => ({ rule })) };
+    const marked = mapBackendError(422, { ...body, workStart: true }, verb);
+    expect(marked).toEqual(mapBackendError(422, body, "task_start"));
+    assertAllowedNextRegistered(marked, legacyRegisteredVerbNames());
+    // Unmarked, the caller's own verb is the one to retry.
+    expect(mapBackendError(422, body, verb).error.allowedNext).toContain(verb);
+    expect(mapBackendError(422, body, verb).error.allowedNext).not.toContain("task_start");
   });
 
   it("precondition_failed: defaults to task_finish as the retry verb when no verbContext is supplied", () => {

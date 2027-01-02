@@ -1038,11 +1038,65 @@ describe("POST /tasks/:id/start — optional branchName arg", () => {
     expect(body.failed.map((f) => f.rule)).toContain("prPresent");
     // The caller holds no claim, so it cannot record a PR itself.
     expect(body.failed[0]).toMatchObject({ rule: "prPresent", message: expect.stringContaining("Ask the operator") });
+    // The top-level message names the same advice, not the one for a claim holder.
+    expect(body).toMatchObject({
+      message:
+        "Transition blocked — No pull request recorded on this task, and an agent records one only while it holds the work claim. Ask the operator to record it on the task (prUrl and prNumber) or to change the gate, then start again.",
+    });
     // branchPresent must NOT appear in the failed list — the supplied
     // branch made it pass.
     expect(body.failed.map((f) => f.rule)).not.toContain("branchPresent");
     // No DB write because the gate failed.
     expect(prismaMocks.taskUpdate).not.toHaveBeenCalled();
+  });
+});
+
+// A refused work start carries `workStart`, whichever route asked, so a client
+// can tell that the caller holds no claim. An edge into a terminal state ends
+// the task and starts no work.
+describe("422 precondition_failed of a work start is marked", () => {
+  const workflow = {
+    definition: {
+      initialState: "open",
+      states: [
+        { name: "open", terminal: false },
+        { name: "in_progress", terminal: false },
+        { name: "done", terminal: true },
+      ],
+      transitions: [
+        { from: "open", to: "in_progress", requires: ["prPresent"] },
+        { from: "open", to: "done", requires: ["prPresent"] },
+      ],
+    },
+  };
+
+  it.each([
+    { call: "/start", path: "start", body: undefined, workStart: true },
+    { call: "/claim", path: "claim", body: undefined, workStart: true },
+    { call: "/transition into a work state", path: "transition", body: { status: "in_progress" }, workStart: true },
+    { call: "/transition into a terminal state", path: "transition", body: { status: "done" }, workStart: undefined },
+  ])("$call: workStart=$workStart", async ({ path, body, workStart }) => {
+    prismaMocks.taskFindUnique.mockResolvedValueOnce({
+      ...baseTask,
+      status: "open",
+      prUrl: null,
+      prNumber: null,
+      workflowId: "wf-1",
+      workflow,
+    });
+    prismaMocks.taskFindFirst.mockResolvedValue(null);
+    prismaMocks.taskFindMany.mockResolvedValue([]);
+
+    const res = await makeApp().request(`/tasks/task-1/${path}`, {
+      method: "POST",
+      ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
+    });
+
+    expect(res.status).toBe(422);
+    const answer = (await res.json()) as { error: string; workStart?: boolean };
+    expect(answer.error).toBe("precondition_failed");
+    expect(answer.workStart).toBe(workStart);
+    expect(prismaMocks.taskUpdateMany).not.toHaveBeenCalled();
   });
 });
 

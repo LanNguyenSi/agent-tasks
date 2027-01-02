@@ -643,7 +643,8 @@ const isUnstorableRef = (ref: string) => ref.includes("\u0000") || /\p{Cs}/u.tes
  * Such an item creates no task, so its repository is not asked about; the
  * caller must then not insert it, also when the stored task is gone by then.
  * A ref that cannot be stored is left out of the read, which it would fail for
- * every item: its own insert refuses it.
+ * every item: its own insert refuses it, and a single create refuses it ahead
+ * of GitHub (`refuseUnstorableRef`).
  */
 export async function takenExternalRefs(
   db: Pick<Prisma.TransactionClient, "task">,
@@ -656,6 +657,20 @@ export async function takenExternalRefs(
   if (refs.length === 0) return new Set();
   const rows = await db.task.findMany({ where: { projectId, externalRef: { in: refs } }, select: { externalRef: true } });
   return new Set(rows.map((row) => row.externalRef!));
+}
+
+/**
+ * For a single create: reads an externalRef that cannot be stored, so that the
+ * database refuses it ahead of GitHub with the answer its insert would get.
+ * Does nothing for every other ref.
+ */
+export async function refuseUnstorableRef(
+  db: Pick<Prisma.TransactionClient, "task">,
+  projectId: string,
+  externalRef: string | undefined,
+): Promise<void> {
+  if (externalRef === undefined || !isUnstorableRef(externalRef)) return;
+  await db.task.findUnique({ where: { projectId_externalRef: { projectId, externalRef } }, select: { id: true } });
 }
 
 // A task status name as it arrives on a write. Deliberately unchecked here: the routes judge it against
@@ -1423,6 +1438,7 @@ taskRouter.post(
     // on PATCH. Asked last: a taken externalRef is answered before it, and the
     // unique index still decides at the insert.
     const externalRefTaken = () => conflict(c, `A task with externalRef "${body.externalRef}" already exists in this project`);
+    await refuseUnstorableRef(prisma, projectId, body.externalRef);
     if ((await takenExternalRefs(prisma, projectId, [body])).size > 0) return externalRefTaken();
     const repoRefusal = await deliverableReposRefusal(c, actor.userId, [body]);
     if (repoRefusal) return repoRefusal;
@@ -2689,6 +2705,9 @@ async function decideWorkStart(
             ...(ruleErrors[r] ? { error: ruleErrors[r] } : {}),
           })),
           canForce: false,
+          // Marks a refused work start: no claim is held, whichever route asked. An edge into a
+          // terminal state (an agent's /transition) ends the task and starts no work.
+          ...(isTerminalState(definition, target) ? {} : { workStart: true }),
         },
         422,
       ),
@@ -2738,6 +2757,8 @@ async function claimAndStart(
   // The flavor is stored by the claim write below, in the same update, so a
   // claim that loses leaves the row as it was.
   const flavor = presentation.value;
+  // The branch name the claim write stores, decided on the locked row.
+  let recordedBranchName: string | undefined;
   // Atomic compare-and-swap: only claim if the row is still unclaimed. The
   // `task.claimedBy*` null-check of the decision is a fast path, but two actors
   // can both pass it before either writes (TOCTOU). Guarding on
@@ -2762,6 +2783,8 @@ async function claimAndStart(
     mutate: async (db, lockedTask): Promise<{ value: ClaimWrite; changed: boolean }> => {
       const claimed = await activeClaimElsewhere(db, actor, lockedTask.id);
       if (claimed) return { value: { count: 0, claimed }, changed: false };
+      // A branch name stored since the read stays: the fold only fills a blank one.
+      recordedBranchName = lockedTask.branchName?.trim() ? undefined : foldedBranchName;
       const value = await db.task.updateMany({
         where: withNoLiveMergeReservation({ id: lockedTask.id, claimedByUserId: null, claimedByAgentId: null, ...taskStatusVersionWhere(task) }),
         data: {
@@ -2769,7 +2792,7 @@ async function claimAndStart(
           claimedByAgentId: actor.type === "agent" ? actor.tokenId : null,
           claimedAt: new Date(), status: target, ...STATUS_VERSION_BUMP,
           ...recordWorkActors(lockedTask, actor),
-          ...(foldedBranchName !== undefined ? { branchName: foldedBranchName } : {}),
+          ...(recordedBranchName !== undefined ? { branchName: recordedBranchName } : {}),
           ...(flavor.isFresh || reclassify ? { metadata: flavor.mergedMetadata as Prisma.InputJsonValue } : {}),
         },
       });
@@ -2803,7 +2826,7 @@ async function claimAndStart(
       // Forensic signal: distinguishes "branch was already set" from
       // "branch was folded into this call". For branchPresent-gated
       // projects, post-incident review needs to know which path won.
-      ...(foldedBranchName !== undefined ? { foldedBranchName } : {}),
+      ...(recordedBranchName !== undefined ? { foldedBranchName: recordedBranchName } : {}),
     },
   });
   if (flavor.reclassified) {

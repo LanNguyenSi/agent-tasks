@@ -378,6 +378,9 @@ interface BackendErrorBody {
   // reason as `failed`/`details` above; see extractActiveClaim below for the
   // per-field validation.
   activeClaim?: unknown;
+  // precondition_failed only: true on a refused work start, whichever route
+  // asked (an older backend does not send it).
+  workStart?: unknown;
   [key: string]: unknown;
 }
 
@@ -619,12 +622,16 @@ export const KNOWN_RULE_CORRECTIVES: Record<string, string> = {
   prMerged: "merge the PR first; the check needs the token creator's GitHub delegation (Settings)",
 };
 
-// A refused task_start leaves no claim, and no call records a PR without one.
+// A refused work start leaves no claim, and no call records a PR without one.
 const PR_PRESENT_CORRECTIVE_ON_START = "ask the operator to record the PR on the task";
 
 function preconditionFailedError(body: BackendErrorBody, verbContext: string | undefined): TeachingError {
   const rawFailed = Array.isArray(body.failed) ? body.failed : [];
   const rules = rawFailed.map((f) => (typeof f.rule === "string" ? f.rule : "unknown"));
+  // A work start is what task_start asks for, and what the backend marks when
+  // tasks_claim or tasks_transition asked for one: all get the start advice.
+  // Without the mark (an older backend) the verb alone decides.
+  const isStart = verbContext === "task_start" || body.workStart === true;
   // `rule` is clamped even though the real backend's TransitionRule values
   // are short: this function's input is untrusted response data, not a
   // value this module controls, so a malformed/oversized `rule` string
@@ -644,7 +651,7 @@ function preconditionFailedError(body: BackendErrorBody, verbContext: string | u
     const rawRule = typeof f.rule === "string" ? f.rule : "unknown";
     const rawMessage = typeof f.message === "string" ? f.message : "";
     const corrective =
-      verbContext === "task_start" && rawRule === "prPresent" ? PR_PRESENT_CORRECTIVE_ON_START : KNOWN_RULE_CORRECTIVES[rawRule];
+      isStart && rawRule === "prPresent" ? PR_PRESENT_CORRECTIVE_ON_START : KNOWN_RULE_CORRECTIVES[rawRule];
     return {
       rule: clamp(rawRule, DETAIL_ENTRY_CHAR_BUDGET),
       message: corrective ?? clamp(rawMessage, DETAIL_ENTRY_CHAR_BUDGET),
@@ -660,19 +667,19 @@ function preconditionFailedError(body: BackendErrorBody, verbContext: string | u
   // task_advance, tasks_claim, tasks_update and tasks_transition can raise this error,
   // and each passes its own name to wrap() (tools.ts; wrap()'s comment
   // there lists every call site that passes one).
-  const retryVerb = verbContext ?? "task_finish";
+  const retryVerb = isStart ? "task_start" : (verbContext ?? "task_finish");
   // task_advance with only branchPresent failing (plan -> implement in the
   // coding-agent template): the generic recipe sends the caller to open a PR
   // first, which needs a commit, and the branch-only path of task_start
   // (branchName) closes once the task is claimed. Name both ways out.
   const branchOnly = rules.length > 0 && rules.every((r) => r === "branchPresent");
   const branchOnlyOnAdvance = verbContext === "task_advance" && branchOnly;
-  // A refused task_start leaves no claim, so task_submit_pr is not open to the
+  // A refused start leaves no claim, so task_submit_pr is not open to the
   // caller: the branch goes with the start itself.
-  const branchOnlyOnStart = verbContext === "task_start" && branchOnly;
+  const branchOnlyOnStart = isStart && branchOnly;
   // Any other PR-field gate on the start needs a PR, which the caller cannot
   // record without the claim the start refused.
-  const needsPrOnStart = verbContext === "task_start" && needsSubmitPr && !branchOnly;
+  const needsPrOnStart = isStart && needsSubmitPr && !branchOnly;
   const recipe = needsPrOnStart
     ? "you hold no claim, so you cannot record a PR: ask the operator to record it on the task or to change the gate, then call task_start again (with branchName if branchPresent failed)"
     : branchOnlyOnStart
@@ -683,7 +690,7 @@ function preconditionFailedError(body: BackendErrorBody, verbContext: string | u
       ? `run \`gh pr create\`, call task_submit_pr with the branch/PR metadata, then retry ${retryVerb}`
       : `wait for the remaining precondition(s) to clear (see error.detail.failed), then retry ${retryVerb}`;
   const allowedNext = needsPrOnStart
-    ? ["tasks_get", "task_pickup"]
+    ? ["task_start", "tasks_get", "task_pickup"]
     : branchOnlyOnStart
     ? ["task_start"]
     : branchOnlyOnAdvance

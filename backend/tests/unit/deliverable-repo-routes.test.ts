@@ -394,6 +394,7 @@ describe("create and import — deliverableRepo needs the admin's GitHub connect
       tasks: [{ title: "first", externalRef: "ref" }, { title: "repeat", externalRef: "ref", deliverableRepo: HIDDEN }],
       status: 201,
       created: 1,
+      ref: "ref",
     },
     {
       skipped: "an externalRef already stored",
@@ -401,13 +402,23 @@ describe("create and import — deliverableRepo needs the admin's GitHub connect
       tasks: [{ title: "again", externalRef: "ref", deliverableRepo: HIDDEN }],
       status: 200,
       created: 0,
+      ref: "ref",
+    },
+    {
+      // A surrogate pair is storable text, unlike a lone surrogate.
+      skipped: "a stored externalRef with an emoji",
+      stored: ["ref-\u{1F600}"],
+      tasks: [{ title: "again", externalRef: "ref-\u{1F600}", deliverableRepo: HIDDEN }],
+      status: 200,
+      created: 0,
+      ref: "ref-\u{1F600}",
     },
   ])("import neither asks about nor inserts an item skipped as $skipped", async (row) => {
     storedRefs(...row.stored);
     answerGithub(500);
     const res = await post("/import", { tasks: row.tasks });
     expect(res.status).toBe(row.status);
-    expect(await res.json()).toMatchObject({ created: row.created, skippedRefs: ["ref"] });
+    expect(await res.json()).toMatchObject({ created: row.created, skippedRefs: [row.ref] });
     expect(fetchMock).not.toHaveBeenCalled();
     // The mocked insert accepts a taken externalRef, as when the stored task is deleted after the read.
     expect(prismaMocks.taskCreate).toHaveBeenCalledTimes(row.created);

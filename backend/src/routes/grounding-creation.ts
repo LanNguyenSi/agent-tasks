@@ -4,7 +4,7 @@ import { zValidate } from "../lib/z-validate.js";
 import { type Signal, type Prisma, type PrismaClient } from "@prisma/client";
 import type { AppVariables } from "../types/hono.js";
 import { maybeDeliverSignalWebhooks } from "../services/signal.js";
-import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, deliverableReposRefusal, importRepositoryLimitRefusal, importTaskSchema, takenExternalRefs } from "./tasks.js";
+import { batchImportSchema, createTaskSchema, DELIVERABLE_REPO_CREATE_REFUSAL, deliverableReposRefusal, importRepositoryLimitRefusal, importTaskSchema, refuseUnstorableRef, takenExternalRefs } from "./tasks.js";
 import { hasProjectAccess, hasProjectRole } from "../services/team-access.js";
 import { forbidden } from "../middleware/error.js";
 import { GroundingAccessError, groundingAuthority, groundingWorkflow, unavailable } from "../services/grounding-context.js";
@@ -16,6 +16,7 @@ import { groundingRouteTaskInclude } from "../services/grounding-route-effects.j
 import { directConfidence } from "../services/grounding-direct-mutations.js";
 import { GroundingReceiptVerificationError } from "../services/grounding-receipt.js";
 import type { AuditAction } from "../services/audit.js";
+import { unstorableTextResponse } from "../lib/error-handler.js";
 
 /** Server-owned, explicit selection. No environment, project flag, metadata or other-task inference. */
 export type GroundingCreationPolicy = readonly { projectId: string; subjectMode: "TASK_SPEC" | "CODE_HEAD" }[];
@@ -80,6 +81,8 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
         // asked for it, and checked again under the lock. Only a single create carries references.
         const single = items[0] as z.infer<typeof createTaskSchema>;
         if (!batch && single.deliverableRepo !== undefined) await checkReferences(db, single);
+        // Outside the create transaction, whose failure would answer 503: the catch below answers this one.
+        if (!batch) await refuseUnstorableRef(db, selection.projectId, single.externalRef);
         const taken = await takenExternalRefs(db, selection.projectId, items);
         if (!batch && taken.size > 0) return c.json({ error: "conflict", message: "externalRef already exists" }, 409);
         const refs = new Set<string>();
@@ -165,6 +168,8 @@ export function createGroundingCreationRouter(db: PrismaClient, attempts?: Groun
         if (error instanceof z.ZodError) return c.json({ error: "validation_error", details: error.issues }, 400);
         if (error instanceof GroundingAccessError) return c.json({ error: error.code, ...(error.detail ? { message: error.detail } : {}) }, error.status);
         if (error instanceof GroundingReceiptVerificationError && error.code === "grounding_required") return c.json({ error: error.code, message: "Create an initial task first, then obtain a fresh direct attempt and complete it." }, 409);
+        const unstorable = error instanceof Error ? unstorableTextResponse(error, c) : null;
+        if (unstorable) return unstorable;
         return c.json({ error: "grounding_verification_unavailable" }, 503);
       }
     });

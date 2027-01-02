@@ -950,6 +950,7 @@ describe.each(IMPORT_ROUTES)("%s import", (_route, policy) => {
   it.each([
     ["21 items to insert", repos(21)],
     ["a 21st on an item that would be skipped", [...repos(20), { title: "Stored", externalRef: "old", deliverableRepo: "acme/repo-20" }]],
+    ["a 21st on an in-batch repeat of an externalRef", [...repos(20), { title: "First", externalRef: "twice" }, { title: "Repeat", externalRef: "twice", deliverableRepo: "acme/repo-20" }]],
   ])("refuses more than 20 different repositories with %s before asking GitHub", async (_name, tasks) => {
     await store.db.task.create({ data: { projectId: f.projectId, title: "Stored", externalRef: "old" } });
     const count = await createdRows(); const { asked } = githubAnswers();
@@ -958,6 +959,35 @@ describe.each(IMPORT_ROUTES)("%s import", (_route, policy) => {
     expect(await response.json()).toMatchObject({ error: "too_many_repositories", message: expect.stringContaining("at most 20 different repositories") });
     expect(asked).toEqual([]); expect(await createdRows()).toBe(count);
   });
+});
+// A single create answers an externalRef it cannot store as its insert would, before GitHub is asked.
+const UNSTORABLE_REFS = [
+  ["a NUL byte", "bad\u0000ref", "Request contains a character that cannot be stored (NUL byte)"],
+  ["a lone surrogate", "bad\ud800ref", "Request contains a character that cannot be stored (unpaired surrogate character)"],
+] as const;
+describe.each(IMPORT_ROUTES)("%s single create", (_route, policy) => {
+  it.each(UNSTORABLE_REFS)("refuses %s in externalRef without asking GitHub, with and without deliverableRepo", async (_name, externalRef, message) => {
+    const count = await createdRows(); const { asked, db } = githubAnswers(500);
+    for (const field of [{ deliverableRepo: "acme/other" }, {}]) {
+      const response = await app(policy?.(), db).fetch(createRequest({ title: "Bad", externalRef, ...field }));
+      expect([response.status, await response.json()]).toEqual([400, { error: "validation_error", message }]);
+    }
+    // Prisma fails the disconnect of a client whose last query held a lone surrogate.
+    await harness.db!.task.count();
+    expect(asked).toEqual([]); expect(await createdRows()).toBe(count);
+  });
+});
+// A Grounding import that names a deliverableRepo reads the default workflow ahead of its items; without the field only each item's create does.
+it.each([
+  ["naming deliverableRepo answers 503 for the whole batch", { deliverableRepo: "acme/other" }, 503, { error: "grounding_verification_unavailable" }],
+  ["without it reports an error per item", {}, 422, { created: 0, failed: 2, errors: [{ index: 0, error: "grounding_verification_unavailable" }, { index: 1, error: "grounding_verification_unavailable" }] }],
+] as const)("selected import while the default workflow cannot be read, %s", async (_name, field, status, answer) => {
+  await store.db.workflow.create({ data: { projectId: f.projectId, name: "Unreadable", isDefault: true, definition: { states: "none" } } });
+  const count = await createdRows(); const { asked, db } = githubAnswers();
+  const response = await app(selected(), db).fetch(createRequest({ tasks: [{ title: "First", ...field }, { title: "Second" }] }, true));
+  expect(response.status).toBe(status);
+  expect(await response.json()).toMatchObject(answer);
+  expect(asked).toEqual([]); expect(await createdRows()).toBe(count);
 });
 it("selected creation without deliverableRepo is unchanged for the agent token and a plain member", async () => {
   const audits = await deliverableAudits(); const { asked } = githubAnswers();

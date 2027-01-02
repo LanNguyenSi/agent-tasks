@@ -255,6 +255,34 @@ describe("POST /tasks/:id/start work branch against Postgres", () => {
     expect(logAuditEvent).not.toHaveBeenCalled();
   });
 
+  // Both requests read the task without a branch; the write of the branch commits first.
+  it.each([
+    { between: "a branch name", stored: "feature/other", kept: "feature/other", folded: undefined },
+    { between: "a blank name, which counts as none", stored: "  ", kept: "feature/mine", folded: "feature/mine" },
+  ])("keeps what is stored between the read and the claim of a start: $between", async ({ stored, kept, folded }) => {
+    const taskId = await seedTask();
+    const [patched, started] = await raceBehindProjectLock(
+      () => makeApp(actorOf(adminId)).request(`/tasks/${taskId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ branchName: stored }),
+      }),
+      () => makeApp(actorOf(holderId)).request(`/tasks/${taskId}/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ branchName: "feature/mine" }),
+      }),
+    );
+    expect(patched.status).toBe(200);
+    expect(started.status).toBe(200);
+    const row = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(row.claimedByUserId).toBe(holderId);
+    expect(row.branchName).toBe(kept);
+    const claimed = vi.mocked(logAuditEvent).mock.calls.map(([event]) => event).filter((event) => event.action === "task.claimed");
+    expect(claimed).toHaveLength(1);
+    expect((claimed[0]!.payload as { foldedBranchName?: string }).foldedBranchName).toBe(folded);
+  });
+
   it("409s the start under the lock when an admin reassigns the review claim to the starter first", async () => {
     // The review lock is held by someone else when /start reads the row, so the
     // pre-lock check passes; the reassign commits first and the locked
