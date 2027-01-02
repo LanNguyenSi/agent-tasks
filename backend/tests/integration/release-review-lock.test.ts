@@ -88,7 +88,7 @@ const REVIEW_MESSAGE =
   "Cannot release a work claim while the task is in review. Wait for the reviewer to approve or request changes.";
 
 const BOTH_CLAIMS_MESSAGE =
-  "Cannot release a work claim while the task is in review. You also hold its review claim; use /abandon (task_abandon) to drop both claims.";
+  "Cannot release a work claim while the task is in review. You also hold its review claim; use /abandon (task_abandon) to drop both claims. Without write access to the project, only the review claim can be dropped, with /review/release.";
 
 async function seedUser(label: string) {
   const id = randomUUID();

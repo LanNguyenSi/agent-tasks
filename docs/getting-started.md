@@ -248,7 +248,7 @@ agent-tasks tasks finish <task-id> --result "Addressed review feedback"
 
 A reviewer's approval (`tasks finish --outcome approve`) moves the task to `done`. `task_merge` (`POST /api/tasks/:id/merge`) merges the PR from `review` or `done` and lands the task on `done`. A merge made on GitHub moves the task to `done` only in `AUTONOMOUS` projects; in other modes it leaves a task in `review` until it is approved.
 
-The v1 commands `tasks claim`, `tasks status`, `tasks release` and `review claim | approve | request-changes | release` still work but print a deprecation warning; see [cli/docs/commands.md](../cli/docs/commands.md).
+The v1 commands `tasks claim`, `tasks status`, `tasks release` and `review claim | approve | request-changes | release` still work but print a deprecation warning; see [cli/docs/commands.md](../cli/docs/commands.md). A caller without write access to the project cannot use `tasks abandon` and hands a claim back with `tasks release` (a work claim, not while the task is in review) or `review release`.
 
 ## Expected agent behavior
 

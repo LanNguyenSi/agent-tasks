@@ -165,14 +165,14 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     id: "ciGreen",
     label: "CI is green",
     description:
-      "Queries the GitHub Check Runs API for the task's PR head SHA. Passes only when every check run is completed successfully (or neutral/skipped). Fails closed on network errors, a missing PR, or when the acting user (for an agent token, its creator) has no own GitHub delegation with PR creation consent; admin force is the escape.",
+      "Queries the GitHub Check Runs API for the task's PR head SHA. Passes only when every check run is completed successfully (or neutral/skipped). Fails closed on network errors, a missing PR, or when the acting user (for an agent token, its creator) has no own GitHub delegation with PR creation consent (the standalone task merge of a Grounding-enrolled task asks for PR merge consent instead); admin force is the escape.",
     failureMessage: RULE_MESSAGES.ciGreen,
   },
   {
     id: "prMerged",
     label: "PR is merged",
     description:
-      "Queries the GitHub Pull Request API for the task's PR. Passes only when the PR is in the closed-merged state. Open PRs (including drafts, which are just `state=open`) and closed-unmerged (rejected) PRs all block. Fails closed on network errors or when the acting user (for an agent token, its creator) has no own GitHub delegation with PR creation consent; admin force is the escape. Pairs naturally with prPresent on the same transition.",
+      "Queries the GitHub Pull Request API for the task's PR. Passes only when the PR is in the closed-merged state. Open PRs (including drafts, which are just `state=open`) and closed-unmerged (rejected) PRs all block. Fails closed on network errors or when the acting user (for an agent token, its creator) has no own GitHub delegation with PR creation consent (the checks after an auto-merge and the standalone task merge of a Grounding-enrolled task ask for PR merge consent instead); admin force is the escape. Pairs naturally with prPresent on the same transition.",
     failureMessage: RULE_MESSAGES.prMerged,
   },
 ];

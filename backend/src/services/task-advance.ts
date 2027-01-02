@@ -20,6 +20,7 @@ import {
   resolveAdvanceTarget,
   type WorkflowDefinitionShape,
 } from "./default-workflow.js";
+import { GITHUB_BACKED_RULES, type TransitionRule } from "./transition-rules.js";
 import { GroundingAccessError } from "./grounding-context.js";
 import type { GroundingGateRefusal } from "./grounding-transaction.js";
 
@@ -41,6 +42,14 @@ export const advanceTaskSchema = z.object({
 });
 
 /**
+ * The consent the GitHub-backed rules need, appended where one of them is among
+ * the named rules. Short: the MCP server keeps 300 characters of a message.
+ */
+function consentHint(rules: string[]): string {
+  return rules.some((rule) => GITHUB_BACKED_RULES.has(rule as TransitionRule)) ? "; ciGreen/prMerged need actor's allowAgentPrCreate" : "";
+}
+
+/**
  * The message of the Grounding direct route's 409 precondition_failed for an
  * advance. That refusal carries no `failed[]` list (the REST handler's 422
  * does), so the message names the edge the transition evaluated and the rules
@@ -48,7 +57,7 @@ export const advanceTaskSchema = z.object({
  */
 export function advanceGateRefusalMessage(refusal: GroundingGateRefusal): string {
   const failed = refusal.failed.join(", ");
-  return `Transition blocked: a workflow gate on ${refusal.from} -> ${refusal.to} is not met${failed ? ` (failed: ${failed})` : ""}`;
+  return `Transition blocked: a workflow gate on ${refusal.from} -> ${refusal.to} is not met${failed ? ` (failed: ${failed})` : ""}${consentHint(refusal.failed)}`;
 }
 
 /**
@@ -57,7 +66,7 @@ export function advanceGateRefusalMessage(refusal: GroundingGateRefusal): string
  */
 export function advanceConfiguredGatesMessage(def: WorkflowDefinitionShape, from: string, to: string): string {
   const gates = gatesForTransition(def, from, to);
-  return `Transition blocked: a workflow gate on ${from} -> ${to} is not met${gates.length > 0 ? ` (this edge requires ${gates.join(", ")})` : ""}`;
+  return `Transition blocked: a workflow gate on ${from} -> ${to} is not met${gates.length > 0 ? ` (this edge requires ${gates.join(", ")})` : ""}${consentHint(gates)}`;
 }
 
 /**

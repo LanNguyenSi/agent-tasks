@@ -1869,7 +1869,7 @@ export const openApiSpec = {
       post: {
         tags: ["Tasks"],
         summary: "Release claimed task",
-        description: "Only current claimant can release. Status is reset to open. Refused with 409 bad_state while the task is in a review state: the work claim stays with its holder until the reviewer approves or requests changes (admin-release is the override). A caller that also holds the review claim is pointed at /abandon, which drops both claims.",
+        description: "Only current claimant can release. Status is reset to open. Refused with 409 bad_state while the task is in a review state: the work claim stays with its holder until the reviewer approves or requests changes (admin-release is the override). A caller that also holds the review claim is pointed at /abandon, which drops both claims; /abandon needs project write access, and without it such a caller can drop only the review claim, with /review/release. This route needs project access only, so a caller without write access hands a work claim back here.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1960,7 +1960,7 @@ export const openApiSpec = {
             },
           },
           "422": {
-            description: "precondition_failed: a workflow transition rule on the requested edge is not satisfied; workStart marks an agent's refused work start (a Grounding-provisioned task answers 409 instead)",
+            description: "precondition_failed: a workflow transition rule on the requested edge is not satisfied; workStart marks an agent's refused work start (for a Grounding-provisioned task, only a gate refusal that is not a work start answers 409 instead: a refused agent work start answers 422 with workStart there too)",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/PreconditionFailedError" },

@@ -29,6 +29,7 @@ import { actor as agentActor, ids } from "../helpers/grounding-fixtures.js";
 import { createApp } from "../../src/app.js";
 import { createGroundingDirectTaskRouter } from "../../src/routes/grounding-direct-tasks.js";
 import { createGroundingRemoteTargetGuard } from "../../src/services/grounding-scope.js";
+import { GroundingDecisionError } from "../../src/services/grounding-transaction.js";
 import { findWorkflowTemplate } from "../../src/services/workflow-templates.js";
 import { ADVANCE_WORK_CLAIM_REFUSAL } from "../../src/services/task-advance.js";
 import type { AppVariables } from "../../src/types/hono.js";
@@ -343,15 +344,42 @@ describe("workflow gates and roles on the edge", () => {
     // ciGreen fails first (no delegation token), yet a later failing rule is still named, in config order.
     await useWorkflow(gated(["ciGreen", "branchPresent"]));
     const mixed = await advance(f.taskId);
-    expect(mixed.body.message).toBe("Transition blocked: a workflow gate on spec -> plan is not met (failed: ciGreen, branchPresent)");
+    expect(mixed.body.message).toBe("Transition blocked: a workflow gate on spec -> plan is not met (failed: ciGreen, branchPresent); ciGreen/prMerged need actor's allowAgentPrCreate");
     await useWorkflow(gated(["branchPresent", "ciGreen"]));
     const reversed = await advance(f.taskId);
-    expect(reversed.body.message).toBe("Transition blocked: a workflow gate on spec -> plan is not met (failed: branchPresent, ciGreen)");
+    expect(reversed.body.message).toBe("Transition blocked: a workflow gate on spec -> plan is not met (failed: branchPresent, ciGreen); ciGreen/prMerged need actor's allowAgentPrCreate");
     // ciGreen alone failing does not drag a passing rule in.
     await setTask(f.taskId, { branchName: "branch", prUrl: "https://github.com/acme/repo/pull/42", prNumber: 42 });
     await useWorkflow(gated(["branchPresent", "ciGreen"]));
     const only = await advance(f.taskId);
-    expect(only.body.message).toBe("Transition blocked: a workflow gate on spec -> plan is not met (failed: ciGreen)");
+    expect(only.body.message).toBe("Transition blocked: a workflow gate on spec -> plan is not met (failed: ciGreen); ciGreen/prMerged need actor's allowAgentPrCreate");
+  });
+
+  // A gate refusal carries the failed rules; a refusal without that detail
+  // (here: the service refuses the move itself) names the configured ones.
+  const HINT = "; ciGreen/prMerged need actor's allowAgentPrCreate";
+  const longState = (head: string) => state(head.padEnd(64, "x"));
+  const [FROM, TO] = [longState("spec"), longState("plan")];
+  it.each([
+    { name: "no GitHub rule", requires: ["branchPresent", "prPresent"], hint: "" },
+    { name: "ciGreen", requires: ["ciGreen"], hint: HINT },
+    { name: "prMerged", requires: ["prMerged"], hint: HINT },
+    { name: "every rule, longest state names", requires: ["branchPresent", "prPresent", "ciGreen", "prMerged"], hint: HINT },
+  ])("the consent hint stands only for a GitHub rule, within 300 characters: $name", async ({ requires, hint }) => {
+    await useWorkflow({
+      initialState: "open",
+      states: [state("open"), FROM, TO, state("review"), state("done", true)],
+      transitions: [{ from: "open", to: FROM.name }, { from: FROM.name, to: TO.name, requires }, { from: TO.name, to: "review" }, { from: "review", to: "done" }],
+    });
+    await setTask(f.taskId, { status: FROM.name, branchName: null, prUrl: null, prNumber: null });
+    const edge = `Transition blocked: a workflow gate on ${FROM.name} -> ${TO.name} is not met`;
+
+    const refused = await advance(f.taskId);
+    expect(refused.body.message).toBe(`${edge} (failed: ${requires.join(", ")})${hint}`);
+    vi.spyOn(f.service, "dispose").mockRejectedValueOnce(new GroundingDecisionError("precondition_failed"));
+    const undetailed = await advance(f.taskId);
+    expect(undetailed.body.message).toBe(`${edge} (this edge requires ${requires.join(", ")})${hint}`);
+    expect(undetailed.body.message.length).toBeLessThanOrEqual(300);
   });
 
   it("the message names the source the transition evaluated, not the pre-lock one", async () => {

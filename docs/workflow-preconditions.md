@@ -183,7 +183,12 @@ The v2 verbs evaluate the same `requires` on the edge they take, without a
 `force` option: `task_start` on the start edge, `task_finish` on the finish
 edge, and `task_advance` (`POST /api/tasks/:id/advance`) on the forward edge
 it moves a task along between work stages. A failed rule answers the same
-`422` body, with `canForce: false`.
+`422` body, with `canForce: false`. A refused work start (`POST
+/api/tasks/:id/start`, `/claim`, and an agent's `/transition` out of the initial
+state into a state that does not end the task) also carries `workStart: true`:
+the caller holds no claim. The field is absent on every other refusal. For a
+Grounding-enrolled task the agent's work start answers this `422` too, while
+another gate refusal there answers `409 precondition_failed`.
 
 Example failure response:
 
@@ -262,7 +267,8 @@ only the acting user's own connection (the caller for a session, for an
 agent token the user who created it), which takes team membership, a
 valid `githubAccessToken` and `allowAgentPrCreate` consent. No other
 member's token stands in: for an actor without own create consent the
-rule fails, also when a teammate has consented. A project-only member (a
+rule fails, also when a teammate has consented (the standalone task merge
+of an enrolled task asks for `allowAgentPrMerge` instead). A project-only member (a
 project share role without team membership) gets no delegation.
 Fail-closed behavior:
 

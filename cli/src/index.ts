@@ -611,7 +611,7 @@ tasks
 
 tasks
   .command("release <task-id>")
-  .description("[deprecated] Release a claimed task — use 'tasks abandon' (v2)")
+  .description("[deprecated] Release a claimed task: use 'tasks abandon' (v2), or keep this command without project write access")
   .option("--json", "JSON output")
   .option("--quiet", "Only task ID")
   .action(async (taskId, opts) => {
@@ -939,7 +939,7 @@ review
 
 review
   .command("release <task-id>")
-  .description("[deprecated] Release the review lock — use 'tasks abandon' (v2)")
+  .description("[deprecated] Release the review lock: use 'tasks abandon' (v2), or keep this command without project write access")
   .action(async (taskId) => {
     warnDeprecated("review release", "tasks abandon");
     const config = loadConfig();
