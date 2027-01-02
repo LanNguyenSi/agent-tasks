@@ -1815,8 +1815,24 @@ describe("buildTools", () => {
     const parsed = JSON.parse((err as Error).message);
     expect(parsed.error.recipe).toMatch(/ask the operator to record it on the task/);
     expect(parsed.error.recipe).not.toContain("task_submit_pr");
-    expect(parsed.error.allowedNext).toEqual(["tasks_get", "task_pickup"]);
+    expect(parsed.error.allowedNext).toEqual(["task_start", "tasks_get", "task_pickup"]);
     expect(parsed.error.detail.failed[1]).toEqual({ rule: "prPresent", message: "ask the operator to record the PR on the task" });
+  });
+
+  it.each([
+    { name: "tasks_claim", input: { taskId: TASK_ID } },
+    { name: "tasks_transition", input: { taskId: TASK_ID, status: "in_progress" } },
+  ])("$name passes a marked refused start on to the start advice", async ({ name, input }) => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: "precondition_failed", message: "Transition blocked", workStart: true, failed: [{ rule: "prPresent", message: "No PR" }] }), {
+        status: 422,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const err = await tool(name).handler(input as never).catch((e: Error) => e);
+    const parsed = JSON.parse((err as Error).message);
+    expect(parsed.error.recipe).toMatch(/call task_start again/);
+    expect(parsed.error.allowedNext).toEqual(["task_start", "tasks_get", "task_pickup"]);
   });
 
   it("task_advance maps a 409 advance_ambiguous to its catalog entry with the choices", async () => {

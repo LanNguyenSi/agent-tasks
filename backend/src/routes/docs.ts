@@ -251,6 +251,11 @@ export const openApiSpec = {
             example: false,
             description: "Whether this route accepts a force=true query parameter to bypass the gate. /tasks/:id/claim does NOT; use /tasks/:id/start with force=true + forceReason when an admin-level bypass is needed.",
           },
+          workStart: {
+            type: "boolean",
+            example: true,
+            description: "Present and true on a refused work start (POST /tasks/:id/start, POST /tasks/:id/claim, or an agent's POST /tasks/:id/transition out of the initial state into a state that does not end the task): the caller holds no claim. Absent otherwise.",
+          },
         },
         required: ["error", "message", "failed", "canForce"],
       },
@@ -1951,6 +1956,14 @@ export const openApiSpec = {
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+          "422": {
+            description: "precondition_failed: a workflow transition rule on the requested edge is not satisfied; workStart marks an agent's refused work start (a Grounding-provisioned task answers 409 instead)",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/PreconditionFailedError" },
               },
             },
           },
